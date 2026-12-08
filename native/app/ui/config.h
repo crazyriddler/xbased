@@ -1,8 +1,8 @@
 /*
  * xbased front end — settings files (config.c). One option a line, as the
  * command line takes them ("scale=2", "uncap", "mod=60fps"); '#' comments.
- * xbased.ini holds the global ones, games/<TITLE ID>.<version>.ini a game's
- * (the game's override the global, the command line both).
+ * xbased.ini holds the global ones, settings/<TITLE ID>.<version>.ini a
+ * game's (the game's override the global, the command line both).
  */
 #ifndef NATIVE_APP_UI_CONFIG_H
 #define NATIVE_APP_UI_CONFIG_H
@@ -48,9 +48,18 @@ void cfg_add(Config *c, const char *key, const char *val);
 void cfg_remove_value(Config *c, const char *key, const char *val);
 
 /* Where the emulator keeps its data (xbased.ini, playtime.txt, hdd, states,
- * games/, covers/): beside the executable (Windows, or a portable.txt there), else
+ * settings/, covers/, games/): beside the executable (Windows, or a portable.txt there), else
  * the user's data folder (Linux: ~/.local/share/xbased). Ends in a separator. */
 const char *cfg_data_dir(void);
+/* A game's own settings file, settings/<key>.ini in the data folder (key
+ * "<TITLE ID>.<version>"). They were games/<key>.ini, among the games the
+ * dashboard copies there (#606) and whatever else a player keeps in it:
+ * one left there is moved over when the game's is asked for and there is
+ * none in settings/ yet (#641). */
+void cfg_game_path(const char *key, char *out, size_t n);
+/* Every games/<key>.ini moved to settings/ at once (the dashboard's start),
+ * so the games folder holds games only. The files moved. */
+int cfg_game_settings_move(void);
 #ifdef XBASED_UWP
 /* Makes the folder dir if it is not there, once a run: the same folder asked
  * again later is not looked at (it was made, or was there: on the Xbox each

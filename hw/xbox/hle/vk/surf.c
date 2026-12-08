@@ -933,7 +933,9 @@ VkImageView hle_surf_order_view(HleVkSurf *s, uint32_t ord)
         VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_R,
         VK_COMPONENT_SWIZZLE_A };
     const bool b8 = s->fmt == VK_FORMAT_R8_UNORM;   /* an 8-bit target: A8's or AL8's channels */
-    if (!ord || ord > (b8 ? HLE_DRAW_ORD_AL8 : HLE_DRAW_ORD_RGBA) || s->d.parent || !s->img ||
+    const bool xa = (ord & HLE_SURF_ORD_XA) && !b8; /* (its alpha 1) */
+    const uint32_t o = ord & ~HLE_SURF_ORD_XA;
+    if ((!o && !xa) || o > (b8 ? HLE_DRAW_ORD_AL8 : HLE_DRAW_ORD_RGBA) || s->d.parent || !s->img ||
         (s->fmt != VK_FORMAT_B8G8R8A8_UNORM && !b8) || !(s->aspect & VK_IMAGE_ASPECT_COLOR_BIT)) {
         return VK_NULL_HANDLE;
     }
@@ -945,12 +947,15 @@ VkImageView hle_surf_order_view(HleVkSurf *s, uint32_t ord)
     s->oview = VK_NULL_HANDLE;
     VkComponentSwizzle c[4];
     for (unsigned i = 0; i < 4; i++) {
-        c[i] = k_chan[k_byte[ord][i]];
+        c[i] = k_chan[k_byte[o][i]];
         if (c[i] == VK_COMPONENT_SWIZZLE_A && hle_surf_x_alpha(s)) {
             c[i] = VK_COMPONENT_SWIZZLE_ONE;    /* X8R8G8B8: alpha 1, as its own view */
         }
+        if (xa && i == 3) {
+            c[i] = VK_COMPONENT_SWIZZLE_ONE;    /* the texture's format has none */
+        }
         if (b8) {
-            c[i] = ord == HLE_DRAW_ORD_A8 && i < 3 ? VK_COMPONENT_SWIZZLE_ONE : VK_COMPONENT_SWIZZLE_R;
+            c[i] = o == HLE_DRAW_ORD_A8 && i < 3 ? VK_COMPONENT_SWIZZLE_ONE : VK_COMPONENT_SWIZZLE_R;
         }
     }
     VkImageViewCreateInfo vci = {
@@ -969,7 +974,7 @@ VkImageView hle_surf_order_view(HleVkSurf *s, uint32_t ord)
     if (b8 && s_b8 < 8) {
         s_b8++;
         hle_log("xbased-hle-back", "surface %u: %ux%u 8-bit target read as %s (first 8 logged)", s->id, s->d.w,
-                s->d.h, ord == HLE_DRAW_ORD_A8 ? "A8" : "AL8");
+                s->d.h, o == HLE_DRAW_ORD_A8 ? "A8" : "AL8");
     }
     return s->oview;
 }

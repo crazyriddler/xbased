@@ -20,6 +20,9 @@ typedef struct In {
     bool find;              /* F3, Ctrl+F */
     float mx, my, wheel;    /* the mouse, in 720p units */
     bool click, moved, rclick;
+    int clicks;             /* the left click's count (2: a double click) */
+    bool held;              /* the left button held down (a drag) */
+    bool shift;             /* Shift held (a click's: a text field's selection) */
     bool any;               /* something was pressed (screensaver, hints) */
     bool pad;               /* the last input came from a gamepad (the hints' glyphs) */
     SDL_Keycode key;        /* the key pressed (remapping), 0 none */
@@ -79,6 +82,8 @@ typedef struct Dash {
     const char *edit_key;
     char edit_tmp[256];
     size_t edit_cur;            /* the caret: a byte of edit_tmp */
+    size_t edit_anc;            /* the selection's other end (edit_cur at it: none) */
+    bool edit_drag;             /* the mouse pressed in the field: its moves select */
     float edit_sx;              /* the text's start in its field (scrolled to the caret) */
     double edit_t;              /* the last key typed: the caret shown steady after it */
     bool typing;                /* a text field takes the letters: they don't move or press */
@@ -225,11 +230,13 @@ void dash_text_rub_out(char *buf);
 /* A text field typed into in place (a game's name, an address): its key in
  * D.edit_key, the text in D.edit_tmp, the caret at D.edit_cur (dash.c).
  * dash_edit_begin starts it (the caret at the end), dash_edit_end ends it;
- * dash_edit_type and dash_edit_rub_out type and delete at the caret,
+ * dash_edit_type and dash_edit_rub_out type and delete at the caret (over
+ * the selection, D.edit_anc to the caret, when there is one),
  * dash_edit_keys takes a keyboard's typing and keys (the arrows, Home, End,
- * Backspace, Delete; Ctrl a word); dash_edit_row is the field's row
- * (list_row's), the text and its caret as its value, a click placing the
- * caret: true when chosen (Enter). */
+ * Backspace, Delete; Ctrl a word, Shift selecting; Ctrl+A, C, X);
+ * dash_edit_row is the field's row (list_row's), the text and its caret as
+ * its value, a click placing the caret and a drag, a Shift+click or a
+ * double click selecting: true when chosen (Enter). */
 void dash_edit_begin(const char *key, const char *text);
 void dash_edit_end(void);
 void dash_edit_type(const char *s);

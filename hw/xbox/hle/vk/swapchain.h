@@ -22,6 +22,14 @@ enum { HLE_UPSCALE_BILINEAR, HLE_UPSCALE_FSR, HLE_UPSCALE_NEAREST, HLE_UPSCALE_I
  * submitted and presented each frame four times. */
 bool hle_present_unchanged(HleWindow *win, uint64_t key);
 
+/* The game's frame on the display is not the one last presented (a new
+ * one, or none now). */
+bool hle_present_front_new(void);
+
+/* Each refresh wants its own picture: a shader preset to take up, or the
+ * tube's subframes. */
+bool hle_present_each_refresh(void);
+
 /* Each display refresh, on the window's thread, these three in order.
  * begin: an image of win's swapchain (made or remade as the window comes,
  * goes or changes size), waiting for one: the panel's pace. *w, *h: the

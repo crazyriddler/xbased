@@ -220,7 +220,7 @@ static bool want_fullscreen(void)
     return v ? strcmp(v, "0") != 0 : true;
 }
 
-/* The game's own options (games/<TITLE ID>.<version>.ini) after the global
+/* The game's own options (settings/<TITLE ID>.<version>.ini) after the global
  * ones and before the command line's (which come last and win); the
  * console's language and video flags as console_cfg.c keeps them; the dashboard's
  * "uncap=1" as the flag the core takes, "fullscreen" (on unless "=0") once. */
@@ -232,13 +232,13 @@ static void game_options(const char *disc)
     char path[MAX_PATH + 64];
     Config c;
     if (g.key[0]) {
-        snprintf(path, sizeof(path), "%sgames/%s.ini", g_data_dir, g.key);
+        cfg_game_path(g.key, path, sizeof(path));
         cfg_load(&c, path);
         if (cfg_shaders_migrate(&c)) {
             cfg_save(&c);
         }
     } else {
-        memset(&c, 0, sizeof(c));   /* a disc that can't be read: no options of its own (no games/.ini) */
+        memset(&c, 0, sizeof(c));   /* a disc that can't be read: no options of its own (no settings/.ini) */
         path[0] = 0;
     }
     /* the command line's options after the game's: move them to the end */
@@ -2331,7 +2331,7 @@ static void live_baseline(void)
     char path[MAX_PATH + 64];
     snprintf(path, sizeof(path), "%s", cfg_global_path());
     cfg_load(&global, path);
-    snprintf(path, sizeof(path), "%sgames/%s.ini", g_data_dir, g_key);
+    cfg_game_path(g_key, path, sizeof(path));
     cfg_load(&game, path);
     live_read(&global, &game, &g_live.aniso, &g_live.devtime, &g_live.maxfps, &g_live.scale, &g_live.fs, &g_live.fs60,
               g_live.shaders, sizeof(g_live.shaders));
@@ -2717,7 +2717,7 @@ static void ingame_menu(SDL_Window *win, bool *paused, bool minimized)
         snprintf(path, sizeof(path), "%s", cfg_global_path());
         Config global, game;
         cfg_load(&global, path);
-        snprintf(path, sizeof(path), "%sgames/%s.ini", g_data_dir, g_key);
+        cfg_game_path(g_key, path, sizeof(path));
         cfg_load(&game, path);
         im_resolve(&g_map, &global, &game);
         pads_changed();
@@ -2763,7 +2763,7 @@ static void ingame_menu(SDL_Window *win, bool *paused, bool minimized)
     snprintf(path, sizeof(path), "%s", cfg_global_path());
     Config global, game;
     cfg_load(&global, path);
-    snprintf(path, sizeof(path), "%sgames/%s.ini", g_data_dir, g_key);
+    cfg_game_path(g_key, path, sizeof(path));
     cfg_load(&game, path);
     im_resolve(&g_map, &global, &game);
     pads_changed();
@@ -3020,7 +3020,7 @@ static void fps_toggle(void)
     Config *c = &global;
     if (g_key[0]) {
         char path[MAX_PATH + 64];
-        snprintf(path, sizeof(path), "%sgames/%s.ini", g_data_dir, g_key);
+        cfg_game_path(g_key, path, sizeof(path));
         cfg_load(&game, path);
         if (cfg_get(&game, "showfps")) {
             c = &game;

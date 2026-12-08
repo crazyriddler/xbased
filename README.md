@@ -72,9 +72,9 @@ feel like a console. You don't need a BIOS, an MCPX ROM or a hard disk image.
 
 | Platform | File | |
 |---|---|---|
-| **Windows** 10/11 (x64) | `xbased-1.3.0-windows-x64.zip` | Unzip it into any folder and run `xbased.exe`. There's nothing to install, and everything stays in that folder. |
-| **Linux** (x86-64) | `xbased-1.3.0-x86_64.AppImage` | Make it executable with `chmod +x` and run it. It needs Ubuntu 22.04 or newer, or any distribution of the same age. |
-| **Xbox** Series X\|S (Developer Mode) | `xbased-1.3.0-xbox-x64.appx` | Install it from your PC through the console's Device Portal. The [Xbox guide](docs/XBOX.md) has the steps. |
+| **Windows** 10/11 (x64) | `xbased-1.3.1-windows-x64.zip` | Unzip it into any folder and run `xbased.exe`. There's nothing to install, and everything stays in that folder. |
+| **Linux** (x86-64) | `xbased-1.3.1-x86_64.AppImage` | Make it executable with `chmod +x` and run it. It needs Ubuntu 22.04 or newer, or any distribution of the same age. |
+| **Xbox** Series X\|S (Developer Mode) | `xbased-1.3.1-xbox-x64.appx` | Install it from your PC through the console's Device Portal. The [Xbox guide](docs/XBOX.md) has the steps. |
 
 You can get all three from **[Releases](https://github.com/crazyriddler/xbased/releases/latest)**.
 
@@ -253,14 +253,11 @@ console in Developer Mode and a USB drive for your games.
   games. The House of the Dead III, Crazy Taxi High Roller, Virtua Cop 3,
   OutRun 2, OutRun 2 Special Tours, Ollie King, Wangan Midnight Maximum
   Tune, Maximum Tune 2 and Ghost Squad all play.
-- They sit in your library next to your Xbox games, with an arcade look
-  of their own.
 - A GD-ROM dump (cue, gdi or CHD) plays with the game's MAME zip beside
   it, and an extracted game folder plays as it is.
 - They run on free play and Back puts in a coin. Test and Service are in
-  the game menu for each game's own test screens.
-- Maximum Tune's cards are saved as files, so your car is there next
-  time, and savestates work like in any Xbox game.
+  the game menu.
+- Maximum Tune's cards are saved as files, and savestates work too.
 
 </td>
 <td valign="top">
@@ -269,9 +266,9 @@ console in Developer Mode and a USB drive for your games.
 - **Steering wheels.** Any wheel your PC sees works, with its own page
   for the buttons, the pedals and how far it turns. The Chihiro racers
   drive a force feedback wheel.
-- **Light guns.** The mouse aims right where you point, and a controller
-  moves a sight in the player's colour with its right stick. The House of
-  the Dead III and the Chihiro gun games pick the light gun on their own.
+- **Light guns.** They work with the mouse or with a controller. The
+  House of the Dead III and the Chihiro gun games pick the light gun on
+  their own.
 - **Steel Battalion's controller.** Its big panel shows up on screen with
   Back, and the keyboard and the controller do the rest.
 - Console sees, in Controls, plugs a controller, a wheel, a light gun or
@@ -333,7 +330,7 @@ You can also start a game from the command line with
 `xbased <image.iso, .chd or a game's folder> [options]`. The options are the
 same lines the settings files use (`scale=2`, `uncap`, `crt=2`,
 `fullscreen=0`, `mod=<patch>`...). On Windows the settings are kept beside the
-executable, in `xbased.ini` for all games and `games/<TITLE ID>.<version>.ini`
+executable, in `xbased.ini` for all games and `settings/<TITLE ID>.<version>.ini`
 for each one. On Linux they're in `~/.local/share/xbased/`, and on the Xbox
 in the app's own storage on the console.
 

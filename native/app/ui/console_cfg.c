@@ -11,7 +11,7 @@
  * from that was changed by a title or by hand since, and the settings take
  * it; then the settings, whichever way they came, are written to the file.
  * A file without the record (from before, or a new one) takes the settings.
- * A game's own settings (games/<key>.ini) stay its own: only the global
+ * A game's own settings (settings/<key>.ini) stay its own: only the global
  * ones meet the EEPROM, the game's go over them for its run.
  */
 #include "native/app/ui/console_cfg.h"

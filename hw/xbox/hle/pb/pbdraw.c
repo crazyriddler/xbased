@@ -4266,6 +4266,24 @@ static uint32_t tex_order(unsigned s, uint32_t id)
     }
 }
 
+/* Stage s samples an A8R8G8B8 colour target (id) as X8R8G8B8: the NV2A's
+ * texture unit reads its alpha as 1 whatever the target's bytes hold. The
+ * Third Age clears its frame to alpha 0, draws the scene without touching
+ * alpha and builds its glow from the frame read as X8R8G8B8, each tap
+ * weighted by that alpha: read as the target's own A8R8G8B8 the glow was
+ * nothing, and the intro's green haze was gone (#624). */
+static bool tex_x_alpha(unsigned s, uint32_t id)
+{
+    switch (HLE_FMT_CODE(R(NV097_SET_TEXTURE_FORMAT + 64 * s))) {
+    case HLE_XFMT_X8R8G8B8: case HLE_XFMT_LIN_X8R8G8B8:
+        break;
+    default:
+        return false;
+    }
+    const PbObj *o = obj_of(id);
+    return o && !o->owner && (o->d.xfmt == HLE_XFMT_A8R8G8B8 || o->d.xfmt == HLE_XFMT_LIN_A8R8G8B8);
+}
+
 static void state(void)
 {
     /* nothing it is built from changed since the last draw's (most change
@@ -5329,6 +5347,7 @@ static void emit(HleCmdDraw *d)
         /* per draw: the state cache isn't rebuilt when only a texture changes */
         d->tex_rect[s] = lin ? R(NV097_SET_TEXTURE_IMAGE_RECT + 64 * s) : 0;
         d->tex_ord |= tex_order(s, d->tex[s]) << 2 * s;
+        d->tex_ord |= tex_x_alpha(s, d->tex[s]) ? HLE_DRAW_ORD_XA(s) : 0;
     }
     /* a filter's pass: one quad into a target no larger than what it taps;
      * a source that stays at the scale (the frame) is read by its taps from

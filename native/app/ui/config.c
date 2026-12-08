@@ -437,6 +437,56 @@ const char *cfg_data_dir(void)
     return dir;
 }
 
+static void settings_dir(char *out, size_t n)
+{
+    snprintf(out, n, "%ssettings", cfg_data_dir());
+#ifdef XBASED_UWP
+    cfg_make_dir(out);
+#else
+    SDL_CreateDirectory(out);
+#endif
+}
+
+void cfg_game_path(const char *key, char *out, size_t n)
+{
+    char d[1100];
+    settings_dir(d, sizeof(d));
+    snprintf(out, n, "%s/%s.ini", d, key);
+    if (!SDL_GetPathInfo(out, NULL)) {
+        char old[1200];
+        snprintf(old, sizeof(old), "%sgames/%s.ini", cfg_data_dir(), key);
+        if (SDL_GetPathInfo(old, NULL)) {
+            SDL_RenamePath(old, out);
+        }
+    }
+}
+
+int cfg_game_settings_move(void)
+{
+    char games[1100], d[1100];
+    snprintf(games, sizeof(games), "%sgames", cfg_data_dir());
+    int n = 0, moved = 0;
+    char **names = SDL_GlobDirectory(games, "*.ini", SDL_GLOB_CASEINSENSITIVE, &n);
+    if (!names || !n) {
+        SDL_free(names);
+        return 0;
+    }
+    settings_dir(d, sizeof(d));
+    for (int i = 0; i < n; i++) {
+        char from[1300], to[1300];
+        if (strchr(names[i], '/') || strchr(names[i], '\\')) {
+            continue;   /* (the games folder's own files only, not a game folder's) */
+        }
+        snprintf(from, sizeof(from), "%s/%s", games, names[i]);
+        snprintf(to, sizeof(to), "%s/%s", d, names[i]);
+        if (!SDL_GetPathInfo(to, NULL) && SDL_RenamePath(from, to)) {
+            moved++;
+        }
+    }
+    SDL_free(names);
+    return moved;
+}
+
 bool cfg_run(const char *const *args)
 {
 #ifdef _WIN32

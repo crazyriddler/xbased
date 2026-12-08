@@ -289,6 +289,9 @@ static void tween(float *sx, float *sy)
     g_cur_sy = *sy;
 }
 
+static uint64_t g_presented_ns;     /* the last picture's present */
+static uint64_t g_fresh_ns;         /* the last one with a new frame of the game's */
+
 /* With nothing new to show, the refresh goes by: the panel keeps the image,
  * and the loop waits for the next vsync, as acquiring an image paced it. */
 static void wait_next_vsync(void)
@@ -333,7 +336,21 @@ bool nc_present_frame(HleWindow *win)
                          (uint64_t)(uint32_t)g_crop_v << 32 | (uint64_t)(nc_dev_nv2a_av_mode() >> 16) << 40 |
                          (uint64_t)nc_dev_nv2a_av_title() << 56;
     const bool as_they_come = !nc_dev_nv2a_vblank_locked() || nc_dev_nv2a_vblank_timed();
-    if (!g_tween_t0 && hle_present_unchanged(win, key)) {
+    /* Without a new frame of the game's, the overlay's changes (a notice
+     * fading in or out, a menu's) go out with its next one while it sends
+     * them (one in the last 50 ms), and at most once a refresh when it
+     * doesn't. Presented each time the loop came round, each picture the
+     * frame filtered and scaled down from its render size again, up to 360
+     * a second beside the game's 60, the game's own frames waited behind
+     * them on the GPU: Dead or Alive 2 Ultimate at 5x on a GTX 1060 dropped
+     * frames as the notice of a screenshot faded (#628). */
+    const bool fresh = hle_present_front_new();
+    bool again = false;
+    if (g_presented_ns && !fresh && !hle_present_each_refresh()) {
+        const uint64_t now = now_ns(), next = nc_dev_nv2a_next_vsync(g_presented_ns);
+        again = now < (next ? next : g_presented_ns + 4000000ull) || now - g_fresh_ns < 50000000ull;
+    }
+    if (again || (!g_tween_t0 && hle_present_unchanged(win, key))) {
         if (as_they_come) {
             wait_next_frame(fronts);
         } else {
@@ -364,6 +381,10 @@ bool nc_present_frame(HleWindow *win)
     }
     hle_present_set_osd(g_show_fps ? (g_fps > 0 ? g_fps : 0.01f) : 0);
     hle_present_end(sx, sy, fxaa, upscale, g_dbg.average, g_down, key);
+    g_presented_ns = now_ns();
+    if (fresh) {
+        g_fresh_ns = g_presented_ns;
+    }
 #ifdef XBASED_UWP
     static uint32_t s_fronts;
     if (fronts != s_fronts) {

@@ -1,5 +1,32 @@
 # xbased changelog
 
+## 1.3.1 (2026-12)
+
+### New
+- A game's own settings are kept in a settings folder beside xbased.ini
+  instead of the games folder (#641). The ones already there move over
+  by themselves.
+- The keyboard's controls test is T now, held for two seconds (#641). It
+  used to be the keys on the stick clicks, and with those on C and V the
+  V asked to put the defaults back instead.
+- Text fields, such as a game's name, select with the mouse or with
+  Shift, and Ctrl+A, Ctrl+C and Ctrl+X work on the selection (#617).
+
+### Fixes
+- The Warriors froze on its loading screens at 720p (#622). It ran out of
+  memory while loading a level.
+- Dead or Alive 2 Ultimate dropped frames while the screenshot notice
+  faded in and out at a high render scale (#628).
+- The Lord of the Rings: The Third Age's intro came out gray, without its
+  green haze (#624).
+- Colin McRae Rally 3's menu music jumped in volume in stereo (#635).
+- In Colin McRae Rally 3's Super Special Stage the other car left its
+  line and got stuck on AMD processors (#636).
+- After a few minutes at Helm's Deep in The Return of the King the walls
+  turned into stretched stripes, until a state load (#619).
+- With XLink Kai, xbased reconnected to the engine every second and its
+  log kept growing, so Halo 2's system link never found a game (#642).
+
 ## 1.3.0 (2026-12)
 
 ### New

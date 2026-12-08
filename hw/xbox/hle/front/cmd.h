@@ -315,7 +315,9 @@ typedef struct HleCmdDraw {
                                    from high to low, the stencil B) */
     uint32_t tex_ord;           /* bits 2s..2s+1: the stage's 32-bit byte order where it
                                    samples an A8R8G8B8 target of another, or its 8-bit
-                                   format over an 8-bit target (HLE_DRAW_ORD_*) */
+                                   format over an 8-bit target (HLE_DRAW_ORD_*); bit
+                                   8 + s: an X8R8G8B8 stage over an A8R8G8B8 target, its
+                                   alpha read as 1 (HLE_DRAW_ORD_XA) */
     uint32_t tex_rect[HLE_TSS_STAGES];  /* a linear stage's own size, its IMAGE_RECT
                                            (width 28:16, height 12:0); 0 for the others */
     /* vertex programs and declarations */
@@ -368,6 +370,8 @@ typedef struct HleCmdDraw {
 /* (an 8-bit target's: its byte as the texture's channels) */
 #define HLE_DRAW_ORD_A8   1u        /* A8: (1, 1, 1, byte) */
 #define HLE_DRAW_ORD_AL8  2u        /* AL8: the byte in all four */
+/* (stage s's format has no alpha, the target's has: the texel's alpha is 1) */
+#define HLE_DRAW_ORD_XA(s) (1u << (8 + (s)))
 
 /* Vertex program microcode: nslots 4-dword instructions follow. */
 typedef struct HleCmdVsh {

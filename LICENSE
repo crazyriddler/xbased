@@ -32,6 +32,9 @@ above:
   The rest of native/dev/apu (apu_base.h, out.c, state.c, vp/mix_inline.h,
   vp/resample.*) is under the license above.
 - native/kernel/xboxkrnl.exe.def comes from nxdk: CC0-1.0.
+- native/cpu/rcp_p3.h: its RCPSS table is Bochs' (cpu/sse_rcp.cc, Stanislav
+  Shwartsman), GNU Lesser General Public License, version 2 or later
+  (licenses/LGPL-2.1.txt).
 - The window presenter's shaders (hw/xbox/hle/vk/swapchain.c): its FXAA is
   FXAA 3.11 Quality (Timothy Lottes) as PCSX2's fxaa.fx tunes it, GNU
   General Public License, version 3 or later; its upscaler is AMD

@@ -199,8 +199,12 @@ static struct {
     uint32_t next_slot;
     HleVkTex tex[HLE_MAX_TEX];
     HleVkTex white, white_cube, white_3d;
-    struct { uint64_t key, key2; VkSampler s; } smp[HLE_MAX_SAMPLERS];
+    /* the samplers made (sampler_index): used, hle_back_submits() + 1 as
+     * last handed out; s VK_NULL_HANDLE once retired (its index back in
+     * smp_free when the GPU is past it) */
+    struct { uint64_t key, key2; VkSampler s; uint64_t used; } smp[HLE_MAX_SAMPLERS];
     uint32_t nsmp;
+    uint32_t smp_free[HLE_MAX_SAMPLERS], nsmp_free;
     struct { uint32_t id, ord; VkImageView view, cube; uint64_t gen; uint32_t slot; } sslot[256];
     uint32_t nsslot;
     HlePipe pipes[HLE_MAX_PIPES];
@@ -1009,6 +1013,27 @@ static void pipe_gone(const HleRetired *e, void *ctx)
     T.vkDestroyPipeline(g_hvk.dev, (VkPipeline)(uintptr_t)e->h[0], NULL);
 }
 
+/* Retired samplers (sampler_index, the table full): h[0] the sampler, slot
+ * its index + 1, free again once destroyed. */
+static HleRetireTab g_smp_retire = { .max = HLE_MAX_SAMPLERS };
+
+static void smp_gone(const HleRetired *e, void *ctx)
+{
+    (void)ctx;
+    T.vkDestroySampler(g_hvk.dev, (VkSampler)(uintptr_t)e->h[0], NULL);
+    if (e->slot && g_dr.nsmp_free < HLE_MAX_SAMPLERS) {
+        g_dr.smp_free[g_dr.nsmp_free++] = e->slot - 1;
+    }
+}
+
+static void smp_retire_full(HleRetireTab *t, void *ctx)
+{
+    (void)t;
+    (void)ctx;
+    hle_tl_wait(hle_tl_submitted());
+    hle_retire_reap(&g_smp_retire, hle_tl_completed(), smp_gone, NULL);
+}
+
 /* Retired textures go a few at a time (#588). Each is its own allocation,
  * and freeing one cost the driver 0.2 to 1 ms here (Windows): Forza's
  * texture table, full every ~10 s after a few races, let 352 go at once,
@@ -1044,12 +1069,14 @@ void hle_draw_tex_reap(uint64_t completed)
         }
     }
     hle_retire_reap(&g_pipe_retire, completed, pipe_gone, NULL);
+    hle_retire_reap(&g_smp_retire, completed, smp_gone, NULL);
 }
 
 void hle_draw_tex_stamp(uint64_t value)
 {
     hle_retire_stamp(&g_retire, value);
     hle_retire_stamp(&g_pipe_retire, value);
+    hle_retire_stamp(&g_smp_retire, value);
 }
 
 static void retire_full(HleRetireTab *t, void *ctx)
@@ -1555,6 +1582,20 @@ static uint32_t sample_swz(const HleVkSurf *s)
            s->fmt == VK_FORMAT_R8G8_UNORM ? 3 : 0;
 }
 
+/* ... as stage st of c samples it: an X8R8G8B8 stage over an A8R8G8B8
+ * target reads its alpha as 1 (HLE_DRAW_ORD_XA). */
+static uint32_t stage_swz(const HleCmdDraw *c, unsigned st, const HleVkSurf *s)
+{
+    const uint32_t swz = sample_swz(s);
+    return !swz && (c->tex_ord & HLE_DRAW_ORD_XA(st)) && s->fmt == VK_FORMAT_B8G8R8A8_UNORM ? 2 : swz;
+}
+
+/* Stage st's order for surf_slot: HLE_DRAW_ORD_*, HLE_SURF_ORD_XA its alpha 1. */
+static uint32_t stage_ord(const HleCmdDraw *c, unsigned st)
+{
+    return (c->tex_ord >> 2 * st & 3) | (c->tex_ord & HLE_DRAW_ORD_XA(st) ? HLE_SURF_ORD_XA : 0);
+}
+
 static VkComponentMapping swz_components(uint32_t swz)
 {
     switch (swz) {
@@ -1637,12 +1678,12 @@ static HleVkSurf *tap_source(const HleCmdDraw *c, unsigned st, uint32_t rt_id)
     return ts;
 }
 
-static int gc_find(const HleVkSurf *ts)
+static int gc_find(const HleVkSurf *ts, uint32_t swz)
 {
     for (unsigned i = 0; i < GCOPY_MAX; i++) {
         if (g_gc[i].src == ts->id && g_gc[i].img && g_gc[i].fmt == ts->fmt &&
             g_gc[i].w == ts->w / ts->scale && g_gc[i].h == ts->h / ts->scale &&
-            g_gc[i].swz == sample_swz(ts)) {
+            g_gc[i].swz == swz) {
             return (int)i;
         }
     }
@@ -1653,19 +1694,20 @@ static int gc_find(const HleVkSurf *ts)
 static int gc_cur(const HleCmdDraw *c, unsigned st, uint32_t rt_id)
 {
     HleVkSurf *ts = tap_source(c, st, rt_id);
-    int i = ts ? gc_find(ts) : -1;
+    int i = ts ? gc_find(ts, stage_swz(c, st, ts)) : -1;
     return i >= 0 && g_gc[i].gen == ts->wgen ? i : -1;
 }
 
-/* An entry for ts: its own, an unused one of its kind, a free one, else the
- * one sampled longest ago (its image let go once the GPU is past it). */
-static int gc_entry(const HleVkSurf *ts)
+/* An entry for ts sampled through swz: its own, an unused one of its kind, a
+ * free one, else the one sampled longest ago (its image let go once the GPU
+ * is past it). */
+static int gc_entry(const HleVkSurf *ts, uint32_t swz)
 {
-    int i = gc_find(ts);
+    int i = gc_find(ts, swz);
     if (i >= 0) {
         return i;
     }
-    const uint32_t w = ts->w / ts->scale, h = ts->h / ts->scale, swz = sample_swz(ts);
+    const uint32_t w = ts->w / ts->scale, h = ts->h / ts->scale;
     int pick = -1;
     for (unsigned j = 0; j < GCOPY_MAX && pick < 0; j++) {
         if (!g_gc[j].src && g_gc[j].img && g_gc[j].fmt == ts->fmt && g_gc[j].w == w && g_gc[j].h == h &&
@@ -1751,9 +1793,9 @@ static int gc_entry(const HleVkSurf *ts)
 }
 
 /* ts's copy made again where it was written since (outside a pass). */
-static void gc_make(VkCommandBuffer cb, unsigned slot, HleVkSurf *ts)
+static void gc_make(VkCommandBuffer cb, unsigned slot, HleVkSurf *ts, uint32_t swz)
 {
-    int i = gc_entry(ts);
+    int i = gc_entry(ts, swz);
     if (i < 0 || g_gc[i].gen == ts->wgen) {
         return;
     }
@@ -1796,7 +1838,7 @@ void hle_draw_tex_prep(const HleCmdDraw *c, uint32_t rt_id, VkCommandBuffer cb, 
     for (unsigned st = 0; st < HLE_TSS_STAGES; st++) {
         HleVkSurf *ts = tap_source(c, st, rt_id);
         if (ts && ts->layout != VK_IMAGE_LAYOUT_UNDEFINED) {
-            gc_make(cb, slot, ts);
+            gc_make(cb, slot, ts, stage_swz(c, st, ts));
         }
     }
     for (unsigned st = 0; st < HLE_TSS_STAGES; st++) {
@@ -1872,9 +1914,8 @@ bool hle_draw_snap_needed(const HleCmdDraw *c, uint32_t rt_id)
     return (m & ~hle_draw_fb_stages(c, rt_id)) != 0;
 }
 
-static int snap_get(const HleVkSurf *rt)
+static int snap_get(const HleVkSurf *rt, uint32_t swz)
 {
-    uint32_t swz = sample_swz(rt);
     for (unsigned i = 0; i < g_nsnap; i++) {
         if (g_snap[i].fmt == rt->fmt && g_snap[i].w == rt->w && g_snap[i].h == rt->h &&
             g_snap[i].swz == swz) {
@@ -1928,9 +1969,14 @@ static int snap_get(const HleVkSurf *rt)
     return (int)g_nsnap++;
 }
 
-void hle_draw_snap(VkCommandBuffer cb, HleVkSurf *rt)
+void hle_draw_snap(VkCommandBuffer cb, HleVkSurf *rt, const HleCmdDraw *c)
 {
-    int i = snap_get(rt);
+    /* (read as its stages read it: an X8R8G8B8 one, alpha 1) */
+    uint32_t swz = sample_swz(rt);
+    for (unsigned st = 0; st < HLE_TSS_STAGES; st++) {
+        swz = c->tex[st] == rt->id ? MAX(swz, stage_swz(c, st, rt)) : swz;
+    }
+    int i = snap_get(rt, swz);
     g_snap_cur = i;
     g_snap_rt = rt->id;
     if (i < 0) {
@@ -2027,6 +2073,84 @@ static uint32_t tex_nearest(const uint32_t *tss)
     return (tss[TSS_MAGFILTER] & 7) < 2 || (tss[TSS_MINFILTER] & 7) < 2 ? HLE_TEX_NEAREST : 0;
 }
 
+#define SMP_KEY_ADDR 0x3803Full         /* key's U, V, W */
+
+/* sampler_index's table full: the sampler handed out longest ago retired
+ * (not one of the recording open, nor 0: the draws' sets' size queries take
+ * it), a few at a time; its index is free again once the GPU is past the
+ * frames that used it. Where the draws' sets name samplers by handle (no
+ * descriptor indexing), a new generation of them first: no set made before
+ * is taken again for a sampler made later with the same handle. */
+static void sampler_retire_lru(uint64_t cur)
+{
+    if (g_smp_retire.n >= 4) {
+        return;
+    }
+    /* rank 2: another sampler of its key stays (only the LOD bias is
+     * nearer or farther), 1: another that wraps the same way, 0: the
+     * last of its kind; the highest rank, then the oldest */
+    uint32_t j = 0;
+    int jr = -1;
+    for (uint32_t i = 1; i < g_dr.nsmp; i++) {
+        if (!g_dr.smp[i].s || g_dr.smp[i].used >= cur) {
+            continue;
+        }
+        int r = 0;
+        for (uint32_t k = 0; k < g_dr.nsmp && r < 2; k++) {
+            if (k != i && g_dr.smp[k].s) {
+                r = g_dr.smp[k].key == g_dr.smp[i].key ? 2 :
+                    (g_dr.smp[k].key & SMP_KEY_ADDR) == (g_dr.smp[i].key & SMP_KEY_ADDR) ? MAX(r, 1) : r;
+            }
+        }
+        if (r > jr || (r == jr && g_dr.smp[i].used < g_dr.smp[j].used)) {
+            j = i;
+            jr = r;
+        }
+    }
+    if (!j || (!g_hvk.caps.bindless && !fx_next_gen())) {
+        return;
+    }
+    const HleRetired r = { .h = { H64(g_dr.smp[j].s) }, .slot = j + 1, .after = HLE_RETIRE_PARKED };
+    if (!hle_retire_put(&g_smp_retire, &r, smp_retire_full, NULL)) {
+        return;
+    }
+    g_dr.smp[j].s = VK_NULL_HANDLE;
+    g_dr.smp[j].key = g_dr.smp[j].key2 = UINT64_MAX;    /* (no state's key) */
+}
+
+/* ... and till an index is free, the sampler nearest the state asked for:
+ * the same addressing, filters and border (key), the same scale step and
+ * depth border (key2's bits 32-48), the same anisotropy, then the nearest LOD
+ * bias; with none of the key, one that wraps, mirrors or clamps the same way
+ * (U, V, W: a texture clamped where it repeats is stripes); 0 when none
+ * does. */
+static uint32_t sampler_nearest(uint64_t key, uint64_t key2)
+{
+    float want, b;
+    uint32_t w = (uint32_t)key2, bb;
+    memcpy(&want, &w, 4);
+    uint32_t best = 0;
+    int best_c = -1;
+    float best_d = INFINITY;
+    for (uint32_t i = 0; i < g_dr.nsmp; i++) {
+        const uint64_t k2 = g_dr.smp[i].key2;
+        if (!g_dr.smp[i].s || (g_dr.smp[i].key & SMP_KEY_ADDR) != (key & SMP_KEY_ADDR)) {
+            continue;
+        }
+        const int c = (g_dr.smp[i].key == key ? 3 : 0) +
+                      (((k2 >> 32) & 0x1FFFF) == ((key2 >> 32) & 0x1FFFF) ? 1 + ((k2 >> 49) == (key2 >> 49)) : 0);
+        bb = (uint32_t)k2;
+        memcpy(&b, &bb, 4);
+        const float d = fabsf(b - want);
+        if (c > best_c || (c == best_c && d < best_d)) {
+            best = i;
+            best_c = c;
+            best_d = d;
+        }
+    }
+    return best;
+}
+
 /* sampler_index's lod_down: how many levels finer the stage must sample (the
  * source surface's resolution scale over the target's, as log2 in 1/16ths);
  * d16: the stage's texture a D16 shadow buffer (shadow_fmt 2), whose border
@@ -2044,30 +2168,37 @@ static uint32_t sampler_index(const uint32_t *tss, uint32_t lod_down, bool d16)
     /* the anisotropy, the app's (changed in the in-game menu, #567) and the
      * game's own: samplers made at another level stay for the frames still
      * using them, these new beside them */
-    const uint64_t same = key2;
     const uint32_t own_aniso = (tss[TSS_MINFILTER] & 7) == 3 ? MIN(tss[TSS_MAXANISOTROPY], 31u) : 0;
     key2 |= (uint64_t)(hle_host_anisotropy() & 31) << 49 | (uint64_t)own_aniso << 54;
     /* one per stage a draw: the index last found for the key's hash, before the scan */
     static uint16_t hot[64];
     unsigned h = (unsigned)(((key ^ key2 * 0x9E3779B97F4A7C15ull) * 0xFF51AFD7ED558CCDull) >> 58);
+    const uint64_t cur = hle_back_submits() + 1;
     uint32_t i = hot[h];
     if (i < g_dr.nsmp && g_dr.smp[i].key == key && g_dr.smp[i].key2 == key2) {
+        g_dr.smp[i].used = cur;
         return i;
     }
     for (i = 0; i < g_dr.nsmp; i++) {
         if (g_dr.smp[i].key == key && g_dr.smp[i].key2 == key2) {
             hot[h] = (uint16_t)i;
+            g_dr.smp[i].used = cur;
             return i;
         }
     }
-    if (g_dr.nsmp >= HLE_MAX_SAMPLERS) {
-        /* full: one of the same state at another anisotropy */
-        for (i = 0; i < g_dr.nsmp; i++) {
-            if (g_dr.smp[i].key == key && (g_dr.smp[i].key2 & ((1ull << 49) - 1)) == same) {
-                return i;
-            }
-        }
-        return 0;
+    if (g_dr.nsmp >= HLE_MAX_SAMPLERS && !g_dr.nsmp_free) {
+        /* Full: the one handed out longest ago goes, its index free once
+         * the GPU is past the frames that used it, and till then the nearest
+         * this draw can have. The Return of the King moves the LOD bias of
+         * Helm's Deep's walls in steps of 1/256 (each a sampler of its own):
+         * the table was full within minutes there, every state new after it
+         * got sampler 0 whatever its addressing, and the walls' textures came
+         * out clamped into stripes until a state load (a new process) emptied
+         * the table (#619). */
+        sampler_retire_lru(cur);
+        i = sampler_nearest(key, key2);
+        g_dr.smp[i].used = cur;
+        return i;
     }
     uint32_t bc = tss[TSS_BORDERCOLOR];
     VkSamplerCustomBorderColorCreateInfoEXT cbc = {
@@ -2143,11 +2274,12 @@ static uint32_t sampler_index(const uint32_t *tss, uint32_t lod_down, bool d16)
     if (T.vkCreateSampler(g_hvk.dev, &sci, NULL, &s) != VK_SUCCESS) {
         return 0;
     }
-    i = g_dr.nsmp++;
+    i = g_dr.nsmp_free ? g_dr.smp_free[--g_dr.nsmp_free] : g_dr.nsmp++;
     hot[h] = (uint16_t)i;
     g_dr.smp[i].key = key;
     g_dr.smp[i].key2 = key2;
     g_dr.smp[i].s = s;
+    g_dr.smp[i].used = cur;
     if (g_hvk.caps.bindless) {          /* else the draws' sets take it from smp[] */
         VkDescriptorImageInfo ii = { .sampler = s };
         VkWriteDescriptorSet w = {
@@ -4990,7 +5122,7 @@ static uint32_t stage_slot(const HleCmdDraw *c, unsigned st, uint32_t rt_id, uin
         *flags |= rt->scale > 1 ? 16u << st : 0;
         return slot;
     } else if (c->tex[st] == rt_id && g_loop_rt == rt_id && (rt = hle_surf_get(rt_id)) != NULL) {
-        slot = surf_slot(rt, c->tex_ord >> 2 * st & 3, true);  /* the target itself, its feedback loop */
+        slot = surf_slot(rt, stage_ord(c, st), true);  /* the target itself, its feedback loop */
         *flags |= (c->tex_lin >> st & 1) ? (1u << st) | (rt->scale > 1 ? 256u << st : 0) : 0;
         *flags |= rt->scale > 1 ? 16u << st : 0;
         return slot;
@@ -4999,7 +5131,7 @@ static uint32_t stage_slot(const HleCmdDraw *c, unsigned st, uint32_t rt_id, uin
         *flags |= (c->tex_lin >> st & 1) ? 1u << st : 0;
         g_gc[g].used = hle_back_submits() + 1;
     } else if (ts && (ts->general || ts->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)) {
-        slot = surf_slot(ts, c->tex_ord >> 2 * st & 3, false);  /* RT as texture (identity) */
+        slot = surf_slot(ts, stage_ord(c, st), false);  /* RT as texture (identity) */
         /* linear format: texel coords, of an image at the resolution scale
          * (bit 8 + st) or at 1x (a small target, surf.c surf_scale: its
          * texels are its own, and the scale must not divide them) */

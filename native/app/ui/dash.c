@@ -663,6 +663,8 @@ static void pointer_rest(void)
 static void poll_input(void)
 {
     static float ax[2];
+    static bool s_held;     /* the left button down (its release not seen yet) */
+    static bool s_shift;    /* Shift down as of the events read so far (a click's, in its order) */
     In *in = &D.in;
 #ifdef XBASED_UWP
     /* the Xbox: its controller's buttons in the hints until a keyboard is
@@ -712,12 +714,19 @@ static void poll_input(void)
             pointer_rest();
             /* Alt+Tab's Alt let go elsewhere: not taken as still held (#276) */
             SDL_SetModState(SDL_GetModState() & ~(SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_SHIFT | SDL_KMOD_GUI));
+            s_held = s_shift = false;   /* (their release may come to another window) */
             if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST && pads_away()) {
                 g_rep_dir = 0;      /* a direction held as it went: its release isn't seen now (#592) */
                 ax[0] = ax[1] = 0;
             }
             break;
+        case SDL_EVENT_KEY_UP:
+            if (e.key.key == SDLK_LSHIFT || e.key.key == SDLK_RSHIFT) {
+                s_shift = false;
+            }
+            break;
         case SDL_EVENT_KEY_DOWN: {
+            s_shift |= e.key.key == SDLK_LSHIFT || e.key.key == SDLK_RSHIFT;
 #ifdef XBASED_UWP
             if (e.key.key != SDLK_UNKNOWN) {
                 in->pad = false;
@@ -838,11 +847,19 @@ static void poll_input(void)
             in->mouse_button = e.button.button;
             if (e.button.button == SDL_BUTTON_LEFT) {
                 in->click = true;
+                in->clicks = e.button.clicks;
+                in->shift = s_shift;    /* (a quick Shift+click's Shift may be let go by the frame's end) */
+                s_held = true;
             } else if (e.button.button == SDL_BUTTON_RIGHT) {
                 in->rclick = true;
                 in->back = true;
             } else if (e.button.button == SDL_BUTTON_X1) {
                 in->back = true;
+            }
+            break;
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+            if (e.button.button == SDL_BUTTON_LEFT) {
+                s_held = false;
             }
             break;
         case SDL_EVENT_MOUSE_WHEEL:
@@ -974,6 +991,12 @@ static void poll_input(void)
         in->moved = in->click = in->rclick = false;
         in->wheel = 0;
     }
+    in->held = s_held && g_cursor_at > 0;
+#if defined(_WIN32) && !defined(XBASED_UWP)
+    in->shift |= (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;    /* (as held now: #276) */
+#else
+    in->shift |= (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
+#endif
     if (g_rep_dir && ui_time() >= g_rep_at) {
         press(g_rep_dir);
         in->repeat = true;
@@ -2082,14 +2105,7 @@ void opt_videoflag(List *l, enum UiStr label, unsigned bit)
 
 void game_cfg_path(const LibGame *g, char *out, size_t n)
 {
-    char d[1100];
-    snprintf(d, sizeof(d), "%sgames", cfg_data_dir());
-#ifdef XBASED_UWP
-    cfg_make_dir(d);
-#else
-    SDL_CreateDirectory(d);
-#endif
-    snprintf(out, n, "%s/%s.ini", d, g->g.key);
+    cfg_game_path(g->g.key, out, n);
 }
 
 void states_dir(const LibGame *g, char *out, size_t n)
@@ -3538,7 +3554,8 @@ void dash_edit_begin(const char *key, const char *text)
 {
     D.edit_key = key;
     snprintf(D.edit_tmp, sizeof(D.edit_tmp), "%s", text);
-    D.edit_cur = strlen(D.edit_tmp);
+    D.edit_cur = D.edit_anc = strlen(D.edit_tmp);
+    D.edit_drag = false;
     D.edit_sx = 0;
     D.edit_t = ui_time();
     D.typing = true;    /* a keyboard's letters type (not the keys' moves) */
@@ -3577,21 +3594,62 @@ static size_t u8_next(const char *s, size_t i)
     return i;
 }
 
-/* the caret inside the text; touched: shown steady a moment (a key's) */
+/* the caret and the selection's end inside the text; touched: the caret
+ * shown steady a moment (a key's) */
 static void edit_cur_fix(bool touched)
 {
     const size_t n = strlen(D.edit_tmp);
     if (D.edit_cur > n) {
         D.edit_cur = n;
     }
+    if (D.edit_anc > n) {
+        D.edit_anc = n;
+    }
     if (touched) {
         D.edit_t = ui_time();
     }
 }
 
+/* the selection: bytes a to b (a == b: none) */
+static void edit_sel(size_t *a, size_t *b)
+{
+    *a = D.edit_cur < D.edit_anc ? D.edit_cur : D.edit_anc;
+    *b = D.edit_cur < D.edit_anc ? D.edit_anc : D.edit_cur;
+}
+
+/* the selection taken out of the text, the caret where it began; false: none */
+static bool edit_sel_out(void)
+{
+    size_t a, b;
+    edit_sel(&a, &b);
+    if (a == b) {
+        return false;
+    }
+    memmove(D.edit_tmp + a, D.edit_tmp + b, strlen(D.edit_tmp) - b + 1);
+    D.edit_cur = D.edit_anc = a;
+    return true;
+}
+
+/* the selection to the clipboard (#617); none: the whole text (#603) */
+static void edit_copy(void)
+{
+    size_t a, b;
+    edit_sel(&a, &b);
+    if (a == b) {
+        SDL_SetClipboardText(D.edit_tmp);
+        return;
+    }
+    char t[sizeof(D.edit_tmp)];
+    memcpy(t, D.edit_tmp + a, b - a);
+    t[b - a] = 0;
+    SDL_SetClipboardText(t);
+}
+
 void dash_edit_type(const char *s)
 {
     edit_cur_fix(true);
+    edit_sel_out();     /* typed over the selection */
+    D.edit_anc = D.edit_cur;
     const size_t n = strlen(D.edit_tmp);
     size_t k = strlen(s);
     if (n + k >= sizeof(D.edit_tmp)) {
@@ -3607,26 +3665,34 @@ void dash_edit_type(const char *s)
     memmove(D.edit_tmp + D.edit_cur + k, D.edit_tmp + D.edit_cur, n - D.edit_cur + 1);
     memcpy(D.edit_tmp + D.edit_cur, s, k);
     D.edit_cur += k;
+    D.edit_anc = D.edit_cur;
 }
 
 void dash_edit_rub_out(void)
 {
     edit_cur_fix(true);
+    if (edit_sel_out()) {
+        return;
+    }
     const size_t n = strlen(D.edit_tmp), p = u8_prev(D.edit_tmp, D.edit_cur);
     memmove(D.edit_tmp + p, D.edit_tmp + D.edit_cur, n - D.edit_cur + 1);
-    D.edit_cur = p;
+    D.edit_cur = D.edit_anc = p;
 }
 
 void dash_edit_left(void)
 {
     edit_cur_fix(true);
-    D.edit_cur = u8_prev(D.edit_tmp, D.edit_cur);
+    size_t a, b;
+    edit_sel(&a, &b);
+    D.edit_cur = D.edit_anc = a != b ? a : u8_prev(D.edit_tmp, D.edit_cur);
 }
 
 void dash_edit_right(void)
 {
     edit_cur_fix(true);
-    D.edit_cur = u8_next(D.edit_tmp, D.edit_cur);
+    size_t a, b;
+    edit_sel(&a, &b);
+    D.edit_cur = D.edit_anc = a != b ? b : u8_next(D.edit_tmp, D.edit_cur);
 }
 
 void dash_edit_keys(void)
@@ -3635,15 +3701,26 @@ void dash_edit_keys(void)
     if (D.in.text) {
         dash_edit_type(D.in.text);
     }
-    const bool word = (D.in.mod & SDL_KMOD_CTRL) != 0;
+    const bool word = (D.in.mod & SDL_KMOD_CTRL) != 0, shift = (D.in.mod & SDL_KMOD_SHIFT) != 0;
     edit_cur_fix(D.in.key != 0);
-    if (word && (D.in.key == SDLK_C || D.in.key == SDLK_INSERT || D.in.key == SDLK_X)) {
-        /* the field's text to the clipboard, Ctrl+X taking it out (#603;
-         * Ctrl+V's paste comes as typed text, poll_input) */
-        SDL_SetClipboardText(b);
-        if (D.in.key == SDLK_X) {
-            b[0] = 0;
-            D.edit_cur = 0;
+    size_t sa, sb;
+    edit_sel(&sa, &sb);
+    if (word && D.in.key == SDLK_A) {
+        D.edit_anc = 0;     /* all of it selected */
+        D.edit_cur = strlen(b);
+        return;
+    }
+    if ((word && (D.in.key == SDLK_C || D.in.key == SDLK_INSERT || D.in.key == SDLK_X)) ||
+        (shift && D.in.key == SDLK_DELETE && sa != sb)) {
+        /* the selection (none: the field's text) to the clipboard, Ctrl+X
+         * and Shift+Delete taking it out (#603, #617; Ctrl+V's paste comes
+         * as typed text, poll_input) */
+        edit_copy();
+        if (D.in.key == SDLK_X || D.in.key == SDLK_DELETE) {
+            if (!edit_sel_out()) {
+                b[0] = 0;
+                D.edit_cur = D.edit_anc = 0;
+            }
         }
         D.in.x = false;
         return;
@@ -3655,22 +3732,30 @@ void dash_edit_keys(void)
         D.in.back = false;
         break;
     case SDLK_DELETE:
-        if (D.edit_cur < n) {
+        if (!edit_sel_out() && D.edit_cur < n) {
             const size_t q = u8_next(b, D.edit_cur);
             memmove(b + D.edit_cur, b + q, n - q + 1);
         }
         D.in.x = false;
         break;
     case SDLK_LEFT:
-        do {
-            D.edit_cur = u8_prev(b, D.edit_cur);    /* Ctrl: to the word's start */
-        } while (word && D.edit_cur > 0 && (b[D.edit_cur - 1] != ' ' || b[D.edit_cur] == ' '));
+        if (sa != sb && !shift) {
+            D.edit_cur = sa;    /* (a selection's start, it let go) */
+        } else {
+            do {
+                D.edit_cur = u8_prev(b, D.edit_cur);    /* Ctrl: to the word's start */
+            } while (word && D.edit_cur > 0 && (b[D.edit_cur - 1] != ' ' || b[D.edit_cur] == ' '));
+        }
         D.in.left = false;
         break;
     case SDLK_RIGHT:
-        do {
-            D.edit_cur = u8_next(b, D.edit_cur);    /* Ctrl: to the next word's start */
-        } while (word && D.edit_cur < n && (b[D.edit_cur] == ' ' || b[D.edit_cur - 1] != ' '));
+        if (sa != sb && !shift) {
+            D.edit_cur = sb;
+        } else {
+            do {
+                D.edit_cur = u8_next(b, D.edit_cur);    /* Ctrl: to the next word's start */
+            } while (word && D.edit_cur < n && (b[D.edit_cur] == ' ' || b[D.edit_cur - 1] != ' '));
+        }
         D.in.right = false;
         break;
     case SDLK_HOME:
@@ -3680,7 +3765,10 @@ void dash_edit_keys(void)
         D.edit_cur = n;
         break;
     default:
-        break;
+        return;
+    }
+    if (!shift) {
+        D.edit_anc = D.edit_cur;    /* moved without Shift: nothing selected */
     }
 }
 
@@ -3717,6 +3805,12 @@ void dash_edit_draw(float x, float w, float ty, float size, bool right)
     }
     D.edit_sx = sx;
     ui_clip(x - 2, ty - 6, w + 4, size + 16);
+    size_t a, b;
+    edit_sel(&a, &b);
+    if (a != b) {
+        const float ax = edit_width(a, size);
+        ui_rect(x + sx + ax, ty - 1, edit_width(b, size) - ax, size + 6, ui_alpha(UI_GREEN, 0.4f));
+    }
     ui_text(x + sx, ty, D.edit_tmp, size, UI_FONT_REGULAR, UI_WHITE, UI_ALIGN_LEFT);
     if (((int)((ui_time() - D.edit_t) * 2) & 1) == 0) {
         ui_rect(x + sx + cx, ty, 2, size + 4, UI_GREEN_HI);
@@ -3754,12 +3848,38 @@ bool dash_edit_row(List *l, const char *label)
         fx = l->x + l->w * 0.3f;
     }
     const float fw = l->x + l->w - 12 - fx;
-    /* a click on the text places the caret (not the row's choice: Enter keeps it) */
+    /* a click on the text places the caret (not the row's choice: Enter
+     * keeps it), dragging selects from there, Shift+click from the caret,
+     * a double click selects a word (#617) */
     if (shown && D.in.click && D.in.my >= ry && D.in.my < ry + l->row_h && D.in.mx >= fx - 8 &&
         D.in.mx < fx + fw + 8) {
+        edit_cur_fix(true);
+        D.edit_cur = edit_hit(D.in.mx, fx + D.edit_sx, 26);
+        if (D.in.clicks >= 3) {
+            D.edit_anc = 0;     /* a triple click: all of it */
+            D.edit_cur = strlen(D.edit_tmp);
+        } else if (D.in.clicks == 2) {
+            const char *b = D.edit_tmp;
+            size_t s0 = D.edit_cur, s1 = D.edit_cur;
+            while (s0 > 0 && b[u8_prev(b, s0)] != ' ') {
+                s0 = u8_prev(b, s0);
+            }
+            while (b[s1] && b[s1] != ' ') {
+                s1 = u8_next(b, s1);
+            }
+            D.edit_anc = s0;
+            D.edit_cur = s1;
+        } else if (!D.in.shift) {
+            D.edit_anc = D.edit_cur;
+        }
+        D.edit_drag = D.in.clicks < 2;
+        D.in.click = false;
+    } else if (D.edit_drag && D.in.held && D.in.mx >= 0) {
         D.edit_cur = edit_hit(D.in.mx, fx + D.edit_sx, 26);
         D.edit_t = ui_time();
-        D.in.click = false;
+        D.in.moved = false;     /* (a row passed over isn't chosen: the field stays) */
+    } else if (!D.in.held) {
+        D.edit_drag = false;
     }
     const bool r = list_row(l, label, NULL, NULL);
     if (shown) {
@@ -4299,6 +4419,13 @@ int dash_run(SDL_Window *win, const char *exe)
         cfg_save(&D.global);
     }
     i18n_set(cfg_get(&D.global, "ui.lang"));
+    {
+        /* the games' own settings out of the games folder (#641) */
+        const int moved = cfg_game_settings_move();
+        if (moved) {
+            nc_log("xbased-dash", "%d game settings files moved from games/ to settings/", moved);
+        }
+    }
     cc_sync(&D.global);     /* the EEPROM changed by hand or by a title meanwhile */
     dash_soundtracks_sync();    /* songs added to the soundtracks' folder meanwhile */
     upd_cleanup();

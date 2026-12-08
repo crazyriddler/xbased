@@ -1680,20 +1680,31 @@ bool hle_present_unchanged(HleWindow *win, uint64_t key)
         have_sc = g_rm.sh->src[g_rm.slot].vsync == vsync_now();
     }
 #endif
-    if (sl_pending() || (g_sl.run[SL_TUBE] && __atomic_load_n(&g_sl.nsub, __ATOMIC_RELAXED) > 1)) {
-        return false;   /* a preset to take up, or the tube's refreshes each presented */
+    if (hle_present_each_refresh()) {
+        return false;
     }
     if (ov_new() || g_ps.shot_want || !g_ps.shown || !win || win != g_ps.win || g_ps.stale || !have_sc ||
         key != g_ps.shown_key || ww != g_ps.wsize.width || wh != g_ps.wsize.height ||
         hle_disp_gamma_seq() != g_ps.ramp_gen) {
         return false;
     }
+    return !hle_present_front_new();
+}
+
+bool hle_present_each_refresh(void)
+{
+    /* a preset to take up, or the tube's refreshes each presented */
+    return sl_pending() || (g_sl.run[SL_TUBE] && __atomic_load_n(&g_sl.nsub, __ATOMIC_RELAXED) > 1);
+}
+
+bool hle_present_front_new(void)
+{
     uint32_t gen, swap_id;
     const bool front = hle_disp_front(&gen, &swap_id);
     if (front != g_ps.have) {
-        return false;
+        return true;
     }
-    return !front || (gen == g_ps.f.gen && swap_id == g_ps.f.swap_id);
+    return front && (gen != g_ps.f.gen || swap_id != g_ps.f.swap_id);
 }
 
 /* ---- the frame's pictures (vk/share.h): a ring of shared images instead

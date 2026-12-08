@@ -2659,7 +2659,7 @@ static void dispatch(const HleCmdHdr *h)
         }
         if (snap) {
             close_pass_why(PE_COPY);
-            hle_draw_snap(cb_get(), hle_surf_get(g_back.rt));
+            hle_draw_snap(cb_get(), hle_surf_get(g_back.rt), p);
         }
         if (g_hle_gpucut == 3) {
             if (!g_back.pass_open) {

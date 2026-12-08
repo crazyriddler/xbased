@@ -615,7 +615,7 @@ static void size_text(int64_t bytes, char *out, size_t n)
 }
 
 /* X on a title (#468): its saves, or everything the emulator keeps of the
- * game besides: its settings (games/<ID>.<version>.ini), its save states
+ * game besides: its settings (settings/<ID>.<version>.ini), its save states
  * (states/<ID>.<version>/) and the cover and icon (covers/<ID>.<version>.png,
  * .icon.png, .ico) of the versions no longer in the library (those still
  * there keep theirs: the library shows them, and the icon comes only from
@@ -665,7 +665,7 @@ static void del_title(Dash *d)
     remove_tree(e->dir);
     if (g_del_all) {
         char dir[1100];
-        static const char *const k_dirs[3] = {"games", "states", "covers"};
+        static const char *const k_dirs[3] = {"settings", "states", "covers"};
         for (int i = 0; i < 3; i++) {
             snprintf(dir, sizeof(dir), "%s%s", cfg_data_dir(), k_dirs[i]);
             remove_named(dir, e->id, i == 2);

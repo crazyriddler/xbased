@@ -8,8 +8,9 @@
  * so does whatever the player's own controller or keys press now, as the
  * game would get it. A sets one (a stick: its four ways in turn), X clears
  * it, Y sets them all in turn, View puts the defaults back; LB and RB change
- * the player. L3 and R3 held two seconds test the controls (#475): what's
- * pressed lights up and nothing moves or changes, till they're held again.
+ * the player. L3 and R3 held two seconds test the controls (#475), T on the
+ * keyboard (#641): what's pressed lights up and nothing moves or changes,
+ * till they're held again.
  */
 #include "native/app/ui/dash_int.h"
 #include "native/app/ui/input_map.h"
@@ -461,7 +462,7 @@ static float PY(const Place *p, float uy)
 typedef struct {
     float on[IM_INPUTS];
     float lx, ly, rx, ry;   /* the sticks as the game gets them, -1..1, up positive */
-    bool combo;             /* L3 and R3 held: the test's (the controller's own, or as bound) */
+    bool combo;             /* the test's: L3 and R3 held (the controller's own, or as bound), or T */
 } Lit;
 
 static float lit_max(const Lit *l, int a, int n)
@@ -1176,8 +1177,17 @@ static void read_lit(Lit *l)
     if (!keys && !pad && g_wk < 0) {
         return;
     }
-    l->combo = pad && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_STICK) &&
-               SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_STICK);
+    /* The keyboard's is T, held: the keys a player put the stick clicks on
+     * may be the menu's own (C and V: V put the defaults back first, #641).
+     * A controller's, its own L3 and R3 or the buttons bound to them. */
+    l->combo = (pad && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_STICK) &&
+                SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_STICK)) ||
+               (keys && keys[SDL_SCANCODE_T]);
+    if (pad && !l->combo && g_set == SET_DUKE) {
+        ImPad o;
+        im_read_mouse(&m, p, NULL, pad, false, &o);
+        l->combo = (o.buttons >> 6 & 1) && (o.buttons >> 7 & 1);   /* (IM_LS, IM_RS as k_bits has them) */
+    }
     if (g_set == SET_GUN) {
         /* (the mouse's buttons the keyboard's player's: its trigger and reload) */
         float v[IG_INPUTS];
@@ -1189,10 +1199,6 @@ static void read_lit(Lit *l)
         l->ly = v[IG_AIM_UP] - v[IG_AIM_DOWN];
         l->rx = v[IG_TRIGHT] - v[IG_TLEFT];
         l->ry = v[IG_TUP] - v[IG_TDOWN];
-        /* the test's keys: the Duke's stick clicks' */
-        const SDL_Keycode k1 = m.key[p][IM_LS], k2 = m.key[p][IM_RS];
-        l->combo = l->combo || (keys && k1 && k2 && !(k1 & IM_KEY_MOUSE) && !(k2 & IM_KEY_MOUSE) &&
-                                keys[SDL_GetScancodeFromKey(k1, NULL)] && keys[SDL_GetScancodeFromKey(k2, NULL)]);
         return;
     }
     if (g_set == SET_WHEEL) {
@@ -1226,7 +1232,6 @@ static void read_lit(Lit *l)
     l->on[IM_RDOWN] = l->ry < -dz;
     l->on[IM_RLEFT] = l->rx < -dz;
     l->on[IM_RRIGHT] = l->rx > dz;
-    l->combo = l->combo || (l->on[IM_LS] > 0 && l->on[IM_RS] > 0);
 }
 
 /* ------------------------------------------------------------ the screen */
@@ -1376,17 +1381,11 @@ bool pad_testing(void)
     return g_test && ui_time() - g_seen_t < 0.5;
 }
 
-/* the combination's glyph: the sticks' clicks, or the keys they're on */
+/* the combination's glyph: the sticks' clicks, or the keyboard's T */
 static void combo_glyph(const Config *c, char *out, size_t n)
 {
-    char k1[48], k2[48], pd[48];
-    im_binding_parts(c, D.player, IM_LS, k1, sizeof(k1), pd, sizeof(pd));
-    im_binding_parts(c, D.player, IM_RS, k2, sizeof(k2), pd, sizeof(pd));
-    if (!D.in.pad && k1[0] && k2[0]) {
-        snprintf(out, n, "%s + %s", k1, k2);
-    } else {
-        snprintf(out, n, "L3 + R3");
-    }
+    (void)c;
+    snprintf(out, n, "%s", D.in.pad ? "L3 + R3" : "T");
 }
 
 static bool g_sbcp;     /* Steel Battalion's controller's page shown */
