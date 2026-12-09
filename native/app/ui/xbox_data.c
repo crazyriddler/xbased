@@ -7,6 +7,7 @@
 #include "native/core/gdox_image.h"
 #include "native/core/fold_image.h"
 #include "native/arcade/chihiro.h"
+#include "native/arcade/fatx.h"
 #include "native/arcade/gdrom.h"
 #include "native/arcade/profiles.h"
 
@@ -308,11 +309,53 @@ static int read_arcade(const char *path, XdGame *g)
     return 1;
 }
 
+/* A Chihiro game's image already decrypted (#639: a netboot image): the
+ * game its boot.id names, as an extracted game's folder has it */
+static bool read_fatx_image(const char *path, XdGame *g)
+{
+    NcFatx *v = nc_fatx_open_gdrom(path);
+    if (!v) {
+        return false;
+    }
+    NcFatxEntry *l = NULL;
+    const int n = nc_fatx_list(v, nc_fatx_root(v), &l);
+    uint8_t b[NC_CHIHIRO_BOOTID_SIZE];
+    NcChihiroBootId bid;
+    bool have = false;
+    for (int i = 0; i < n && !have; i++) {
+        if (!l[i].dir && !SDL_strcasecmp(l[i].name, "boot.id") && l[i].size >= sizeof(b)) {
+            have = nc_fatx_read(v, l[i].cluster, 0, b, sizeof(b)) && nc_chihiro_bootid(b, sizeof(b), &bid);
+        }
+    }
+    free(l);
+    g->size = (int64_t)nc_fatx_size(v);
+    nc_fatx_close(v);
+    const NcArcGame *arc = have ? nc_arc_game_boot(bid.game_id) : NULL;
+    if (!arc || arc->kind == NC_ARC_NONE) {
+        return false;
+    }
+    g->title_id = NC_ARC_TITLE_ID(arc->number);
+    g->version = nc_arc_boot_version(bid.game_id, bid.name);     /* each release its own */
+    snprintf(g->title, sizeof(g->title), "%s", arc->title);
+    g->regions = arc->japan ? 2 : 7;
+    g->year = bid.year >= 2000 && bid.year <= 2012 ? bid.year : 0;
+    uint32_t h = 0x811C9DC5u ^ (uint32_t)g->size;
+    for (size_t i = 0; i < sizeof(b); i++) {
+        h = (h ^ b[i]) * 16777619u;
+    }
+    g->disc_sig = h ? h : 1;
+    snprintf(g->key, sizeof(g->key), "%08X.%u", g->title_id, g->version);
+    return true;
+}
+
 bool xd_read_game(const char *path, XdGame *g)
 {
     memset(g, 0, sizeof(*g));
     snprintf(g->path, sizeof(g->path), "%s", path);
     xd_clean_name(path, g->title, sizeof(g->title));
+    if (nc_fatx_image_name(path)) {
+        return read_fatx_image(path, g);
+    }
     if (nc_gdrom_name(path)) {
         const int r = read_arcade(path, g);
         if (r >= 0) {

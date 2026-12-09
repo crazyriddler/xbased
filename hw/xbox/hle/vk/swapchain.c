@@ -59,6 +59,10 @@
 #ifndef _WIN32
 #include <SDL3/SDL_vulkan.h>
 #endif
+#ifdef __linux__
+#include <pthread.h>
+#include <time.h>
+#endif
 
 #define T (g_ps.t)
 #define PS_FRAMES 3             /* the presenter's submits in flight */
@@ -917,6 +921,126 @@ static void idle(void)
     hle_vk_check(r, "vkQueueWaitIdle (present)");
 }
 
+#ifdef __linux__
+/* Linux: the display's vsyncs, as the presents' completions have them. The
+ * vblank kept to none there and ran on the console's clock (59.94 Hz) beside
+ * the display's (60 Hz on most): every 17 s a frame was shown twice, and as
+ * the two clocks passed each other the frames' presents fell around the
+ * vsync for seconds at a time, shown for one refresh or two in turn (Tony
+ * Hawk's Pro Skater 3 juddering now and then at 60 fps, #645). Windows has
+ * the compositor's (app/vsync.c), the Xbox its display output's. With V-Sync
+ * on, each present goes on screen at a vsync: a thread waits for the newest
+ * (VK_KHR_present_wait) and hands the instant it went on to the vblank
+ * (hle_host_display_vsync), which keeps to them when a frame is a whole
+ * number of their refreshes (native/dev/nv2a.c). On a 60 Hz FIFO display
+ * simulated beside the presents, running free left 4 refreshes a minute
+ * with no new frame and spells of a frame behind (Pro Skater 3 at 60 fps);
+ * kept to them, none at 60 fps and none at 30 (Warrior Within, each frame
+ * two refreshes). */
+static struct {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    bool started;
+    VkSwapchainKHR sc;          /* the swapchain whose presents are waited for (none: no waits) */
+    uint64_t id, done;          /* its newest present's id; the newest waited for */
+    VkSwapchainKHR busy;        /* the one a wait is on now */
+    uint64_t next;              /* the next present's id (any swapchain's: they only grow) */
+} g_pw = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
+
+#define PW_WAIT_NS 50000000ull  /* a wait's longest: a swapchain made again waits that long at most */
+
+static void *pw_thread(void *arg)
+{
+    (void)arg;
+    unsigned fed = 0;
+    for (;;) {
+        pthread_mutex_lock(&g_pw.mu);
+        while (!g_pw.sc || g_pw.done >= g_pw.id) {
+            pthread_cond_wait(&g_pw.cv, &g_pw.mu);
+        }
+        const VkSwapchainKHR sc = g_pw.sc;
+        const uint64_t id = g_pw.id;    /* the newest: one vsync's instant a wait */
+        g_pw.busy = sc;
+        pthread_mutex_unlock(&g_pw.mu);
+        const VkResult r = T.vkWaitForPresentKHR(g_hvk.dev, sc, id, PW_WAIT_NS);
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        pthread_mutex_lock(&g_pw.mu);
+        g_pw.busy = VK_NULL_HANDLE;
+        const bool same = g_pw.sc == sc;
+        if (same && r != VK_TIMEOUT) {
+            g_pw.done = id;             /* (an error: that one left out) */
+        }
+        pthread_cond_broadcast(&g_pw.cv);
+        pthread_mutex_unlock(&g_pw.mu);
+        if (same && r == VK_SUCCESS) {
+            hle_host_display_vsync((uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec);
+            if (!fed++) {
+                hle_log("xbased-hle-back", "present: the display's vsyncs from the presents (present wait), "
+                        "for the vblank");
+            }
+        }
+    }
+    return NULL;
+}
+
+/* The id for a present into the swapchain (0: none, nothing waited for) */
+static uint64_t pw_id(void)
+{
+    if (!g_hvk.caps.present_wait || !g_ps.sc || g_ps.vmode != 1) {
+        return 0;
+    }
+    pthread_mutex_lock(&g_pw.mu);
+    if (!g_pw.started) {
+        pthread_t t;
+        g_pw.started = true;
+        if (pthread_create(&t, NULL, pw_thread, NULL) == 0) {
+            pthread_detach(t);
+        } else {
+            g_hvk.caps.present_wait = false;
+        }
+    }
+    const uint64_t id = ++g_pw.next;
+    pthread_mutex_unlock(&g_pw.mu);
+    return g_hvk.caps.present_wait ? id : 0;
+}
+
+/* ... presented: the newest to wait for */
+static void pw_presented(uint64_t id)
+{
+    pthread_mutex_lock(&g_pw.mu);
+    if (g_pw.sc != g_ps.sc) {
+        g_pw.sc = g_ps.sc;
+        g_pw.done = id - 1;
+    }
+    g_pw.id = id;
+    pthread_cond_broadcast(&g_pw.cv);
+    pthread_mutex_unlock(&g_pw.mu);
+}
+
+/* sc about to go: no wait on it from now (one on it now ends first) */
+static void pw_forget(VkSwapchainKHR sc)
+{
+    if (!sc) {
+        return;
+    }
+    pthread_mutex_lock(&g_pw.mu);
+    if (g_pw.sc == sc) {
+        g_pw.sc = VK_NULL_HANDLE;
+        g_pw.id = g_pw.done = 0;
+    }
+    while (g_pw.busy == sc) {
+        pthread_cond_wait(&g_pw.cv, &g_pw.mu);
+    }
+    pthread_mutex_unlock(&g_pw.mu);
+}
+#else
+static void pw_forget(VkSwapchainKHR sc)
+{
+    (void)sc;
+}
+#endif
+
 static bool remote_images(void);
 
 static void drop_images(void)
@@ -948,6 +1072,7 @@ static void drop_window(void)
     }
     drop_images();
     if (g_ps.sc) {
+        pw_forget(g_ps.sc);
         T.vkDestroySwapchainKHR(g_hvk.dev, g_ps.sc, NULL);
         g_ps.sc = VK_NULL_HANDLE;
     }
@@ -1044,6 +1169,7 @@ static bool make_swapchain(uint32_t w, uint32_t h)
         /* a CoreWindow takes one swapchain at a time (DXGI's): the old one
          * gone before the new one is made */
         drop_images();
+        pw_forget(old);
         T.vkDestroySwapchainKHR(g_hvk.dev, old, NULL);
         old = g_ps.sc = VK_NULL_HANDLE;
 #endif
@@ -1062,6 +1188,7 @@ static bool make_swapchain(uint32_t w, uint32_t h)
     VkResult r = T.vkCreateSwapchainKHR(g_hvk.dev, &ci, NULL, &sc);
     drop_images();
     if (old) {
+        pw_forget(old);
         T.vkDestroySwapchainKHR(g_hvk.dev, old, NULL);
     }
     g_ps.sc = sc;
@@ -1090,6 +1217,7 @@ static bool make_swapchain(uint32_t w, uint32_t h)
     if (!imgs || ri != VK_SUCCESS) {
         hle_log("xbased-hle-back", "present: the swapchain's %u images: %d", ni, ri);
         g_free(imgs);
+        pw_forget(sc);
         T.vkDestroySwapchainKHR(g_hvk.dev, sc, NULL);
         g_ps.sc = VK_NULL_HANDLE;
         return false;
@@ -3669,6 +3797,13 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, i
     VkPresentInfoKHR pi = { .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = cpu_wait ? 0 : 1,
                             .pWaitSemaphores = &g_ps.drawn[g_ps.idx], .swapchainCount = 1,
                             .pSwapchains = &g_ps.sc, .pImageIndices = &g_ps.idx };
+#ifdef __linux__
+    const uint64_t pw = pw_id();
+    VkPresentIdKHR pidi = { .sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR, .swapchainCount = 1, .pPresentIds = &pw };
+    if (pw) {
+        pi.pNext = &pidi;
+    }
+#endif
     hle_vk_queue_lock();
     const int64_t ts0 = hle_now_ns();
     VkResult r = T.vkQueueSubmit2(g_hvk.queue, 1, &si, VK_NULL_HANDLE);
@@ -3704,6 +3839,11 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, i
         g_ps.shown = true;
         g_ps.shown_key = key;
         g_ov.presented++;
+#ifdef __linux__
+        if (pw) {
+            pw_presented(pw);
+        }
+#endif
     }
     if (pr == VK_ERROR_OUT_OF_DATE_KHR || (pr == VK_SUBOPTIMAL_KHR && g_ps.follows)) {
         g_ps.stale = true;

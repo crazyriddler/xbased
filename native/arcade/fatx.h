@@ -28,9 +28,16 @@ typedef struct NcFatxEntry {
 } NcFatxEntry;
 
 /* path: a Chihiro game's GD-ROM (.cue .gdi .chd) with its key beside it
- * (pic.h): its image's volume. NULL: not one, no key, or not FATX. */
+ * (pic.h), or its image already decrypted (nc_fatx_image_name): the
+ * image's volume. NULL: not one, no key, or not FATX. */
 NcFatx *nc_fatx_open_gdrom(const char *path);
+/* path is a Chihiro game's image already decrypted, the volume as it is:
+ * a .bin that starts with FATX's header (a netboot image, made from the
+ * GD-ROM and its key for xemu's Chihiro fork: #639). A GD-ROM's own
+ * tracks (.bin too) don't. */
+bool nc_fatx_image_name(const char *path);
 void nc_fatx_close(NcFatx *v);
+uint64_t nc_fatx_size(const NcFatx *v);    /* the image's bytes */
 uint32_t nc_fatx_root(const NcFatx *v);
 /* the folder starting at cluster: its entries in *out (free it), how many;
  * -1 unreadable */

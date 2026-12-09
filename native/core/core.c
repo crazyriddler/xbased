@@ -27,6 +27,7 @@ static NcThread *g_boot;
 static bool g_relaunch;
 static bool g_dashboard;        /* boot the dashboard (nc_core_set_dashboard) */
 static char g_loadstate[512];   /* boot into this savestate (nc_core_set_loadstate) */
+static char g_boot_xbe[NC_LAUNCH_PAGE]; /* the disc's program to boot (nc_core_set_xbe; "": default.xbe) */
 static bool g_loaded;
 
 void nc_core_set_relaunch(bool on)
@@ -37,6 +38,23 @@ void nc_core_set_relaunch(bool on)
 void nc_core_set_dashboard(bool on)
 {
     g_dashboard = on;
+}
+
+void nc_core_set_xbe(const char *name)
+{
+    /* a path on the disc, either slash, with or without the leading one */
+    g_boot_xbe[0] = 0;
+    while (name && (*name == '\\' || *name == '/')) {
+        name++;
+    }
+    if (!name || !name[0] || !strcasecmp(name, "default.xbe") || strstr(name, "..") ||
+        strlen(name) + 2 > sizeof(g_boot_xbe)) {
+        return;
+    }
+    snprintf(g_boot_xbe, sizeof(g_boot_xbe), "\\%s", name);
+    for (char *p = g_boot_xbe; *p; p++) {
+        *p = *p == '/' ? '\\' : *p;
+    }
 }
 
 void nc_core_set_loadstate(const char *path)
@@ -205,6 +223,13 @@ bool nc_core_boot(NcCore *c, int disc_fd)
     static uint8_t page[NC_LAUNCH_PAGE];
     bool have_page = false;
     char xbe_path[NC_LAUNCH_PAGE] = "\\default.xbe";
+    if (g_boot_xbe[0] && !chihiro && !g_dashboard) {
+        /* another of the disc's programs, as a launcher on it starts them
+         * (Dead or Alive Ultimate's two games on either disc, #632) */
+        snprintf(xbe_path, sizeof(xbe_path), "%s", g_boot_xbe);
+        snprintf(c->kernel.image_path, sizeof(c->kernel.image_path), "\\Device\\CdRom0%s", xbe_path);
+        nc_log("xbased-native", "booting the disc's %s", xbe_path);
+    }
     if (chihiro) {
         snprintf(xbe_path, sizeof(xbe_path), "%s%s", arcade.exe[0] == '\\' ? "" : "\\", arcade.exe);
         snprintf(c->kernel.image_path, sizeof(c->kernel.image_path), "\\Device\\CdRom0%s", xbe_path);
@@ -245,8 +270,10 @@ bool nc_core_boot(NcCore *c, int disc_fd)
                    *(const uint32_t *)page);
         } else {
             have_page = false;
-            snprintf(xbe_path, sizeof(xbe_path), "%s", g_dashboard ? NC_DASHBOARD_PATH : "\\default.xbe");
-            snprintf(c->kernel.image_path, sizeof(c->kernel.image_path), "%s", g_dashboard ? NC_DASHBOARD_PATH : "");
+            if (!g_boot_xbe[0] || g_dashboard) {
+                snprintf(xbe_path, sizeof(xbe_path), "%s", g_dashboard ? NC_DASHBOARD_PATH : "\\default.xbe");
+                snprintf(c->kernel.image_path, sizeof(c->kernel.image_path), "%s", g_dashboard ? NC_DASHBOARD_PATH : "");
+            }
             nc_log("xbased-native", "relaunch: no launch data page, booting %s", xbe_path);
         }
     }

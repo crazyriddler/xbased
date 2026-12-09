@@ -87,6 +87,12 @@ bool nc_gdrom_name(const char *path)
     return false;
 }
 
+bool nc_fatx_image_name(const char *path)
+{
+    (void)path;
+    return false;
+}
+
 NcFatx *nc_fatx_open_gdrom(const char *path)
 {
     (void)path;

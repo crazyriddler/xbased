@@ -172,8 +172,10 @@ static void *vsync_thread(void *arg)
     return NULL;
 }
 #else
-/* Linux: no compositor's vblanks to follow; the emulated display's clock
- * runs free (nv2a.c, as with no panel) */
+/* Linux: no compositor's vblanks to wait for here; the presenter hands on
+ * the display's from its presents' completions where the driver has them
+ * (VK_KHR_present_wait, vk/swapchain.c), and the vblank runs free otherwise
+ * (nv2a.c, as with no panel) */
 static void *vsync_thread(void *arg)
 {
     return arg;

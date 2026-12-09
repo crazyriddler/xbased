@@ -3285,6 +3285,21 @@ static void uber_init(const VkDescriptorSetLayout *sets, uint32_t nsets, const V
         g_ub.mode = 0;
         return;
     }
+    /* An Xbox app of Dev Home's App type may use 1 GB, not a Game's 5: the
+     * interpreters built whole, a few at once on the look-ahead's threads, took
+     * the console's shader compiler past it at a game's first frames, and it
+     * crashed (#655: with 1 GB of the 5 left, Buffy at 1x went to the limit
+     * and crashed in XBSC_XS.dll as the reporter's games did; without them it
+     * stayed 150 MB under it, as 1.2.33 did). Off there: new shaders built
+     * asynchronously. */
+    const unsigned long long lim = hle_host_mem_limit();
+    if (lim && lim < (2048ull << 20) && !(e && *e)) {
+        hle_log("xbased-hle-pipe", "interpreter pipelines: off (the app may use %llu MiB): new shaders built "
+                "asynchronously", lim >> 20);
+        hle_pipe_no_interpreters();
+        g_ub.mode = 0;
+        return;
+    }
     /* Without pipeline libraries (AMD's Windows driver, #307; the Xbox's Dozen)
      * theirs are built whole, a pipeline for each state the draws have where
      * that state is built into the pipeline (no dynamic vertex input: the
@@ -4860,6 +4875,18 @@ static void pipe_async_init(void)
                      ((offsetof(PipeKey, pk) + sizeof(HlePshKey) + 7) & ~(size_t)7));
     /* up to ds: the key as it was before ds */
     HLE_BUILD_BUG_ON(offsetof(PipeKey, ds) != offsetof(PipeKey, vi) + sizeof(ViKey));
+    /* The record outlives the app's versions (its keys built again by each,
+     * pipeasync.c): a key that changes (these sizes, or what its bytes mean)
+     * takes REC_VERSION up there, and these with it. */
+#ifdef XBASED_DOZEN
+    HLE_BUILD_BUG_ON(sizeof(PipeKey) != 720);
+    HLE_BUILD_BUG_ON(sizeof(DsKey) != 104);
+#else
+    HLE_BUILD_BUG_ON(sizeof(PipeKey) != 704);
+    HLE_BUILD_BUG_ON(sizeof(DsKey) != 88);
+#endif
+    HLE_BUILD_BUG_ON(sizeof(HlePshKey) != 192);
+    HLE_BUILD_BUG_ON(sizeof(ViKey) != 144);
     const HleCaps *c = &g_hvk.caps;
     g_key_bytes = !c->eds1 || !c->eds2 ? sizeof(PipeKey)
                   : c->vids ? offsetof(PipeKey, vi) : offsetof(PipeKey, ds);

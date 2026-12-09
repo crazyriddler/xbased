@@ -2234,7 +2234,7 @@ static void go_spawn(void)
         SetEnvironmentVariableA("XBASED_SESSION_GAME", g_go.game[0] ? g_go.game : NULL);
         SetEnvironmentVariableA("XBASED_SESSION_T0", g_go.game[0] ? t0 : NULL);
         dash_save_wait();       /* the settings written before the app starts again */
-        if (!g_go.has_extra || !strncmp(g_go.extra, "loadstate=", 10)) {
+        if (!g_go.has_extra || !strncmp(g_go.extra, "loadstate=", 10) || !strncmp(g_go.extra, "xbe=", 4)) {
             /* the game in this process: the dashboard closes and win_main.c
              * goes on into the game, the screen black between them, as on
              * the PC (the app started again showed the console's splash
@@ -4021,6 +4021,32 @@ static void scr_game(void)
         }
         if (list_row(&l, T(S_PLAY), NULL, NULL)) {
             launch_game(g, NULL);
+        }
+        /* Dead or Alive Ultimate (#632): both games on each of its two
+         * discs (54430006, every region's four, xemu's title database),
+         * its default.xbe booting the one that disc is for; either one
+         * here, booted as that launcher boots it */
+        static const struct {
+            uint32_t title_id;
+            const char *xbe, *name;
+        } k_disc_games[] = {
+            {0x54430006u, "Doa1.xbe", "Dead or Alive 1 Ultimate"},
+            {0x54430006u, "DOA2.xbe", "Dead or Alive 2 Ultimate"},
+        };
+        for (size_t i = 0; i < sizeof(k_disc_games) / sizeof(k_disc_games[0]); i++) {
+            if (g->g.title_id != k_disc_games[i].title_id) {
+                continue;
+            }
+            char label[160];
+            snprintf(label, sizeof(label), T(S_START_PROGRAM), k_disc_games[i].name);
+            if (locked) {
+                list_next_off(LIST_OFF, 0);
+            }
+            if (list_row(&l, label, NULL, NULL)) {
+                char arg[64];
+                snprintf(arg, sizeof(arg), "xbe=%s", k_disc_games[i].xbe);
+                launch_game(g, arg);
+            }
         }
     }
     if (locked) {

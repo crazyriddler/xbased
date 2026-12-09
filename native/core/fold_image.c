@@ -416,8 +416,9 @@ bool nc_fold_attach(int fd)
         return false;
     }
     const bool xbe = pread(fd, magic, 4, 0) == 4 && !memcmp(magic, "XBEH", 4);
-    /* or a Chihiro game's GD-ROM (its .cue, .gdi or .chd) */
-    if (!xbe && (!fd_path(fd, dir, sizeof(dir)) || !nc_gdrom_name(dir))) {
+    /* or a Chihiro game's GD-ROM (its .cue, .gdi or .chd), or its image
+     * already decrypted (a .bin, #639) */
+    if (!xbe && (!fd_path(fd, dir, sizeof(dir)) || (!nc_gdrom_name(dir) && !nc_fatx_image_name(dir)))) {
         return false;
     }
     if (nc_fold_is(fd)) {

@@ -9,6 +9,7 @@ X(S_EXIT, "Exit", "Salir", "Quitter", "Beenden", "Esci", "Sair", "Выход", "
 X(S_BACK, "Back", "Atrás", "Retour", "Zurück", "Indietro", "Voltar", "Назад", "Wstecz", "戻る", "返回", "뒤로")
 X(S_SELECT, "Select", "Elegir", "Choisir", "Auswählen", "Seleziona", "Selecionar", "Выбрать", "Wybierz", "決定", "选择", "선택")
 X(S_PLAY, "Play", "Jugar", "Jouer", "Spielen", "Gioca", "Jogar", "Играть", "Graj", "プレイ", "开始游戏", "플레이")
+X(S_START_PROGRAM, "Start %s", "Iniciar %s", "Lancer %s", "%s starten", "Avvia %s", "Iniciar %s", "Запустить %s", "Uruchom %s", "%s を起動", "启动 %s", "%s 실행")
 X(S_CHANGE, "Change", "Cambiar", "Modifier", "Ändern", "Cambia", "Alterar", "Изменить", "Zmień", "変更", "更改", "변경")
 X(S_DELETE, "Delete", "Borrar", "Supprimer", "Löschen", "Elimina", "Excluir", "Удалить", "Usuń", "削除", "删除", "삭제")
 X(S_COPY, "Copy", "Copiar", "Copier", "Kopieren", "Copia", "Copiar", "Копировать", "Kopiuj", "コピー", "复制", "복사")

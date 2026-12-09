@@ -169,6 +169,8 @@ static unsigned g_pick_n;
 /* Push-buffer mode (hle_host_pb_mode): the HLE consumes channel 0's FIFO. */
 static bool g_pbmode;
 static void flip_waits(void);
+static int64_t wrap_half(int64_t x, int64_t pd);
+#define JUMP_WATCH 16
 
 /* debug: NC_NV2A_CENSUS=1 / debug.xbased.nvcensus=1 at boot: the registers the
  * guest reads and writes, by offset: each new one logged as it first comes
@@ -699,7 +701,28 @@ static void nv2a_write(void *opaque, uint32_t off, uint64_t value, unsigned size
 
 void nc_dev_nv2a_display_vsync(uint64_t ns)
 {
-    const uint64_t last = __atomic_load_n(&g_disp_vsync_ns, __ATOMIC_ACQUIRE);
+    uint64_t last = __atomic_load_n(&g_disp_vsync_ns, __ATOMIC_ACQUIRE);
+#if defined(_WIN32) && !defined(XBASED_UWP)
+    /* Windows: the compositor's wakes (app/vsync.c DwmFlush) on a laptop's
+     * Intel GPU now and then came a good part of a refresh off the ones
+     * before, from then on, the panel's refreshes going on as before (the
+     * period they measured stayed the panel's, 16.68 ms, those intervals
+     * left out of it). Kept to where they went, the vblank moved with each
+     * of them: Crash Bandicoot at 60.2 fps beside a 59.95 Hz panel, a frame
+     * too many every 4 s, and the presenter's pickups seen jumping each time,
+     * the vblank held and let go in turn (#616). Simulated on a 60 Hz panel
+     * (the wakes 6 ms earlier every 90): 60.2 to 60.3 fps and 247 turns in
+     * 60 s, 59.7 to 59.8 with them later. A wake more than a quarter of a
+     * refresh off the whole periods since the one before moves the timeline
+     * the vsyncs are kept on no more: the vblank and the pickups stay on the
+     * panel's, as its period does (60.0 fps both ways, 1 turn). */
+    static uint64_t s_raw;      /* the last wake as it came */
+    static int64_t s_moved;     /* how far the wakes moved since the first, all told (within half a refresh) */
+    static int64_t s_jump, s_since;     /* the last move, and the wakes' offsets since it */
+    static unsigned s_watch;    /* the wakes left to see whether it stays */
+    last = s_raw ? s_raw : last;
+    s_raw = ns;
+#endif
     if (last && ns > last) {
         const uint64_t d = ns - last;
         /* the estimate (0: being measured; the published one stays meanwhile) */
@@ -759,6 +782,16 @@ void nc_dev_nv2a_display_vsync(uint64_t ns)
             while (j <= 4 && llabs((int64_t)(j * p) - (int64_t)nominal) > (int64_t)(nominal / 50)) {
                 j++;
             }
+#ifdef __linux__
+            /* Linux: the vsyncs are the presents' completions, a 30 fps
+             * game's one every second refresh: a whole number of the mode's
+             * periods, the mode's */
+            const uint64_t k = (p + nominal / 2) / nominal;
+            if (j > 4 && k >= 2 && k <= 4 && llabs((int64_t)p - (int64_t)(k * nominal)) <= (int64_t)(k * nominal / 50)) {
+                p /= k;
+                j = 1;
+            }
+#endif
             if (j <= 4) {
                 p *= j;
                 s_off = 0;
@@ -777,7 +810,36 @@ void nc_dev_nv2a_display_vsync(uint64_t ns)
         /* the refreshes since the first (cap_refresh_slot) */
         __atomic_store_n(&g_disp_refreshes, __atomic_load_n(&g_disp_refreshes, __ATOMIC_RELAXED) + n,
                          __ATOMIC_RELEASE);
+#if defined(_WIN32) && !defined(XBASED_UWP)
+        /* A wake late and the next ones back (a loaded PC's thread, on time
+         * again at once or over a few) is no move: its jump undone when the
+         * wakes after it make up for it within JUMP_WATCH, kept when they
+         * don't (one 5 ms late and the next 3 ms every 30: 60.0 fps, as
+         * without this). Not under 3 ms (above 166 Hz a quarter of a refresh
+         * is a wake's own lateness). */
+        const int64_t off = pc ? (int64_t)d - (int64_t)(n * pc) : 0;
+        const int64_t big = (int64_t)pc / 4 > 3000000 ? (int64_t)pc / 4 : 3000000;
+        bool back = false;
+        if (s_watch) {
+            s_since += off;
+            if (llabs(s_since) <= big / 2) {
+                s_moved = wrap_half(s_moved - s_jump, (int64_t)pc);
+                s_watch = 0;
+                back = true;
+            } else {
+                s_watch--;
+            }
+        }
+        if (!back && pc && llabs(off) > big) {
+            s_moved = wrap_half(s_moved + off, (int64_t)pc);
+            s_jump = s_since = off;
+            s_watch = JUMP_WATCH;
+        }
+#endif
     }
+#if defined(_WIN32) && !defined(XBASED_UWP)
+    ns = (uint64_t)((int64_t)ns - s_moved);
+#endif
     __atomic_store_n(&g_disp_vsync_ns, ns, __ATOMIC_RELEASE);
 }
 
@@ -802,6 +864,11 @@ void hle_host_display_sync(uint64_t vsync_ns, uint64_t period_ns, uint64_t lead_
 bool hle_host_vblank_timed(void)
 {
     return nc_dev_nv2a_vblank_timed();
+}
+
+void hle_host_display_vsync(uint64_t vsync_ns)
+{
+    nc_dev_nv2a_display_vsync(vsync_ns);
 }
 
 void nc_dev_nv2a_display_nominal(uint64_t period_ns)

@@ -17,6 +17,9 @@ typedef struct NcDimm NcDimm;
 
 /* g's image k names, k's key (g stays the caller's, open while this is) */
 NcDimm *nc_dimm_open(NcGdrom *g, const NcArcKey *k);
+/* the image already decrypted, a file of its own (a netboot image, as
+ * xemu's Chihiro fork boots: #639), read as it is; fd becomes this one's */
+NcDimm *nc_dimm_open_file(int fd);
 void nc_dimm_close(NcDimm *d);
 uint64_t nc_dimm_size(const NcDimm *d);
 /* len bytes at off, decrypted; zeros past the image's end. Any thread. */

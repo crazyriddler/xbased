@@ -28,9 +28,12 @@
 
 #define QUEUE_MAX 1024
 #define REC_MAGIC 0x43525048u       /* "HPRC" */
-/* Up with every change of the pipeline key's layout (PipeKey, vk/draw.c), as
- * a record of the old one would build other pipelines: 2, the pixel keys'
- * signed blend (sblend); 3, their colour keys (ckey) */
+/* Up with every change of the pipeline key (PipeKey, vk/draw.c: its layout
+ * or what its bytes mean), as a record of the old one would build other
+ * pipelines: 2, the pixel keys' signed blend (sblend); 3, their colour keys
+ * (ckey). The records outlive the app's versions (win_main.c's
+ * shader_cache_by_version keeps them from 1.2.36 on, the key's last change,
+ * the shadow buffers'), so this is what tells an older key now. */
 #define REC_VERSION 3
 #define REC_KEEP 8192               /* pipelines kept in the record, the newest */
 enum { REC_PROG = 1, REC_PIPE = 2, REC_TOUCH = 3 };

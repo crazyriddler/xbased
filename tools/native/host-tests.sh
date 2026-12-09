@@ -111,6 +111,16 @@ else
   build cache_test -g -fsanitize=address -D_GNU_SOURCE -I. "-I$DEPS/xxhash" -Inative/compat/linux/include tests/native/state/cache_test.c native/state/cache.c native/state/state.c -lz -lpthread
   build mods_test -g -fsanitize=address -D_GNU_SOURCE -I. -Inative/compat/glib -Inative/compat/linux/include tests/native/core/mods_test.c native/core/mods.c native/core/cheats.c hw/xbox/hle/core/xbe.c native/state/state.c native/compat/linux/linux.c -lz -lpthread
 fi
+# the xemu importer's re-signing of saves laid out as games make them (needs the app's SDL)
+if [ -f "$APP/sdl3/libSDL3.a" ]; then
+  if [ "$PLAT" = win ]; then
+    build xemu_resign_test -g -I. "-I$DEPS/SDL3/include" "-I$APP/sdl3/include-revision" -Inative/third_party/stb tests/native/app/xemu_resign_test.c native/kernel/xc_crypto.c "-L$APP/sdl3" -lSDL3 -lsetupapi -lwinmm -limm32 -lversion -lole32 -loleaut32 -luuid -lgdi32 -lcfgmgr32
+  else
+    build xemu_resign_test -g -I. "-I$DEPS/SDL3/include" "-I$APP/sdl3/include-revision" -Inative/third_party/stb tests/native/app/xemu_resign_test.c native/kernel/xc_crypto.c "-L$APP/sdl3" -lSDL3 -lm -ldl -lpthread
+  fi
+else
+  echo "skip  native/xemu_resign_test (no SDL in the app's build folder: $APP)"
+fi
 
 # the translator against the processor
 if [ "$PLAT" = win ] && [ -f "$APP/build.ninja" ]; then

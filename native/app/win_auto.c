@@ -5,6 +5,7 @@
 #include "native/app/win_session.h"
 #include "native/core/nc.h"
 #include "native/cpu/cpu.h"
+#include "native/net/net.h"
 #include "hw/xbox/hle/vk/swapchain.h"
 
 #include <stdio.h>
@@ -228,6 +229,7 @@ static void act(const char *a, const char *label)
     }
     if (!_stricmp(a, "quit")) {
         nc_log("xbased-auto", "%.1f s: quit", now_s() - g_auto.t0);
+        nc_net_stop();
         xs_wl_settle();
         fflush(NULL);
         _exit(0);

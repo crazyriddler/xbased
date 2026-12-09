@@ -11,6 +11,7 @@
 #include "native/app/ui/config.h"
 #include "native/app/ui/ui.h"
 #include "native/core/fold_image.h"
+#include "native/arcade/fatx.h"
 #include "native/arcade/gdrom.h"
 #include "native/arcade/pic.h"
 
@@ -842,8 +843,8 @@ static bool scan_stopped(void)
 static uint8_t arc_key_state(const char *path)
 {
     SDL_PathInfo pi;
-    if (SDL_GetPathInfo(path, &pi) && pi.type == SDL_PATHTYPE_DIRECTORY) {
-        return 1 + NC_ARC_KEY_OK;
+    if ((SDL_GetPathInfo(path, &pi) && pi.type == SDL_PATHTYPE_DIRECTORY) || nc_fatx_image_name(path)) {
+        return 1 + NC_ARC_KEY_OK;       /* (an extracted game, an image already decrypted: no key needed) */
     }
     NcGdrom *d = nc_gdrom_open(path);
     if (!d) {
@@ -1024,7 +1025,8 @@ static void scan_dir(const char *dir, int depth)
         } else if (pi.type == SDL_PATHTYPE_DIRECTORY) {
             scan_dir(p, depth + 1);
         } else if (pi.type == SDL_PATHTYPE_FILE &&
-                   ((is_image_name(names[i]) && pi.size > 1 << 20) || is_list_name(names[i])) &&
+                   ((is_image_name(names[i]) && pi.size > 1 << 20) || is_list_name(names[i]) ||
+                    (pi.size > 1 << 20 && nc_fatx_image_name(p))) &&
                    strlen(p) < sizeof(((XdGame *)0)->path) - 1) {
             add_game(p, &pi);
         }

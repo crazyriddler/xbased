@@ -7346,11 +7346,22 @@ static void vb_drawn_mark(uint32_t pa, uint32_t len)
  * since. */
 static uint64_t vb_land_depth(PbObj *x)
 {
-    if ((x->d.xfmt != HLE_XFMT_D24S8 && x->d.xfmt != HLE_XFMT_LIN_D24S8) || x == g_pd.ds_obj || obj_freed(x)) {
+    if ((x->d.xfmt != HLE_XFMT_D24S8 && x->d.xfmt != HLE_XFMT_LIN_D24S8) || x == g_pd.ds_obj) {
         return 0;
     }
     if (x->z_landed == x->written) {
         return 0;                           /* this write landed already, or the memory was newer */
+    }
+    /* A freed one is taken as landed for this write: obj_freed counts every
+     * page of the buffer, vb_land asks each depth buffer over the memory at
+     * each vertex array read there, and Project Gotham Racing reads its
+     * vertices from memory where buffers it freed were, a quarter of the
+     * decoder's time in that count once a race had started (#627). Its
+     * frees are counted again only as it's made or named a colour target
+     * (obj_owns), and its image lands nowhere till its next write then. */
+    if (obj_freed(x)) {
+        x->z_landed = x->written;
+        return 0;
     }
     x->z_vread = true;
     if (g_pd.swaps - x->used > 1 || (x->z_sum_ok && z_inner_sum(x) != x->z_sum)) {

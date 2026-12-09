@@ -1072,7 +1072,8 @@ static void start(const char *title, const char *exts, bool games, SDL_DialogFil
 void dash_browse_games(void)
 {
     /* default.xbe: an extracted game, its folder the disc (#214) */
-    start(T(S_ADD_GAMES), "iso;xiso;cci;chd;xbe;cue;gdi", true, NULL, NULL);   /* (.cue .gdi: Chihiro's GD-ROMs) */
+    /* (.cue .gdi: Chihiro's GD-ROMs; .bin: one's image already decrypted, #639) */
+    start(T(S_ADD_GAMES), "iso;xiso;cci;chd;xbe;cue;gdi;bin", true, NULL, NULL);
 }
 
 void dash_browse_file(const char *title, const char *exts, SDL_DialogFileCallback cb, void *ud)

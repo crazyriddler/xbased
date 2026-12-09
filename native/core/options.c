@@ -66,6 +66,8 @@ bool nc_option(NcOptions *o, const char *arg)
         }
     } else if ((v = value(arg, "fpscap="))) {
         o->fps_cap = atoi(v) > 0 ? atoi(v) : 0;
+    } else if ((v = value(arg, "xbe="))) {
+        nc_core_set_xbe(v);                     /* another of the disc's programs (#632) */
     } else if ((v = value(arg, "loadstate="))) {
         nc_core_set_loadstate(v);
         nc_log("xbased-app", "savestate %s", v);

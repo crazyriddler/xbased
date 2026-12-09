@@ -1,5 +1,38 @@
 # xbased changelog
 
+## 1.3.2 (2026-12)
+
+### New
+- Dead or Alive Ultimate's two games each start from either of its discs
+  (#632). The game's menu has Start Dead or Alive 1 Ultimate and Start
+  Dead or Alive 2 Ultimate under Play. From a front end, xbe=Doa1.xbe or
+  xbe=DOA2.xbe on the command line does the same.
+- Chihiro netboot images, the decrypted .bin files xemu's Chihiro fork
+  boots, play as they are, with no MAME zip or PIC beside them (#639).
+  They show up in Games under the game's name.
+
+### Fixes
+- On some Windows laptops games ran a little faster than the screen, a
+  frame too many every few seconds (#616). The vsyncs Windows reported
+  jumped now and then and xbased followed them.
+- Project Gotham Racing slowed down in Tokyo's races (#627).
+- The DualShock 3's pressure didn't come through DsHidMini on Windows
+  (#634). Set DsHidMini to SXS mode. The Linux version reads it too now.
+- Tony Hawk's Pro Skater 3 juddered on Linux, a frame showing twice every
+  few seconds (#645). The Linux version now follows the display's
+  refreshes where the driver reports them, as the Windows one does.
+- Saves imported from xemu came out damaged in EA's games (Def Jam, SSX
+  On Tour, Need for Speed, The Godfather) and stayed signed for xemu in
+  Tony Hawk's American Wasteland (#646).
+- After every update the first run of each level built its shaders again
+  while playing, and that brought frame drops (#648). Each game's list of
+  shaders is now kept from one version to the next.
+- Every restart of a game added another connected application in XLink
+  Kai (#642).
+- On the Xbox, with xbased set to Dev Home's App type, every game crashed
+  as it started (#655). An App only gets 1 GB, so set it to Game. xbased
+  now also runs within that 1 GB.
+
 ## 1.3.1 (2026-12)
 
 ### New

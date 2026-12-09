@@ -1519,7 +1519,8 @@ static float pad_value(SDL_Gamepad *g, int pad)
  * buttons' enumeration (SDL_hidapi_ps3.c: sixteen axes, no other count).
  * Only while the button is down: a driver whose extra axes rest at their
  * centre would have every button half pressed. A clone that reports none (0
- * while pressed) is the button's press. */
+ * while pressed) is the button's press. Their eleven buttons too: DsHidMini's
+ * SDF mode, read as a plain joystick, has seventeen and its own order. */
 static float pad_pressure(SDL_Gamepad *g, int button)
 {
     static const signed char k_axis[SDL_GAMEPAD_BUTTON_DPAD_RIGHT + 1] = {
@@ -1533,7 +1534,7 @@ static float pad_pressure(SDL_Gamepad *g, int button)
         return -1;
     }
     SDL_Joystick *j = SDL_GetGamepadJoystick(g);
-    if (!j || SDL_GetNumJoystickAxes(j) != 16) {
+    if (!j || SDL_GetNumJoystickAxes(j) != 16 || SDL_GetNumJoystickButtons(j) != 11) {
         return -1;
     }
     if (!SDL_GetGamepadButton(g, (SDL_GamepadButton)button)) {

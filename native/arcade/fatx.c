@@ -6,8 +6,13 @@
 #include "native/arcade/pic.h"
 #include "native/core/nc.h"
 
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+#ifndef O_BINARY
+#define O_BINARY 0
+#endif
 
 #define HEADER 0x1000u              /* the FAT starts here */
 #define MAX_FAT (1u << 20)          /* 32-bit entries for a 4 GiB volume of 16 KiB clusters */
@@ -193,8 +198,47 @@ static bool mount(NcFatx *v)
     return found;
 }
 
+bool nc_fatx_image_name(const char *path)
+{
+    const char *dot = strrchr(path, '.');
+    if (!dot || strcasecmp(dot, ".bin")) {
+        return false;
+    }
+    const int fd = open(path, O_RDONLY | O_BINARY);
+    char magic[4];
+    const bool fatx = fd >= 0 && pread(fd, magic, 4, 0) == 4 && !memcmp(magic, "FATX", 4);
+    if (fd >= 0) {
+        close(fd);
+    }
+    return fatx;
+}
+
+/* an image already decrypted: its volume as the file has it */
+static NcFatx *open_image(const char *path)
+{
+    NcDimm *d = nc_dimm_open_file(open(path, O_RDONLY | O_BINARY));
+    NcFatx *v = d ? calloc(1, sizeof(*v)) : NULL;
+    if (!v) {
+        nc_dimm_close(d);
+        return NULL;
+    }
+    v->d = d;
+    v->size = nc_dimm_size(d);
+    if (!mount(v)) {
+        nc_log("xbased-native", "disc: %s isn't a Chihiro game's FATX volume (no boot.id)", path);
+        nc_fatx_close(v);
+        return NULL;
+    }
+    nc_log("xbased-native", "disc: %s: the image as it is, already decrypted (%llu MiB)", path,
+           (unsigned long long)(v->size >> 20));
+    return v;
+}
+
 NcFatx *nc_fatx_open_gdrom(const char *path)
 {
+    if (nc_fatx_image_name(path)) {
+        return open_image(path);
+    }
     NcGdrom *g = nc_gdrom_open(path);
     if (!g) {
         return NULL;
@@ -225,6 +269,11 @@ NcFatx *nc_fatx_open_gdrom(const char *path)
     nc_log("xbased-native", "disc: %s: the image %s (%llu MiB), key from %s", path, k.image.name,
            (unsigned long long)(v->size >> 20), k.from);
     return v;
+}
+
+uint64_t nc_fatx_size(const NcFatx *v)
+{
+    return v->size;
 }
 
 void nc_fatx_close(NcFatx *v)

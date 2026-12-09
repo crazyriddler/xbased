@@ -130,14 +130,19 @@ static void ask(void)
     }
 }
 
-/* the process ending: the engine told, not left to find us gone by its
- * keepalives (5 minutes) */
-static void kai_exit(void)
+/* The process ending (nc_net_stop): the engine told, not left to find us
+ * gone by its keepalives. The app's exit and a game's restart end the
+ * process without atexit's handlers, so this went unsent and every run
+ * stayed among the engine's connected applications (#642): the last name
+ * let go, connected or still asked for (an answer on its way). */
+static void kai_stop(void)
 {
-    if (g_kai.connected && g_kai.found) {
-        char b[64];
-        const int n = snprintf(b, sizeof(b), "disconnect;%s;", g_kai.id);
-        sendto(g_kai.fd, b, (size_t)n, 0, (const struct sockaddr *)&g_kai.engine, sizeof(g_kai.engine));
+    if (g_kai.found && g_kai.attempt) {
+        char id[sizeof(g_kai.id)];
+        memcpy(id, g_kai.id, sizeof(id));          /* (the network thread may be naming the next) */
+        id[sizeof(id) - 1] = 0;
+        let_go(id);
+        nc_log("xbased-native-net", "kai: %s let go", id);
     }
 }
 
@@ -155,7 +160,7 @@ static bool kai_init(void)
     }
     nc_net_nonblock(g_kai.fd);
     g_kai.run = arc4random();
-    atexit(kai_exit);
+    atexit(nc_net_stop);                /* (an exit that runs them) */
     return true;                        /* the first connect from the network thread */
 }
 
@@ -278,4 +283,5 @@ const NcNetBackend nc_net_kai = {
     .input = kai_input,
     .fill = kai_fill,
     .poll = kai_poll,
+    .stop = kai_stop,
 };

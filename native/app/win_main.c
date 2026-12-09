@@ -39,6 +39,7 @@
 #include "native/app/win_aslr.h"
 #include "native/core/nbd_image.h"
 #include "native/core/gdox_image.h"
+#include "native/net/net.h"
 #include "native/core/fold_image.h"
 #include "native/app/win_frame.h"
 #include "native/app/win_session.h"
@@ -444,6 +445,7 @@ static void on_hangup(int sig)
 static _Noreturn void exit_now(int code)
 {
     nc_gdox_shutdown();     /* a drive's disc given back (its state restored) */
+    nc_net_stop();          /* kai: the engine lets this run's client go */
     saves_finish();         /* a savestate being written: whole first */
     nc_hle_save_caches();   /* the shaders built since their last write */
     paused_note();
@@ -495,6 +497,7 @@ static void run_again(const char *extra, bool hold)
     audio_pause(true);
     nc_hle_save_caches();   /* read by the next run */
     nc_gdox_shutdown();     /* a drive's disc given back before the next run opens it */
+    nc_net_stop();          /* kai: the engine lets this run's client go (the next has its own) */
 #ifdef XBASED_UWP
     /* the Xbox: the console's splash screen, plain black (the manifest's),
      * comes between the two runs whatever this one does; after it the
@@ -1661,6 +1664,34 @@ static bool g_online;
 static int g_crop[2];   /* croph=, cropv= of the run's options */
 static int g_maxfps = -1;   /* maxfps=: an uncapped game's limit (-1 the display's refresh, 0 none) */
 static bool g_fs60;         /* fsrate=60: full screen in the panel's highest mode a multiple of 60 Hz */
+
+#ifdef __linux__
+/* Linux: the window's display mode, the vblank's check on the period the
+ * presents' completions give (vk/swapchain.c, nv2a.c), looked at again now
+ * and then (another mode, another display). */
+static void display_nominal(SDL_Window *w)
+{
+    static uint64_t s_last, s_told;
+    const uint64_t now = SDL_GetTicksNS();
+    if (s_last && now - s_last < 2000000000ull) {
+        return;
+    }
+    s_last = now;
+    const SDL_DisplayMode *m = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(w));
+    uint64_t ns = 0;
+    if (m && m->refresh_rate_numerator > 0 && m->refresh_rate_denominator > 0) {
+        ns = 1000000000ull * (uint64_t)m->refresh_rate_denominator / (uint64_t)m->refresh_rate_numerator;
+    } else if (m && m->refresh_rate >= 20.0f) {
+        ns = (uint64_t)(1e9 / m->refresh_rate);
+    }
+    ns = ns >= 2000000ull && ns <= 50000000ull ? ns : 0;
+    nc_dev_nv2a_display_nominal(ns);
+    if (ns != s_told) {
+        s_told = ns;
+        nc_log("xbased-app", "vsync: the display runs at %.3f Hz", ns ? 1e9 / ns : 0.0);
+    }
+}
+#endif
 
 /* The display's refresh rate (Hz, rounded; 60 if unknown) */
 static int display_hz(SDL_Window *w)
@@ -2915,10 +2946,28 @@ static void rm_tree(const char *path)
     rmdir(path);
 }
 
-/* The shader caches (hle_spirv*, hle_pipeline_cache, hle_pipelines) from
- * another version go: each update starts them again, so nothing a build
- * before kept is used (they are keyed by their content, and old entries
- * only took space). The version they were made with: hle/version.txt. */
+/* "a.b.c" at least 1.2.36 */
+static bool version_from_1236(const char *v)
+{
+    int a = 0, b = 0, c = 0;
+    if (sscanf(v, "%d.%d.%d", &a, &b, &c) < 2) {
+        return false;
+    }
+    return a > 1 || (a == 1 && (b > 2 || (b == 2 && c >= 36)));
+}
+
+/* The shader caches (hle_spirv*, hle_pipeline_cache) from another version
+ * go: each update starts them again, so nothing a build before kept is used
+ * (they are keyed by their content, and old entries only took space). The
+ * version they were made with: hle/version.txt. The pipeline records
+ * (hle_pipelines, the list of a game's pipelines its prebuild makes before
+ * it starts) stay: gone with the rest, each game's first run after an
+ * update built them all again as it drew, and those that took long held
+ * its frames (House of the Dead III at 53 to 57 fps through a level with
+ * new shaders waited for, 280 of its 1590 over 20 ms, #648). A record of a
+ * key that changed doesn't load (pipeasync.c's REC_VERSION); those from
+ * before 1.2.36, whose pixel keys were another layout's under the same
+ * number, go with the rest. */
 static void shader_cache_by_version(const char *base)
 {
     if (!base) {
@@ -2941,7 +2990,7 @@ static void shader_cache_by_version(const char *base)
         struct dirent *e;
         while ((e = readdir(d))) {
             if (!strncmp(e->d_name, "hle_spirv", 9) || !strcmp(e->d_name, "hle_pipeline_cache") ||
-                !strcmp(e->d_name, "hle_pipelines")) {
+                (!strcmp(e->d_name, "hle_pipelines") && !version_from_1236(seen))) {
                 char p[1300];
                 snprintf(p, sizeof(p), "%s/%s", base, e->d_name);
                 rm_tree(p);
@@ -2954,8 +3003,8 @@ static void shader_cache_by_version(const char *base)
         fprintf(f, "%s\n", XBASED_VERSION);
         fclose(f);
     }
-    nc_log("xbased-app", "shader caches of %s cleared (%s)", seen[0] ? seen : "an earlier version",
-           XBASED_VERSION);
+    nc_log("xbased-app", "shader caches of %s cleared (%s)%s", seen[0] ? seen : "an earlier version", XBASED_VERSION,
+           version_from_1236(seen) ? ", the games' pipeline records kept" : "");
 }
 #ifdef _WIN32
 #define NC_PLATFORM_NAME "Windows"
@@ -3319,12 +3368,17 @@ int main(int argc, char *argv[])
      * (no controller worked on the console) */
     SDL_SetHint(SDL_HINT_JOYSTICK_WGI, "1");
 #endif
+    /* SDL's own PS3 drivers, off unless asked, the DualShock 3's buttons'
+     * pressure with them (input_map.c pad_pressure, #420). Windows: the one
+     * for Sony's driver (sixaxis.sys) and DsHidMini's SXS mode, which takes
+     * the pad's state as a feature report. The other one with it took every
+     * DualShock 3 first, being first in SDL's list, and reads them as their
+     * USB reports: none from those two drivers, no pressure (#634). Linux:
+     * that one, through hidraw. PCSX2 asks for them the same way. */
 #ifdef _WIN32
-    /* SDL's own PS3 drivers, off on Windows unless asked: the DualShock 3
-     * through Sony's driver (sixaxis.sys) or DsHidMini, its buttons'
-     * pressure with it (input_map.c pad_pressure, #420) */
-    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS3, "1");
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS3_SIXAXIS_DRIVER, "1");
+#else
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS3, "1");
 #endif
 #ifndef _WIN32
     /* PulseAudio's API first: PipeWire desktops serve it too, and where
@@ -4037,6 +4091,9 @@ int main(int argc, char *argv[])
         }
         overlay_tick();
         reload_poll();
+#ifdef __linux__
+        display_nominal(win);
+#endif
         if (minimized || g_nw.width <= 0 || !nc_present_frame(&g_nw)) {
             SDL_Delay(8); /* nothing to wait for the display on */
         }
