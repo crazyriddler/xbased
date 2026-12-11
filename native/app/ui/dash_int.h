@@ -207,6 +207,8 @@ void scr_states(void);
 int dash_find_list(LibGame **out, int max);
 int dash_find_group(const LibGame *g);
 const char *dash_find_group_name(const LibGame *g);
+/* the library has Chihiro games (the row that puts them last shows then) */
+bool dash_find_has_arcade(void);
 const char *dash_find_desc(void);
 int dash_find_view(void);   /* 0 large covers, 1 small covers, 2 icons and names */
 void dash_find_next_view(void);

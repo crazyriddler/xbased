@@ -42,6 +42,7 @@ static struct {
     char data_dir[MAX_PATH];
     char token[128];
     int port;
+    bool lan;                           /* listening on the network (the Xbox's), not 127.0.0.1 */
     uint64_t t0;                        /* GetTickCount64 at init */
     /* the window thread's command: posted, done */
     CRITICAL_SECTION mu;
@@ -643,7 +644,11 @@ static DWORD WINAPI server_main(void *arg)
     memset(&sa, 0, sizeof(sa));
     sa.sin_family = AF_INET;
     sa.sin_port = htons((u_short)g_dc.port);
-    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (g_dc.lan && !g_dc.token[0]) {
+        nc_log("xbased-dev", "dev control: not on the network without XBASED_DEVCTL_TOKEN, 127.0.0.1 only");
+        g_dc.lan = false;
+    }
+    sa.sin_addr.s_addr = htonl(g_dc.lan ? INADDR_ANY : INADDR_LOOPBACK);
     /* (a run started again, a savestate's load: the run before holds the port
      * until it hands the window over, then exits; taken once it lets go) */
     SOCKET ls = INVALID_SOCKET;
@@ -662,7 +667,8 @@ static DWORD WINAPI server_main(void *arg)
         nc_log("xbased-dev", "dev control: port %d not taken (%d)", g_dc.port, WSAGetLastError());
         return 0;
     }
-    nc_log("xbased-dev", "dev control on 127.0.0.1:%d%s", g_dc.port, g_dc.token[0] ? " (token)" : "");
+    nc_log("xbased-dev", "dev control on %s:%d%s", g_dc.lan ? "every address" : "127.0.0.1", g_dc.port,
+           g_dc.token[0] ? " (token)" : "");
     for (;;) {
         SOCKET s = accept(ls, NULL, NULL);
         if (s != INVALID_SOCKET) {
@@ -678,8 +684,16 @@ void nc_devctl_init(const char *data_dir, NcCore *core)
     g_dc.t0 = GetTickCount64();
     snprintf(g_dc.data_dir, sizeof(g_dc.data_dir), "%s", data_dir);
     const char *p = getenv("XBASED_DEVCTL_PORT"), *t = getenv("XBASED_DEVCTL_TOKEN");
+    const char *b = getenv("XBASED_DEVCTL_BIND");
     g_dc.port = p && *p ? atoi(p) : 47860;
     snprintf(g_dc.token, sizeof(g_dc.token), "%s", t ? t : "");
+    /* "lan" (any address): the tools on another machine, as on the Xbox, where
+     * the control is reached from the PC; the default there */
+#ifdef XBASED_UWP
+    g_dc.lan = !b || !*b || !strcmp(b, "lan");
+#else
+    g_dc.lan = b && !strcmp(b, "lan");
+#endif
     InitializeCriticalSection(&g_dc.mu);
     InitializeCriticalSection(&g_dc.wmu);
     InitializeCriticalSection(&g_dc.cmu);

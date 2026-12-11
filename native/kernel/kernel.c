@@ -2001,6 +2001,14 @@ static bool sysop(void *opaque, NcFrame *f, enum NcSysOp op, unsigned size)
     if (k->hle_after_sysop) {
         k->hle_after_sysop(k);
     }
+    /* A frame latency hold asked for in this exit (DMA_PUT written: pbmode.c
+     * fl_hold) begins here, before the lines are delivered: the decoder,
+     * kicked first, raises the swap's trap meanwhile, and its ISR, entered
+     * first, had the hold's turn at the next block start (an ISR's code is
+     * never held), and the frame went on unheld. */
+    if (!k->stop) {
+        nc_ke_frame_take(k);
+    }
     /* Disc reads done meanwhile complete, and asserted lines are delivered,
      * on the way back to the guest. Not while the thread has just begun a
      * wait: a read completing now would wake it through its saved context

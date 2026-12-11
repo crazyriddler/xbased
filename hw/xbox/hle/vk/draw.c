@@ -4931,7 +4931,14 @@ typedef struct UbWarmSet {
 static void ub_warm_one(const void *key, const uint32_t *tok, uint32_t ns, void *u)
 {
     UbWarmSet *w = u;
-    const PipeKey *kf = key;
+    /* a recorded key holds g_key_bytes, the part before vi where the device
+     * takes the vertex layout and the depth states at the draw: a whole key
+     * copied from it (uber_key, the set's) read past its end, a crash at boot
+     * when that end met the end of the heap's pages (Splinter Cell, #668) */
+    PipeKey full;
+    memset(&full, 0, sizeof(full));
+    memcpy(&full, key, g_key_bytes);
+    const PipeKey *kf = &full;
     if (!uber_key_ok(kf, tok, ns)) {
         return;
     }

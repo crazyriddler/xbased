@@ -457,7 +457,17 @@ static void eeprom_sync_record(void)
  * by KeTickCount, sleeping 40 ms less 0.83 of the frame's ms, ~41 ms a frame
  * against 40 ms of two vblanks: one frame in 12 to 15 was a vblank late (60
  * ms, 24.2 fps; turning the camera, a judder). Without it, it waits for the
- * vblanks: every frame 40.0 ms apart. */
+ * vblanks: every frame 40.0 ms apart.
+ *
+ * With PAL-60 on, their 50 Hz mode's vblank comes at 60 Hz
+ * (nc_dev_nv2a_pal60_vblank), as PAL-60 runs the PAL titles that take it.
+ * 25 fps can't be shown evenly on a 60 Hz display, a frame two refreshes
+ * and the next three: on the Xbox Series X Halo juddered at Original, its
+ * input late, while Up to 30 was smooth. Halo's PAL release steps its game
+ * once a frame by NTSC's 1/30 s: at 25 fps it runs at five sixths of its
+ * speed (the assault rifle 12.5 rounds a second, 15 at 30 fps; every
+ * counter of the game's 25.7 a second against 30.7), at 30 fps at the
+ * speed of its NTSC release. PAL-60 off keeps the PAL console's 25 fps. */
 static bool title_pal50(uint32_t title_id)
 {
     return title_id == 0x4D530004u;     /* Halo: Combat Evolved */
@@ -532,8 +542,9 @@ static uint8_t *eeprom(NcKernel *k)
             const uint32_t v = nc_rd32(g_eeprom + 0x94);
             nc_wr32(g_eeprom + 0x94, pal60 ? v | NC_VIDEO_PAL60 : v & ~NC_VIDEO_PAL60);
             if (g_pal60 && !pal60) {
-                nc_log("xbased-native", "ex: PAL-60 off for %08x: it stays at 50 Hz and paces itself by the flag",
-                       k->title_id);
+                nc_log("xbased-native", "ex: PAL-60's flag off for %08x (it paces itself by it), its 50 Hz "
+                       "mode's vblank at 60 Hz", k->title_id);
+                nc_dev_nv2a_pal60_vblank(true);
             }
         }
         if (title_no_widescreen(k->title_id) && (nc_rd32(g_eeprom + 0x94) & NC_VIDEO_WIDESCREEN)) {

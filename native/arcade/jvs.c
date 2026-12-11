@@ -330,6 +330,19 @@ static void analogs_of(const NcPadState p[2], uint16_t ch[8])
             }
         }
         break;
+    case NC_ARC_BOARD: {
+        /* Ollie King's board: its swing, the lean that steers, on channel 1
+         * (its input test's BOARD SWING), from the left stick across and the
+         * d-pad's left and right, over the factory calibration (its BOARD
+         * CALIBRATION: left 90H, centre 80H, right 70H). The generic layout
+         * put the stick's up and down there: across, it never turned (#662). */
+        int lean = p[0].lx;
+        if (p[0].buttons & (NC_PAD_DPAD_LEFT | NC_PAD_DPAD_RIGHT)) {
+            lean = p[0].buttons & NC_PAD_DPAD_LEFT ? -32767 : 32767;
+        }
+        ch[1] = (uint16_t)(0x8000 - lean * 0x1000 / 32767);
+        break;
+    }
     default:
         ch[0] = axis(p[0].lx), ch[1] = axis((int16_t)(-1 - p[0].ly));
         ch[2] = axis(p[0].rx), ch[3] = axis((int16_t)(-1 - p[0].ry));

@@ -1473,7 +1473,7 @@ static void writeback_reads(uint32_t id, bool reads)
     rb->arena_off = HLE_RB_DIRECT;
     rb->rows = len / d->pitch;
     const uint64_t lv = hle_fe_last_value() + 1;                /* the next submission */
-    hle_res_rb_land(rb, fb, len, lv, false);
+    hle_res_rb_land(rb, fb, len, lv, false, 0, 0);
     hle_barrier_arm(d->pa, len, lv);
     if (reads) {
         hle_barrier_guard(d->pa, len);
@@ -4052,9 +4052,19 @@ static uint32_t texture(unsigned s, bool *unset, bool *lin, bool *zcol)
      * (coh_mem_newer: a copy into it, its twin's image landed there, the
      * title's writes): the memory is what the NV2A samples */
     coh_adopt();
+    /* nor a cube's face or a texture level's view (its owner's image, which
+     * the coherence doesn't keep: the title's writes there go unseen)
+     * smaller than a swizzled texture: that memory holds the title's data
+     * since, read as a texture of its own. The Matrix: Path of Neo decodes
+     * its movies into two 512 x 256 textures, one of them over a face of a
+     * 64 x 64 cube drawn before; each frame from that one sampled the face,
+     * and the movie flashed white (#573) */
+    const uint32_t sw = fi && !(fi->flags & HLE_FI_LIN) ? 1u << ((fmt >> 20) & 0xF) : 0;
+    const uint32_t sh = sw ? 1u << ((fmt >> 24) & 0xF) : 0;
     for (unsigned i = 0; !dxt && i < g_pd.nobjs; i++) {
         PbObj *o = &g_pd.objs[i];
-        const HleFmtInfo *oi = o->d.pa == pa && !o->owner ? hle_fmt_info(o->d.xfmt) : NULL;
+        const HleFmtInfo *oi = o->d.pa == pa && !o->owner &&
+                               !(o->d.parent && (sw > o->d.w || sh > o->d.h)) ? hle_fmt_info(o->d.xfmt) : NULL;
         if (oi && !!(oi->flags & HLE_FI_DEPTH) == want_depth && (!best || o->bound > best->bound) &&
             (want_depth || !coh_mem_newer(o))) {
             best = o;
@@ -4204,14 +4214,31 @@ static uint32_t texture(unsigned s, bool *unset, bool *lin, bool *zcol)
     if (redefine) {
         const uint32_t h5[5] = { HLE_COMMON_TYPE_TEXTURE | 1, off, sx, fmt, size };
         uint32_t bytes = 0;
-        coh_pend_wait(pa, hle_draw_tex_bytes(h5));  /* a copy queued into its texels lands first */
-        t->ok = hle_draw_tex_define(t->id, h5, pal, npal, &bytes) != 0;
+        const uint32_t want = hle_draw_tex_bytes(h5);
+        coh_pend_wait(pa, want);                    /* a copy queued into its texels lands first */
+        /* its writes' count and edges taken, then its pages cleaned, then
+         * its texels copied: a store of the guest's CPU, which runs beside
+         * the decoder, lands either before the clean (the copy has it) or
+         * faults after it and counts, and the next use defines the texture
+         * again. Copied first, cleaned and counted after, a store between the
+         * copy and the count went in neither and stayed out for good: Halo 2
+         * draws its menus' letters into one texture as they load from its
+         * cache drive, and with the console's drive timing a letter now and
+         * then never showed ("CAMPAI N OPTIONS", #663) */
         t->pa = pa;
+        t->bytes = want;
+        if (want) {
+            tex_edges_set(t);
+            hle_mem_written(pa, want);
+        }
+        t->ok = hle_draw_tex_define(t->id, h5, pal, npal, &bytes) != 0;
         t->bytes = bytes;
         t->pal_hash = pal_hash;
         if (t->ok) {
-            hle_mem_written(pa, bytes);             /* clean from this definition on */
-            tex_edges_set(t);
+            if (bytes != want) {                    /* (a size of its own: counted and cleaned after) */
+                tex_edges_set(t);
+                hle_mem_written(pa, bytes);
+            }
             mem_supersedes(pa, bytes);
             g_pd.tex_defs++;
         }
@@ -4521,7 +4548,7 @@ static unsigned writeback_range(uint32_t pa, uint32_t end, bool gpu_newer, const
         rb->pitch = next->d.pitch;
         rb->arena_off = HLE_RB_DIRECT;
         rb->rows = len / next->d.pitch;
-        hle_res_rb_land(rb, fb, len, v, false);
+        hle_res_rb_land(rb, fb, len, v, false, 0, 0);
         hle_barrier_arm(next->d.pa, len, v);
         hle_fe_commit();
         wb_note(next->d.pa, len, v);
@@ -6560,6 +6587,8 @@ static struct {
     bool store_ask;                     /* coh_land for the guest's store into the target's
                                            memory (coh_serve): its bytes on hot edge pages
                                            stay (vk/timeline.c land_edges) */
+    uint32_t over_pa, over_len;         /* coh_land for a new target over it (coh_land_over):
+                                           those but the new one's stay too */
 } g_coh;
 
 /* A colour target the coherence keeps: its bytes in memory */
@@ -6873,7 +6902,7 @@ static uint64_t coh_land(PbObj *o)
         hle_barrier_arm_keep(o->d.pa, len, v);
         hle_fe_commit();
         queued = hle_tl_land_swz(v, fb - 1, o->d.pa, o->d.w, o->d.h, fi->bpp / 8, coh_landed, token,
-                                 g_coh.store_ask);
+                                 g_coh.store_ask || g_coh.over_len, g_coh.over_pa, g_coh.over_len);
     } else {
         rb->pa = o->d.pa;
         rb->pitch = lpitch;
@@ -6889,7 +6918,7 @@ static uint64_t coh_land(PbObj *o)
                     o->d.pa, o->d.w, o->d.h, clen / lpitch);
         }
         rb->rows = clen / lpitch;
-        hle_res_rb_land(rb, fb, clen, v, g_coh.store_ask);
+        hle_res_rb_land(rb, fb, clen, v, g_coh.store_ask || g_coh.over_len, g_coh.over_pa, g_coh.over_len);
         hle_barrier_arm_keep(o->d.pa, len, v);
         hle_fe_commit();
         queued = hle_tl_land_note(v, coh_landed, token);
@@ -7295,7 +7324,14 @@ static void coh_upload_swz(PbObj *o, uint32_t len)
  * keying left the edges it had bled into that red opaque around it. As
  * coh_serve: the image of the newest writer among the targets the coherence
  * keeps; the old paths' writebacks in flight there (a small view's, one the
- * CPU used) land before it. */
+ * CPU used) land before it. Of the older image, the bytes past o's memory on
+ * hot edge pages (unguarded, the guest's stores there unseen) stay as they
+ * are: o needs none of them, and that memory may be the guest's own again.
+ * Conker: Live and Reloaded gives its 32 x 32 targets back to a heap of its
+ * own and takes new ones from it; a new one's first draw landed an old
+ * target's image whole, over the heap header the game had just written
+ * between two new targets, and the next allocation there crashed into the
+ * title's handlers, which reboot it in the middle of a match (#653). */
 static void coh_land_over(const PbObj *o, uint32_t len)
 {
     PbObj *best = NULL;
@@ -7307,7 +7343,10 @@ static void coh_land_over(const PbObj *o, uint32_t len)
             best = x;
         }
     }
+    g_coh.over_pa = o->d.pa;
+    g_coh.over_len = len;
     uint64_t v = best ? coh_land(best) : 0;
+    g_coh.over_len = 0;
     const uint64_t done = hle_tl_completed();
     for (unsigned i = 0; i < WB_NOTES; i++) {
         if (g_wbn[i].v > done && g_wbn[i].pa < o->d.pa + len && o->d.pa < g_wbn[i].pa + g_wbn[i].len) {
@@ -7389,7 +7428,7 @@ static uint64_t vb_land_depth(PbObj *x)
     rb->pitch = pitch;
     rb->arena_off = HLE_RB_DIRECT;
     rb->rows = x->d.h;
-    hle_res_rb_land(rb, fb, len, v, false);
+    hle_res_rb_land(rb, fb, len, v, false, 0, 0);
     hle_barrier_arm(x->d.pa, len, v);
     hle_fe_commit();
     wb_note(x->d.pa, len, v);

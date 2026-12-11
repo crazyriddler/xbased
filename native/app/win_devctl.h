@@ -3,7 +3,9 @@
  * XBASED_DEVCTL; a local tool drives it). Not in a release.
  *
  * A socket on 127.0.0.1 (XBASED_DEVCTL_PORT, 47860 by default; with
- * XBASED_DEVCTL_TOKEN set, a connection's first line is "auth <token>"): one
+ * XBASED_DEVCTL_TOKEN set, a connection's first line is "auth <token>"), or
+ * on every address with XBASED_DEVCTL_BIND=lan and a token (the Xbox's
+ * default, driven from the PC; files through the Device Portal): one
  * command a line, one JSON object a line back. The window's thread runs what
  * touches the window, the input and the pause (nc_devctl_tick); the guest's
  * CPU thread at each vblank the memory writes and the frozen values

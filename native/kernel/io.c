@@ -988,7 +988,17 @@ static void complete(NcKernel *k, const uint32_t *a)
  * device does: a page the GPU may still read (the HLE GPU's first-write
  * barrier) is waited for there, not on the guest's CPU (Forza's buffers
  * held it 10-19 ms that way, the read itself queued), and the write is
- * reported dirty when the read completes (nc_vm_dma). */
+ * reported dirty when the read completes (nc_vm_dma).
+ *
+ * With console timing a read's bytes land as its drive time runs out, just
+ * before it completes: the reader reads them ahead into a buffer of its
+ * own (Reader.ahead) and moves them in then. Written at once, they were in
+ * memory a whole drive time before the console's drive could have brought
+ * them. Tony Hawk's Project 8 draws its loading picture into both frame
+ * buffers, one a frame, then reads the loading clip over the picture's
+ * memory: the GPU, waiting for the vblank between the two draws, drew the
+ * second from the clip's bytes, and a band of noise crossed the loading
+ * screen every other frame (#652). */
 #define DISC_JOBS 64
 
 /* Console timing (the app's setting, nc_io_set_device_time): a read takes at
@@ -1169,7 +1179,11 @@ typedef struct Reader {
     bool started;
     uint64_t next_id;        /* the ids its jobs get, in order */
     uint64_t landed;         /* the last job whose data moved */
-    const DiscJob *cur;      /* the job moving its data (the reader's copy), till it landed */
+    const DiscJob *cur;      /* the job moving its data (the reader's copy), till it landed, or
+                                till its bytes read ahead are in memory */
+    const uint8_t *ahead;    /* cur's bytes read ahead (console timing), not in memory yet: its
+                                runs' in order, got of them read */
+    uint32_t got;
     pthread_cond_t landed_cv;
 } Reader;
 
@@ -1212,7 +1226,14 @@ static void *reader_thread(void *arg)
         r->cur = &j;
         pthread_mutex_unlock(&r->mu);
         const uint64_t due = mono_ns() + (uint64_t)j.dev_us * 1000;
-        if (j.gpu && nc_vm_dma.wait) {
+        /* console timing: the bytes read ahead, into memory once the drive's
+         * time is out (no room: straight in, as without it) */
+        uint32_t total = 0, got = 0;
+        for (unsigned i = 0; i < j.nseg; i++) {
+            total += j.seg[i].len;
+        }
+        uint8_t *ahead = j.dev_us && !j.write && total ? malloc(total) : NULL;
+        if (!ahead && j.gpu && nc_vm_dma.wait) {
             nc_vm_dma.wait(j.gpu);
         }
         errno = 0;
@@ -1225,20 +1246,40 @@ static void *reader_thread(void *arg)
         }
         for (unsigned i = 0; !j.write && j.ok && i < j.nseg; i++) {
             const struct DmaSeg *g = &j.seg[i];
-            j.ok = j.fd >= 0 ? pread(j.fd, g->host, g->len, (off_t)o) == (ssize_t)g->len
-                             : nc_disc_read_file(j.disc, &j.file, o, g->host, g->len);
+            uint8_t *to = ahead ? ahead + got : g->host;
+            j.ok = j.fd >= 0 ? pread(j.fd, to, g->len, (off_t)o) == (ssize_t)g->len
+                             : nc_disc_read_file(j.disc, &j.file, o, to, g->len);
             o += g->len;
+            got += j.ok ? g->len : 0;
         }
         j.err = j.ok ? 0 : errno;
         free(j.data);
         j.data = NULL;
         pthread_mutex_lock(&r->mu);
         r->landed = j.id;
-        r->cur = NULL;
+        r->cur = ahead ? &j : NULL;
+        r->ahead = ahead;
+        r->got = got;
         pthread_cond_broadcast(&r->landed_cv);
         pthread_mutex_unlock(&r->mu);
         if (j.dev_us) {
             drive_wait(due);
+        }
+        if (ahead) {
+            if (j.gpu && nc_vm_dma.wait) {
+                nc_vm_dma.wait(j.gpu);
+            }
+            /* (under the lock: a write's snapshot finds the bytes either
+             * here or in memory, write_snapshot) */
+            pthread_mutex_lock(&r->mu);
+            for (unsigned i = 0, at = 0; i < j.nseg && at < got; i++) {
+                memcpy(j.seg[i].host, ahead + at, j.seg[i].len);
+                at += j.seg[i].len;
+            }
+            r->cur = NULL;
+            r->ahead = NULL;
+            pthread_mutex_unlock(&r->mu);
+            free(ahead);
         }
         pthread_mutex_lock(&r->mu);
         r->done[r->ndone++] = j;
@@ -1318,11 +1359,35 @@ static uint8_t *write_snapshot(DiscJob *j)
         j->gpu = 0;
     }
     uint8_t *data = malloc(j->n ? j->n : 1);
+    /* a read landed but still ahead (console timing, Reader.ahead) has its
+     * bytes there, not in memory yet: taken from there, the drive's time not
+     * waited out (the drives' locks held, so none moves in meanwhile) */
+    pthread_mutex_lock(&g_readers[0].mu);
+    pthread_mutex_lock(&g_readers[1].mu);
     uint32_t at = 0;
     for (unsigned i = 0; data && i < j->nseg; i++) {
         memcpy(data + at, j->seg[i].host, j->seg[i].len);
         at += j->seg[i].len;
     }
+    for (unsigned d = 0; data && d < 2; d++) {
+        const Reader *r = &g_readers[d];
+        if (!r->ahead || !r->cur) {
+            continue;
+        }
+        for (unsigned i = 0, wat = 0; i < j->nseg; wat += j->seg[i].len, i++) {
+            const struct DmaSeg *w = &j->seg[i];
+            for (unsigned m = 0, rat = 0; m < r->cur->nseg && rat < r->got; rat += r->cur->seg[m].len, m++) {
+                const struct DmaSeg *g = &r->cur->seg[m];
+                const uint32_t lo = w->pa > g->pa ? w->pa : g->pa;
+                const uint32_t hi = w->pa + w->len < g->pa + g->len ? w->pa + w->len : g->pa + g->len;
+                if (lo < hi) {
+                    memcpy(data + wat + (lo - w->pa), r->ahead + rat + (lo - g->pa), hi - lo);
+                }
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_readers[1].mu);
+    pthread_mutex_unlock(&g_readers[0].mu);
     return data;
 }
 

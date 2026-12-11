@@ -677,8 +677,12 @@ static void tail(Buf *bp, const HleVshKey *k, bool fogw, bool carry, bool points
     }
     /* a point's size in the target's pixels, the console's on an
      * antialiased one (ff.h HLE_POINT_AA_GLSL); other primitives' texts as
-     * they were */
-    put(&b, points ? "  gl_PointSize = max(oPts.x, 1.0) * float(max((pc.flags >> 16) & 255u, 1u)) * "
+     * they were. The NV2A draws no point past 64 pixels (its 6.3 size,
+     * 63.875 at most, as ffhw.c's): PGR2's tree leaves ask for ~1320, so
+     * each covered the screen where the host has no limit of its own
+     * (Dozen's squares, #644) and came out far too big under NVIDIA's
+     * 2048 device pixels */
+    put(&b, points ? "  gl_PointSize = clamp(oPts.x, 1.0, 63.875) * float(max((pc.flags >> 16) & 255u, 1u)) * "
                      HLE_POINT_AA_GLSL ";\n"
                    : "  gl_PointSize = max(oPts.x, 1.0) * float(max((pc.flags >> 16) & 255u, 1u));\n");
     put(&b, /* screen space -> clip space (the NV2A rasterizer's subpixel

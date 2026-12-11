@@ -1,5 +1,50 @@
 # xbased changelog
 
+## 1.3.3 (2026-12)
+
+### New
+- The volume goes up to 200%, in Settings and in each game's settings
+  (#673). Over 100% the help says loud parts can crackle or distort.
+- Arcade games go together at the end of the game list (#679). Find has
+  an Arcade games last row to turn that off.
+- In Chihiro games the controls show Back as Back (coin), the button that
+  puts a coin in (#665). Like any other it can go on a key or another
+  button.
+
+### Fixes
+- Project Gotham Racing 2's tree leaves could cover the whole screen
+  (#644). On the Xbox each car also had a black line around it.
+- Splinter Cell Chaos Theory froze after a mission's briefing when the
+  cache was set to be cleared (#675). Clearing it now happens when
+  xbased starts a game, not when the game restarts itself.
+- Splinter Cell sometimes froze loading a level, a checkpoint or a state
+  on AMD cards on Windows (#668).
+- xbased didn't start on Windows N and KN, or anywhere Media Foundation
+  is missing (#664). Without it the songs added as soundtracks aren't
+  converted, and everything else works.
+- Ollie King's board didn't turn (#662). The left stick sideways or the
+  d-pad leans it now.
+- Tony Hawk's Pro Skater 3 still moved unevenly now and then (#645).
+- Tony Hawk's Project 8 showed a band of noise on its loading screen
+  (#652).
+- Silent Scope 2's scope showed white after a few seconds (#640).
+- The Matrix: Path of Neo's movies flashed white (#573).
+- Conker: Live & Reloaded went back to its intro in the middle of a
+  multiplayer match (#653).
+- A texture the game was writing while xbased copied it could keep an old
+  picture for good. Halo 2 with the console's disc speed now and then left
+  letters out of its menus that way (#663).
+- Online mode no longer holds the disc to the console's speed (#663). It
+  follows the disc speed setting like the rest, so Halo 2's maps load
+  fast online and in system link too.
+- Phantasy Star Online crashed going to the lobby on a server (#658).
+- Halo's lake didn't reflect the sky right on the Xbox.
+- The PAL Halo ran at 25 fps in Original, unevenly on a 60 Hz screen.
+  With PAL-60 on, the default, it runs at 30 like the NTSC one.
+- VGA is gone from the cable options (#659). It only suited homebrew and
+  broke games, and on the Xbox choosing it closed the app for good. A
+  saved VGA setting starts as HDTV.
+
 ## 1.3.2 (2026-12)
 
 ### New

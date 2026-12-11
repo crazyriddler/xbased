@@ -288,7 +288,8 @@ static const char k_vs_tail[] =
     "  vTex0 = O[9]; vTex1 = O[10]; vTex2 = O[11]; vTex3 = O[12];\n"
     "  uint ft = (fl >> 8) & 255u;\n"
     "  vFog = fogw ? oFog.x : ft != 0u ? 0.0 : 1.0;\n"
-    "  gl_PointSize = max(oPts.x, 1.0) * float(max((pc.flags >> 16) & 255u, 1u)) * " HLE_POINT_AA_GLSL ";\n"
+    /* (the NV2A's 64-pixel point limit, vsh.c) */
+    "  gl_PointSize = clamp(oPts.x, 1.0, 63.875) * float(max((pc.flags >> 16) & 255u, 1u)) * " HLE_POINT_AA_GLSL ";\n"
     "  float w = oPos.w;\n"
     "  if (w == 0.0) w = 1.0;\n"
     "  if (isinf(w)) w = w > 0.0 ? uintBitsToFloat(0x5F800000u) : uintBitsToFloat(0xDF800000u);\n"

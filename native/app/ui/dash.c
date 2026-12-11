@@ -1792,6 +1792,7 @@ static const struct {
     {S_UI_43, S_H_UI43, HELP_NOW}, {S_CHECK_UPDATES, S_H_CHECK_UPDATES, HELP_NOW},
     {S_SHOW_HIDDEN, S_H_SHOW_HIDDEN, HELP_NOW}, {S_CLOCK_12H, S_H_CLOCK12, HELP_NOW},
     {S_FAV_FIRST, S_H_FAV_FIRST, HELP_NOW}, {S_LAST_FIRST, S_H_LAST_FIRST, HELP_NOW},
+    {S_ARCADE_LAST, S_H_ARCADE_LAST, HELP_NOW},
     {S_QUIT_MODE, S_H_QUIT_MODE, HELP_NOW}, {S_QUIT_CONFIRM, S_H_QUIT_CONFIRM, HELP_NOW},
     {S_DEADZONE, S_H_DEADZONE, HELP_ON_RESUME}, {S_INVERT_RSTICK, S_H_INVERT, HELP_ON_RESUME},
     {S_INVERT_LSTICK, S_H_INVERT, HELP_ON_RESUME}, {S_RUMBLE, S_H_RUMBLE, HELP_ON_RESUME},
@@ -1814,6 +1815,16 @@ static void opt_help(const List *l, enum UiStr label)
             enum UiStr h = label == S_VOLUME && D.editing_game ? S_H_GAME_VOLUME : k_opt_help[i].help;
             if (g_last_off_help) {
                 h = g_last_off_help;    /* why the row can't change, its value can't be had, or the value's own */
+            } else if (label == S_VOLUME) {
+                /* over 100%: boosted past the game's own mix, so loud parts can clip (#673) */
+                const char *v = cfg_get(D.editing_game ? &D.game : &D.global, "volume");
+                const char *gv = cfg_get(&D.global, "volume");
+                if ((v ? atoi(v) : gv ? atoi(gv) : 100) > 100) {
+                    static char loud[1024];
+                    snprintf(loud, sizeof(loud), "%s %s", T(h), T(S_H_VOLUME_LOUD));
+                    dash_help(loud, k_opt_help[i].when);
+                    return;
+                }
             }
             dash_help(T(h), k_opt_help[i].when);
             return;
