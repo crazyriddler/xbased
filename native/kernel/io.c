@@ -1074,6 +1074,10 @@ int nc_io_title_device_mode(uint32_t title_id, const char *name)
         {0x5553003B, "prince of persia"},
         {0x5553001D, NULL},
         {0x55530058, NULL},
+        /* Tony Hawk's Project 8 (USA, Europe): at a faster disc the loading
+         * clip's reads land on the loading picture before it is drawn
+         * (#652); the drive's seek too (g_dev_seek_us) */
+        {0x4156005E, "project 8"},
     };
     char low[64] = "";
     for (unsigned i = 0; name && name[i] && i < sizeof(low) - 1; i++) {
@@ -1098,10 +1102,41 @@ bool nc_io_title_disc_fast(uint32_t title_id)
     return title_id == 0x4D530064;      /* Halo 2, every edition */
 }
 
+/* The drive's seek, for the titles that need it (nc_io_title_device_time):
+ * a disc read that doesn't start where the drive's last one ended takes
+ * this long more. The console's drive takes about a tenth of a second to
+ * move to another place on the disc; the drive's time here has none (a
+ * load would take seconds longer), and these titles get half of it, past
+ * the flip a frame waits for with room to spare.
+ * Tony Hawk's Project 8 draws its loading picture into its second frame
+ * buffer behind the first one's flip, and meanwhile opens the loading clip
+ * and reads its header: four small reads the file system's cache already
+ * held went into the picture's memory at once, before the GPU drew the
+ * second copy, and a thin line of noise lay near the bottom of every other
+ * frame of the loading screen (#689, what #652's fix left). On the console
+ * the header's first read waits for the seek, and the picture is drawn by
+ * then. */
+static uint32_t g_dev_seek_us;      /* 0: none */
+static uint64_t g_disc_head;        /* the disc's byte after the drive's last read */
+
+static uint32_t title_seek_us(uint32_t title_id, const char *name)
+{
+    char low[64] = "";
+    for (unsigned i = 0; name && name[i] && i < sizeof(low) - 1; i++) {
+        low[i] = (char)tolower((unsigned char)name[i]);
+    }
+    return title_id == 0x4156005E || strstr(low, "project 8") ? 50000 : 0;
+}
+
 void nc_io_title_device_time(uint32_t title_id, const char *name)
 {
     const int mode = nc_io_title_device_mode(title_id, name);
     g_devtime_title = mode;
+    g_dev_seek_us = mode ? title_seek_us(title_id, name) : 0;
+    g_disc_head = 0;
+    if (g_dev_seek_us) {
+        nc_log("xbased-native-io", "console timing: the disc's seek %u ms for %08x", g_dev_seek_us / 1000, title_id);
+    }
     if (!mode && !g_devtime_set) {
         device_time(2);     /* the options not saying: the console drive's time (1.0.80) */
     }
@@ -1122,10 +1157,16 @@ void nc_io_title_device_time(uint32_t title_id, const char *name)
  * data, the first frame decoded into the buffer the decoder shares with the
  * track list, and the stream got a format of 0 channels (DirectSound
  * divided by its voice count, the emulator gone at the first logo). */
-static uint32_t device_us(const NcFile *nf, uint32_t n)
+static uint32_t device_us(const NcFile *nf, uint64_t off, uint32_t n)
 {
     const struct DevRate *r = nf->kind == F_DISC ? &g_dev_disc : &g_dev_hdd;
-    return r->req_us + (r->kbps ? (uint32_t)((uint64_t)n * 1000 / r->kbps) : 0);
+    uint32_t us = r->req_us + (r->kbps ? (uint32_t)((uint64_t)n * 1000 / r->kbps) : 0);
+    if (g_dev_seek_us && g_devtime && nf->kind == F_DISC) {
+        const uint64_t at = (uint64_t)nf->disc.sector * 2048u + off;
+        us += at != g_disc_head ? g_dev_seek_us : 0;
+        g_disc_head = at + n;
+    }
+    return us;
 }
 
 /* A read's buffer as guest virtual runs, filled in order: NtReadFile's one,
@@ -2434,7 +2475,9 @@ static uint64_t read_runs(NcKernel *k, const uint32_t *a, IoRun *run, unsigned n
         /* console timing: a synchronous read the cache doesn't hold waits for the drive */
         const bool drive = g_devtime && !async && can_block(k) && !fs_cache_holds(nf, off, n);
         const bool later = async || drive || (n >= SYNC_LATER_MIN && can_block(k));
-        const uint32_t dev_us = async ? device_us(nf, n) : drive ? device_us(nf, fs_cache_fill(nf, off, n)) : 0;
+        const uint32_t fill = drive && !async ? fs_cache_fill(nf, off, n) : 0;
+        const uint32_t dev_us = async ? device_us(nf, off, n)
+                                : drive ? device_us(nf, off & ~(uint64_t)(FS_PAGE - 1), fill) : 0;
         if ((nf->kind == F_DISC || (nf->kind == F_HOST && nf->fd >= 0)) && later &&
             disc_read_later(k, nf, a, run, nrun, off, n, !async, dev_us, false)) {
             io_moved(k, nf, a[7], off + n);

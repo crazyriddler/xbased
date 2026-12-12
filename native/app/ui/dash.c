@@ -1774,7 +1774,7 @@ static const struct {
     {S_FXAA, S_H_FXAA, HELP_NOW}, {S_ANISO, S_H_ANISO, HELP_ON_RESUME}, {S_UPSCALE, S_H_UPSCALE, HELP_NOW},
     {S_DOWNSAMPLE, S_H_DOWNSAMPLE, HELP_NOW},
     {S_CRT, S_H_CRT, HELP_NOW}, {S_SIGNAL, S_H_SIGNAL, HELP_NOW}, {S_FULLSCREEN, S_H_FULLSCREEN, HELP_NOW},
-    {S_SHOW_FPS, S_H_SHOW_FPS, HELP_NOW},
+    {S_SHOW_FPS, S_H_SHOW_FPS, HELP_NOW}, {S_BRIGHTNESS, S_H_BRIGHTNESS, HELP_NOW},
 #ifndef XBASED_UWP
     {S_VSYNC, S_H_VSYNC_MODES, HELP_NOW},   /* (adaptive's too; the Xbox has no row) */
 #endif
@@ -2043,6 +2043,32 @@ void opt_int(List *l, enum UiStr label, const char *key, int lo, int hi, int ste
             cfg_unset(c, key);      /* a game's back at the global value: the global setting again */
         } else {
             cfg_set_int(c, key, x);
+        }
+    }
+}
+
+void opt_brightness(List *l)
+{
+    Config *c = &D.game;
+    const char *v = cfg_get(c, "brightness");
+    int x = v ? atoi(v) : 0;
+    x = x < -50 ? -50 : x > 50 ? 50 : x;
+    char text[32];
+    if (x) {
+        snprintf(text, sizeof(text), "%+d", x);
+    } else {
+        snprintf(text, sizeof(text), "%s", T(S_BRIGHT_ORIGINAL));
+    }
+    int delta = 0;
+    list_row(l, T(S_BRIGHTNESS), text, &delta);
+    opt_help(l, S_BRIGHTNESS);
+    if (delta) {
+        x += delta * 5;
+        x = x < -50 ? -50 : x > 50 ? 50 : x;
+        if (x) {
+            cfg_set_int(c, "brightness", x);
+        } else {
+            cfg_unset(c, "brightness");
         }
     }
 }

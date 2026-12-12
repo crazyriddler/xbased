@@ -1124,6 +1124,13 @@ static struct {
     uint64_t off_from[4], off_until[4];     /* its last press (ns), and its shot off the screen held till then */
     uint64_t at[4];         /* its last update (ns): none 0 (gun_sights) */
 } g_gun = {.mx = -1.0f, .my = -1.0f};
+#ifdef XBASED_DEVCTL
+static struct {
+    bool on;
+    float x, y;             /* (dev control) player 1's gun's aim, -1..1 on the frame */
+    uint32_t buttons;
+} g_dev_gun;
+#endif
 
 /* the pointer's spot on the whole frame, -1..1 each way (y down), past
  * that over the bars beside it: false none (not over the window) */
@@ -1195,8 +1202,22 @@ static void gun_update(int p, NcPadState *s, const bool *keys, SDL_Gamepad *pad,
             }
         }
     }
+#ifdef XBASED_DEVCTL
+    if (p == 0 && g_dev_gun.on) {
+        mb = g_dev_gun.buttons;         /* (dev control) the mouse's, without the real one */
+    }
+#endif
     float v[IG_INPUTS];
     im_gun_inputs(&g_map, p, keys, pad, mb, v);
+#ifdef XBASED_DEVCTL
+    if (p == 0 && g_dev_gun.on) {
+        /* (dev control) 0x100 its Start, 0x200 its Back, 0x400 white, 0x800 black */
+        v[IG_START] = g_dev_gun.buttons & 0x100 ? 1.0f : v[IG_START];
+        v[IG_BACK] = g_dev_gun.buttons & 0x200 ? 1.0f : v[IG_BACK];
+        v[IG_WHITE] = g_dev_gun.buttons & 0x400 ? 1.0f : v[IG_WHITE];
+        v[IG_BLACK] = g_dev_gun.buttons & 0x800 ? 1.0f : v[IG_BLACK];
+    }
+#endif
     /* the sight's inputs move it: slow near the middle for aiming, across
      * the screen in about half a second pushed all the way */
     const float vx = v[IG_AIM_RIGHT] - v[IG_AIM_LEFT], vy = v[IG_AIM_DOWN] - v[IG_AIM_UP];
@@ -1208,7 +1229,7 @@ static void gun_update(int p, NcPadState *s, const bool *keys, SDL_Gamepad *pad,
     g_gun.push[p] = m;
     g_gun.at[p] = now;
     float x = 0.0f, y = 0.0f;
-    const bool at_mouse = mouse && gun_mouse_at(&x, &y);
+    bool at_mouse = mouse && gun_mouse_at(&x, &y);
     if (!aims) {
         g_gun.stick[p] = false;
     } else if (!mouse) {
@@ -1234,6 +1255,14 @@ static void gun_update(int p, NcPadState *s, const bool *keys, SDL_Gamepad *pad,
     g_gun.reload[p] = rl;
     const bool off = rl || now < g_gun.off_until[p];
     const bool fire = v[IG_TRIGGER] > 0.5f || (off && now - g_gun.off_from[p] >= 30000000u);
+#ifdef XBASED_DEVCTL
+    if (p == 0 && g_dev_gun.on) {
+        g_gun.stick[p] = false;         /* (dev control) aimed as the mouse over the frame */
+        x = g_dev_gun.x;
+        y = g_dev_gun.y;
+        at_mouse = fabsf(x) <= 1.0f && fabsf(y) <= 1.0f;
+    }
+#endif
     bool on;
     if (g_gun.stick[p]) {
         if (m > 0.1f) {
@@ -1879,6 +1908,15 @@ static void mouse_hold(bool on)
 }
 
 #ifdef XBASED_DEVCTL
+/* (dev control) player 1's light gun aimed and fired as the mouse would (win_devctl.h) */
+void nc_win_dev_gun(int on, float x, float y, uint32_t buttons)
+{
+    g_dev_gun.on = on != 0;
+    g_dev_gun.x = x;
+    g_dev_gun.y = y;
+    g_dev_gun.buttons = buttons;
+}
+
 /* (dev control) the mouse as held, without the real one taken (win_devctl.h) */
 void nc_win_dev_mouse(float dx, float dy, uint32_t buttons, int held)
 {
@@ -2502,6 +2540,8 @@ static void apply_cfg(const Config *global, const Config *game, bool sound)
     }
     nc_present_set_crop(crop_h, crop_v);
     presets_set(crt, sig);
+    /* a game's own (#692): none unless set, as the crop */
+    hle_present_set_brightness(atoi(cfg_eff(global, game, "brightness", "0")));
     g_fx = cfg_bool(global, "ui.fx", true);
 }
 
@@ -3650,6 +3690,8 @@ int main(int argc, char *argv[])
             presets_set(NULL, a + 7);
         } else if (!strncmp(a, "vsync=", 6)) {
             hle_present_set_vsync(atoi(a + 6));
+        } else if (!strncmp(a, "brightness=", 11)) {
+            hle_present_set_brightness(atoi(a + 11));
         } else if (!strncmp(a, "volume=", 7)) {
             g_volume = atoi(a + 7) / 100.0f;
             nc_audio_set_volume(g_volume);

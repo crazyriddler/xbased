@@ -32,7 +32,7 @@ enum {
     RS_WIREFRAMEOFFSETENABLE = 80, RS_SOLIDOFFSETENABLE = 81,
     RS_FOGENABLE = 92, RS_FOGTABLEMODE = 93, RS_FOGSTART = 94, RS_FOGEND = 95,
     RS_FOGDENSITY = 96, RS_SPECULARENABLE = 103, RS_POINTSPRITEENABLE = 118,
-    RS_FOGCOLOR = 138, RS_ZENABLE = 143, RS_STENCILENABLE = 144, RS_STENCILFAIL = 145,
+    RS_FOGCOLOR = 138, RS_TWOSIDEDLIGHTING = 141, RS_ZENABLE = 143, RS_STENCILENABLE = 144, RS_STENCILFAIL = 145,
     RS_FRONTFACE = 146, RS_CULLMODE = 147, RS_SHADOWFUNC = 156,
     /* not D3D's: the NV2A's polygon modes and line width as pushed (vk/draw.c) */
     RS_NV_FRONTMODE = 160, RS_NV_BACKMODE = 161, RS_NV_LINEWIDTH = 162,
@@ -210,6 +210,7 @@ static const struct { uint16_t m, rs; } k_rs_map[] = {
      * shadow), SET_POINT_SMOOTH_ENABLE (point sprites) */
     { 0x1E6C, RS_SHADOWFUNC }, { 0x031C, RS_POINTSPRITEENABLE },
     { 0x0310, RS_DITHERENABLE },        /* SET_DITHER_ENABLE (vk/draw.c dither_mode) */
+    { 0x17C4, RS_TWOSIDEDLIGHTING },    /* SET_LIGHT_TWO_SIDE_ENABLE (vk/draw.c two_side) */
 };
 
 void hle_kelvin_state(HleCmdState *st)

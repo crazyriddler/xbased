@@ -527,6 +527,31 @@ static void zs_write(const Nv2aVshOperation *o, const int16_t *v, int16_t (*t)[4
     }
 }
 
+bool hle_vsh_writes_back(const uint32_t *tokens, unsigned nslots)
+{
+    for (unsigned s = 0; s < nslots && s < HLE_VSH_MAX_SLOTS; s++) {
+        Nv2aVshStep st;
+        memset(&st, 0, sizeof(st));
+        if (nv2a_vsh_parse_step(&st, tokens + 4 * s) != NV2AVPR_SUCCESS) {
+            return false;
+        }
+        const Nv2aVshOperation *op[2] = { &st.mac, &st.ilu };
+        for (unsigned u = 0; u < 2; u++) {
+            for (unsigned o = 0; op[u]->opcode != NV2AOP_NOP && o < 2; o++) {
+                const Nv2aVshOutput *w = &op[u]->outputs[o];
+                if (w->type == NV2ART_OUTPUT && w->writemask &&
+                    ((w->index & 15) == 7 || (w->index & 15) == 8)) {
+                    return true;
+                }
+            }
+        }
+        if (st.is_final) {
+            break;
+        }
+    }
+    return false;
+}
+
 bool hle_vsh_uses(const uint32_t *tokens, unsigned nslots, HleVshUse *u)
 {
     bool any = false;

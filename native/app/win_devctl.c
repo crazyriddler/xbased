@@ -336,6 +336,13 @@ static void run_window(const char *c, char *reply, size_t cap)
         sscanf(c + 6, "%f %f %u %d", &dx, &dy, &b, &held);
         nc_win_dev_mouse(dx, dy, b, held);
         snprintf(reply, cap, "{\"ok\":true}");
+    } else if (!strncmp(c, "gun ", 4)) {
+        float x = 0, y = 0;
+        unsigned b = 0;
+        int on = 0;
+        sscanf(c + 4, "%d %f %f %u", &on, &x, &y, &b);
+        nc_win_dev_gun(on, x, y, b);
+        snprintf(reply, cap, "{\"ok\":true}");
     } else if (!strcmp(c, "pause") || !strcmp(c, "resume")) {
         g_dc.paused = c[0] == 'p';
         g_dc.step_to = 0;
@@ -519,7 +526,7 @@ static void command(char *c, Out *o)
         hle_devcap_stats(stats, sizeof(stats));
         out(o, "{\"ok\":true,%s}", stats);
     } else if (!strncmp(c, "shot ", 5) || !strncmp(c, "act ", 4) || !strcmp(c, "pause") || !strcmp(c, "resume") ||
-               !strncmp(c, "step ", 5) || !strncmp(c, "mouse ", 6)) {
+               !strncmp(c, "step ", 5) || !strncmp(c, "mouse ", 6) || !strncmp(c, "gun ", 4)) {
         post_window(c, o);
     } else if (!strcmp(c, "quit")) {
         post_window("act quit", o);

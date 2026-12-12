@@ -1086,6 +1086,7 @@ void scr_game_settings(void)
     switch (D.tab) {
     case 0:
         rows_video(&l);
+        opt_brightness(&l);     /* a game's alone (#692) */
         rows_display(&l);
         break;
     case 1: {

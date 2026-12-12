@@ -52,6 +52,10 @@ void nc_devctl_tick(bool *paused, bool minimized);
 /* (win_main.c) the "mouse" command's: held 1 or 0 (-1 as it is), its move
  * and buttons, as a held mouse's */
 void nc_win_dev_mouse(float dx, float dy, uint32_t buttons, int held);
+/* (win_main.c) the "gun" command's: player 1's light gun pointed at x, y on
+ * the frame (-1..1, past it: off the screen) with the mouse's buttons down,
+ * as the mouse over the window would (on 0: the mouse's own again) */
+void nc_win_dev_gun(int on, float x, float y, uint32_t buttons);
 #endif
 
 #endif

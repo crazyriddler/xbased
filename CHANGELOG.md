@@ -1,5 +1,32 @@
 # xbased changelog
 
+## 1.3.4 (2026-12)
+
+### New
+- Each game's settings have a brightness of their own, from -50 to +50
+  (#692). 0 is the game as it is, black and white stay where they are, and
+  it changes at once from the in-game menu.
+- Silent Scope Complete gets a light gun in player 1's port on its own, so
+  the mouse aims the scope (#688).
+
+### Fixes
+- Scaler's character had no shadow (#682).
+- 50 Cent: Bulletproof's shadows broke into pieces and flickered (#434).
+  States saved before this version keep the old memory layout and still
+  show it.
+- V-Rally 3 had a pale blue patch following the car (#687).
+- Virtual Pool dropped whole frames in rooms with many reflections (#691).
+- Super Monkey Ball Deluxe's movies were black on AMD cards (#458).
+- House of the Dead 3 didn't reload with the reload button or a quick shot
+  off the screen (#686).
+- Tony Hawk's Project 8 still had a thin line of noise on its loading
+  screen (#689).
+- System link games now see xemu and consoles over XLink Kai, not only
+  other copies of xbased (#642). A PC with two addresses on one network
+  adapter, as with connection sharing, gets the other side's replies too.
+- On the Xbox, game folders and Chihiro images (CHD, cue, gdi) didn't boot
+  and said the file wasn't an Xbox disc image (#684).
+
 ## 1.3.3 (2026-12)
 
 ### New
