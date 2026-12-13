@@ -2751,6 +2751,18 @@ static void dispatch(const HleCmdHdr *h)
     }
 }
 
+#if defined(__aarch64__)
+/* A short low-power wait for a store to *p: WFE on its line (the store
+ * clears the exclusive monitor; the timer's event stream bounds it). */
+static void a64_wait_line(const volatile uint32_t *p, uint32_t seen)
+{
+    uint32_t v;
+    __asm__ volatile("ldaxr %w0, [%1]" : "=r"(v) : "r"(p) : "memory");
+    if (v == seen) {
+        __asm__ volatile("wfe" ::: "memory");
+    }
+}
+#else
 #include <cpuid.h>
 #include <x86intrin.h>
 
@@ -2796,10 +2808,15 @@ static void x86_wait_line(const volatile uint32_t *p, uint32_t seen)
         }
     }
 }
+#endif
 
 void hle_wait_line(const volatile uint32_t *p, uint32_t seen)
 {
+#if defined(__aarch64__)
+    a64_wait_line(p, seen);
+#else
     x86_wait_line(p, seen);
+#endif
 }
 
 /* After draining: up to ~200 us waiting for the producer's next publish, in
@@ -2821,7 +2838,7 @@ static bool ring_wait_brief(HleRing *r, uint32_t seen)
         if (hle_atomic_read(&g_pend.urgent)) {
             return false;
         }
-        x86_wait_line(&r->head, seen);
+        hle_wait_line(&r->head, seen);
         if (hle_now_ns() - t0 > 200000) {
             return false;
         }
@@ -3073,6 +3090,9 @@ void hle_back_urgent(void)
 {
     if (g_back.running) {
         hle_atomic_set(&g_pend.urgent, 1);
+#if defined(__aarch64__)
+        __asm__ volatile("sev" ::: "memory");  /* out of ring_wait_brief's WFE */
+#endif
         hle_event_set(&g_back.kick);
     }
 }

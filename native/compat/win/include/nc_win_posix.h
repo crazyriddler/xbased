@@ -71,6 +71,8 @@ int nc_gettid(void);
 /* The calling thread's priority: -1 below normal, 0 normal, 1 above, 2 the
  * highest a normal process gets (THREAD_PRIORITY_HIGHEST). */
 void nc_win_thread_priority(int level);
+/* the calling thread on the processor's fastest cores (Linux; Windows' scheduler places it) */
+void nc_win_thread_fastest(void);
 #define gettid nc_gettid
 
 #define _SC_PAGESIZE 30

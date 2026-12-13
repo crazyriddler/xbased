@@ -726,7 +726,7 @@ void nc_kernel_frame_chain(NcKernel *k, NcFrame *f, char *buf, size_t len)
  * build made to investigate (XBASED_DIAG) only. */
 #if XBASED_DIAG
 static uint32_t g_kcount[NC_KORDINAL_MAX];
-static uint64_t g_kcalls, g_sysops, g_sysop_kind[32];
+static uint64_t g_kcalls, g_sysops, g_sysop_kind[64];
 static void dump_int_samples(NcKernel *k);
 #endif
 static uint64_t g_clock_ticks; /* the clock's interrupts for the time alone (clock_thread) */
@@ -1809,7 +1809,7 @@ static bool sysop(void *opaque, NcFrame *f, enum NcSysOp op, unsigned size)
 {
     NcKernel *k = opaque;
 #if XBASED_DIAG
-    g_sysop_kind[(unsigned)op & 31]++;
+    g_sysop_kind[(unsigned)op & 63]++;
     if ((++g_sysops & 0xFFF) == 0) {
         stats_tick(k);
     }
@@ -1980,6 +1980,17 @@ static bool sysop(void *opaque, NcFrame *f, enum NcSysOp op, unsigned size)
          * trap, the context after it */
         if (!nc_kernel_trap(k, f, 4, eip + size) && !nc_seh_fault(k, f, NC_STATUS_INTEGER_OVERFLOW, eip + size, 0, 0, 0)) {
             nc_kernel_request_stop(k, f, "INTO with overflow at %08x", eip);
+        }
+        break;
+    case NC_SYSOP_DIVIDE_ZERO:
+    case NC_SYSOP_DIVIDE_OVERFLOW:
+        /* a fault: the context at the instruction, as the SIGFPE path in
+         * core.c hands the x86-64 translator's to the title */
+        if (!nc_kernel_trap(k, f, 0, eip) &&
+            !nc_seh_fault(k, f, op == NC_SYSOP_DIVIDE_OVERFLOW ? NC_STATUS_INTEGER_OVERFLOW
+                                                              : NC_STATUS_INTEGER_DIVIDE_BY_ZERO,
+                          eip, 0, 0, 0)) {
+            nc_kernel_request_stop(k, f, "divide error at %08x", eip);
         }
         break;
     case NC_SYSOP_INTERRUPT:

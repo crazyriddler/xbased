@@ -309,6 +309,40 @@ static void cpu_name(char *out, size_t n)
         }
         snprintf(out, n, "%s", s);
     }
+#elif defined(__aarch64__) && defined(__linux__)
+    /* /proc/cpuinfo has Arm's part numbers, no names: its cores' kinds, in order */
+    static const struct {
+        unsigned part;
+        const char *name;
+    } k_parts[] = {
+        {0xd03, "Cortex-A53"}, {0xd04, "Cortex-A35"}, {0xd05, "Cortex-A55"}, {0xd07, "Cortex-A57"},
+        {0xd08, "Cortex-A72"}, {0xd09, "Cortex-A73"}, {0xd0a, "Cortex-A75"}, {0xd0b, "Cortex-A76"},
+        {0xd0d, "Cortex-A77"}, {0xd41, "Cortex-A78"}, {0xd44, "Cortex-X1"},  {0xd46, "Cortex-A510"},
+        {0xd47, "Cortex-A710"}, {0xd48, "Cortex-X2"}, {0xd4d, "Cortex-A715"}, {0xd4e, "Cortex-X3"},
+        {0xd80, "Cortex-A520"}, {0xd81, "Cortex-A720"}, {0xd82, "Cortex-X4"}, {0xd85, "Cortex-X925"},
+        {0xd87, "Cortex-A725"},
+    };
+    FILE *f = fopen("/proc/cpuinfo", "r");
+    if (!f) {
+        return;
+    }
+    char line[256];
+    unsigned impl = 0, seen = 0;
+    size_t len = 0;
+    while (fgets(line, sizeof(line), f)) {
+        unsigned v;
+        if (sscanf(line, "CPU implementer : %x", &v) == 1) {
+            impl = v;
+        } else if (sscanf(line, "CPU part : %x", &v) == 1 && impl == 0x41) {
+            for (unsigned i = 0; i < sizeof(k_parts) / sizeof(k_parts[0]); i++) {
+                if (k_parts[i].part == v && !(seen & (1u << i)) && len < n) {
+                    seen |= 1u << i;
+                    len += (size_t)snprintf(out + len, n - len, "%s%s", len ? " + " : "", k_parts[i].name);
+                }
+            }
+        }
+    }
+    fclose(f);
 #endif
 }
 
