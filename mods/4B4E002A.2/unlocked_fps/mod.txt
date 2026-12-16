@@ -1,0 +1,28 @@
+name: Unlocked FPS (real-time frame time)
+description: The game measures real time per frame instead of assuming 30 fps, so any frame rate you set (up to 60) plays at normal speed. Use together with the frame rate option in the game's settings. WARNING: Only 60 FPS or lower is supported. Going above 60 FPS (for example 120 or unlocked) breaks the game.
+author: coprsegrinder and Claude (Anthropic)
+
+# Teenage Mutant Ninja Turtles 3: Mutant Nightmare, PAL default.xbe (CRC-32 2C6846C9).
+#
+# The engine keeps two globals: fps (0x3B0440) and dt = 1/fps (0x3B0444),
+# set once from a swap interval (60 or 50, divided by 2 in gameplay) and read
+# by ~150 places. Nothing re-measures them, so when the emulator presents more
+# frames a second the game still advances 1/30 s a frame and runs too fast.
+#
+# The display object's per-frame method (0x210FB0, run each frame after the
+# vblank wait) adds dt to the game clock at 0x3CF8B8:
+#     movss xmm0,[0x3B0444] ; addss xmm0,[0x3CF8B8] ; movss [0x3CF8B8],xmm0
+# The first instruction (0x210FC7) is replaced by a call into a routine in
+# the XBE header's unused padding (0x1A4..0x21F: the title name's padding after
+# its terminator and the empty alternate-title-ID slots, inside the header size
+# the game already has, so save states keep loading)
+# which reads KeQuerySystemTime (the game's own import, thunk 0x31E4D4), takes
+# the time since the last frame in 100 ns, clamps it to 0.5 ms .. 1/15 s
+# (anything else, like the first frame or a load, counts as 1/30 s), and
+# writes dt and fps = 1 / dt, leaving dt in xmm0 for the addss that follows.
+# Last time at 0x101A4, the constant 1e-7 at 0x101AC, the routine at 0x101B0.
+[default.xbe]
+0x000101B0: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 -> 83 EC 08 54 FF 15 D4 E4 31 00 58 5A 8B 0D A4 01 01 00 A3 A4 01 01 00 2B C1 8B 0D A8 01 01 00 89 15 A8 01 01 00 1B D1 75 13 3D 88 13 00 00 73 05 B8 88 13 00 00 3D 2B 2C 0A 00 76 05 B8 15 16 05 00 F3 0F 2A C0 F3 0F 59 05 AC 01 01 00 F3 0F 11 05 44 04 3B 00 F3 0F 10 0D 8C EE 31 00 F3 0F 5E C8 F3 0F 11 0D 40 04 3B 00 C3
+0x000101A4: 00 00 00 00 00 00 00 00 -> 00 00 00 00 00 00 00 00
+0x000101AC: 00 00 00 00 -> 95 BF D6 33
+0x00210FC7: F3 0F 10 05 44 04 3B 00 -> E8 E4 F1 DF FF 90 90 90
