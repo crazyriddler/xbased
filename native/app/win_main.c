@@ -3678,10 +3678,16 @@ int main(int argc, char *argv[])
     {
         /* a game's run, X11: this process stays as the session's frame, a
          * child of it goes on as the run (win_frame.h); frame=0, the
-         * dashboard or a disc to pick: as before */
+         * dashboard or a disc to pick: as before. Gamescope: its own window
+         * is the session's, and mangoapp reads the top-level window's process
+         * for its stats, so the frame's stands in with none of the run's (its
+         * memory and Vulkan device): its numbers froze. The run keeps its own
+         * window there, as on Wayland, unless frame=1 asks for a frame. */
         const char *fv = opt_value("frame");
         const char *fr = opt_value("fsrate");
-        if (disc && strcmp(disc, "none") && !opt_flag("pick") && (!fv || strcmp(fv, "0"))) {
+        const bool gs = getenv("GAMESCOPE_WAYLAND_DISPLAY") != NULL;
+        if (disc && strcmp(disc, "none") && !opt_flag("pick") && (!fv || strcmp(fv, "0")) &&
+            !(gs && (!fv || strcmp(fv, "1")))) {
             nc_frame_fork(want_fullscreen(), fr && !strcmp(fr, "60"));
             nc_frame_watch();
         }
@@ -3694,6 +3700,14 @@ int main(int argc, char *argv[])
         nc_log("xbased-app", "---- the dashboard, opened beside the game playing");
     }
     nc_log("xbased-app", "xbased " XBASED_VERSION " (an original Xbox emulator by crazyriddler), " NC_PLATFORM_NAME);
+#ifndef _WIN32
+    if (disc && strcmp(disc, "none") && getenv("GAMESCOPE_WAYLAND_DISPLAY")) {
+        const char *gv = opt_value("frame");
+        nc_log("xbased-app", "gamescope: %s", gv && !strcmp(gv, "1")
+               ? "frame=1, the frame holds the session's window"
+               : "no frame, the run holds the session's window (mangoapp's stats are the game's)");
+    }
+#endif
     nc_win_mods_cleanup(g_exe_dir);     /* what an update took away (win_mods.h) */
 
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
