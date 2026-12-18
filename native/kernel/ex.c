@@ -1520,7 +1520,11 @@ static uint64_t KeStallExecutionProcessor(NcKernel *k, NcFrame *f, const uint32_
             const struct timespec nap = {0, (long)(until - now - 200000u)};
             nanosleep(&nap, NULL);      /* the long ones mostly asleep: the host's other threads run */
         } else {
+#if defined(__aarch64__)
+            __asm__ volatile("yield");
+#else
             __builtin_ia32_pause();
+#endif
         }
     }
     nc_ke_time_stale();                 /* the call's cached time is past */

@@ -1327,6 +1327,14 @@ static uint64_t KeDelayExecutionThread(NcKernel *k, NcFrame *f, const uint32_t *
             nc_irq_idle_wait(0, 20000);
             nc_ke_update_time(k);
         } else {
+#if defined(__aarch64__)
+            /* Polling: a pause of a few ISBs (a fraction of a microsecond)
+             * before the guest looks again, as a spin-wait hint, instead of
+             * re-entering the kernel back to back. */
+            for (int i = 0; i < 8; i++) {
+                __asm__ __volatile__("isb" ::: "memory");
+            }
+#endif
         }
         s_last = cur;
         s_last_ns = nc_ke_now_ns();

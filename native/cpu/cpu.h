@@ -1,6 +1,6 @@
 /*
  * xbased native core — the guest CPU (the x86-32 to x86-64 translator,
- * cpu/cpu_x86.cpp).
+ * cpu/cpu_x86.cpp; or the portable interpreter, cpu/interp).
  *
  * C interface to it for the rest of the core. One CPU runs the guest;
  * privileged and system instructions come back through a system-op callback,
@@ -55,6 +55,12 @@ enum NcSysOp {
     /* Not an instruction: EIP is a hooked address (NcCpuConfig.hook_query)
      * about to run, size 0. To run it instead, nc_frame_bypass_hook. */
     NC_SYSOP_HOOK,
+    /* A DIV / IDIV's divide error (#DE) from a back end that divides in
+     * software (the host faults for it in the x86-64 translator): a zero
+     * divisor, or a quotient too big for its register. EIP is the
+     * instruction, size its length. */
+    NC_SYSOP_DIVIDE_ZERO,
+    NC_SYSOP_DIVIDE_OVERFLOW,
 };
 
 typedef struct NcCpu NcCpu;

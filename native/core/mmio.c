@@ -1,6 +1,9 @@
 /*
  * xbased native core — device MMIO through fault decoding (mmio.h): the
  * faulting host instruction replayed (cpu/x64emu.h) against the device.
+ * On arm64 it is decoded here: guest memory is reached with ordinary
+ * loads and stores, and the fault address is the access address, so only
+ * the transfer (size, direction, extension, register) needs decoding.
  */
 #include "native/core/mmio.h"
 #include <stdlib.h>
@@ -98,6 +101,362 @@ static void dev_write(const NcMmioDev *dev, uint32_t off, uint64_t v, unsigned b
         }
     }
 }
+
+#if defined(__aarch64__)
+#include "native/core/fault_a64.h"
+
+/* The transfer a load/store instruction makes: one or two elements (LDP/STP)
+ * of `bytes` each (16 for a Q register), and the base register writeback of
+ * the pre- and post-indexed forms. */
+typedef struct Access {
+    unsigned bytes, count;
+    bool store, sign, to64, fp, prefetch;
+    unsigned rt, rt2, rn;
+    int wb;        /* 0 none, 1 post-index, 2 pre-index */
+    int64_t imm;   /* writeback amount; for pairs also the offset of the first element */
+    bool pair_offset; /* pair: the first element is at Rn + imm (signed-offset form) */
+} Access;
+
+static int64_t sext(uint64_t v, unsigned bits)
+{
+    return (int64_t)(v << (64 - bits)) >> (64 - bits);
+}
+
+/* LDR/STR family (single register). */
+static bool decode_single(uint32_t insn, Access *a)
+{
+    const bool imm12 = (insn & 0x3b000000u) == 0x39000000u;
+    const bool regoff = (insn & 0x3b200c00u) == 0x38200800u;
+    const bool unscaled = (insn & 0x3b200c00u) == 0x38000000u;
+    const bool post = (insn & 0x3b200c00u) == 0x38000400u;
+    const bool pre = (insn & 0x3b200c00u) == 0x38000c00u;
+    if (!imm12 && !regoff && !unscaled && !post && !pre) {
+        return false;
+    }
+    const unsigned size = insn >> 30, opc = (insn >> 22) & 3;
+    memset(a, 0, sizeof(*a));
+    a->count = 1;
+    a->rt = insn & 31;
+    a->rn = (insn >> 5) & 31;
+    if (post || pre) {
+        a->wb = post ? 1 : 2;
+        a->imm = sext((insn >> 12) & 0x1ff, 9);
+    }
+    a->fp = (insn >> 26) & 1;
+    if (a->fp) {
+        if (opc & 2) {
+            if (size != 0) {
+                return false;
+            }
+            a->bytes = 16; /* Q */
+            a->store = opc == 2;
+            return true;
+        }
+        a->bytes = 1u << size;
+        a->store = opc == 0;
+        return true;
+    }
+    a->bytes = 1u << size;
+    switch (opc) {
+    case 0:
+        a->store = true;
+        break;
+    case 1:
+        a->to64 = size == 3;
+        break;
+    case 2:
+        if (size == 3) {
+            a->prefetch = true;
+        } else {
+            a->sign = a->to64 = true;
+        }
+        break;
+    default:
+        if (size >= 2) {
+            return false;
+        }
+        a->sign = true;
+        break;
+    }
+    return true;
+}
+
+/* LDP/STP/LDNP/STNP/LDPSW: opc 101 V 0 idx L imm7 Rt2 Rn Rt. */
+static bool decode_pair(uint32_t insn, Access *a)
+{
+    if ((insn & 0x3a000000u) != 0x28000000u) {
+        return false;
+    }
+    const unsigned opc = insn >> 30, idx = (insn >> 23) & 3;
+    memset(a, 0, sizeof(*a));
+    a->count = 2;
+    a->fp = (insn >> 26) & 1;
+    a->store = !((insn >> 22) & 1);
+    a->rt = insn & 31;
+    a->rt2 = (insn >> 10) & 31;
+    a->rn = (insn >> 5) & 31;
+    if (a->fp) {
+        if (opc == 3) {
+            return false;
+        }
+        a->bytes = 4u << opc; /* S, D, Q */
+    } else {
+        if (opc == 3 || (opc == 1 && a->store)) {
+            return false;
+        }
+        a->bytes = opc == 2 ? 8 : 4;
+        a->sign = a->to64 = opc == 1; /* LDPSW */
+        a->to64 |= opc == 2;
+    }
+    a->imm = sext((insn >> 15) & 0x7f, 7) * (int64_t)a->bytes;
+    a->wb = idx == 1 ? 1 : idx == 3 ? 2 : 0;
+    a->pair_offset = idx == 0 || idx == 2;
+    return true;
+}
+
+static bool decode(uint32_t insn, Access *a)
+{
+    return decode_single(insn, a) || decode_pair(insn, a);
+}
+
+bool nc_mmio_fault(const NcVm *vm, const siginfo_t *info, void *ucontext)
+{
+    const uint64_t guest = nc_vm_guest_of(vm, info->si_addr);
+    if (guest == UINT64_MAX) {
+        return false;
+    }
+    const NcMmioDev *dev = dev_at((uint32_t)guest);
+    if (!dev) {
+        return false;
+    }
+    ucontext_t *uc = ucontext;
+    mcontext_t *mc = &uc->uc_mcontext;
+    Access a;
+    const uint32_t insn = *(const uint32_t *)(uintptr_t)mc->pc;
+    if (!decode(insn, &a)) {
+        static unsigned logged;
+        if (logged++ < 16) {
+            nc_log("xbased-native-mmio", "%s %08x: the host instruction at %p isn't one to replay (%08x)", dev->name,
+                   (uint32_t)guest, (const void *)(uintptr_t)mc->pc, insn);
+        }
+        return false;
+    }
+    if (a.prefetch) {
+        mc->pc += 4;
+        return true;
+    }
+    struct fpsimd_context *fp = a.fp ? nc_a64_fpsimd(uc) : NULL;
+    if (a.fp && !fp) {
+        return false;
+    }
+    /* The first element's guest address: the fault address, except for pairs
+     * (either element may be the one that faulted): from the base register. */
+    uint64_t *rn = a.rn == 31 ? (uint64_t *)&mc->sp : (uint64_t *)&mc->regs[a.rn];
+    uint32_t first = (uint32_t)guest;
+    if (a.count == 2) {
+        const uint64_t host = *rn + (a.wb == 1 ? 0 : a.imm);
+        const uint64_t g = nc_vm_guest_of(vm, (void *)(uintptr_t)host);
+        if (g == UINT64_MAX) {
+            return false;
+        }
+        first = (uint32_t)g;
+    }
+    uint64_t v = 0;
+    for (unsigned e = 0; e < a.count; e++) {
+        const unsigned rt = e ? a.rt2 : a.rt;
+        const uint32_t off = first + e * a.bytes - dev->base;
+        if (a.bytes == 16) {
+            if (a.store) {
+                const __uint128_t q = fp->vregs[rt];
+                dev_write(dev, off, (uint64_t)q, 8);
+                dev_write(dev, off + 8, (uint64_t)(q >> 64), 8);
+                v = (uint64_t)q;
+            } else {
+                const uint64_t lo = dev_read(dev, off, 8), hi = dev_read(dev, off + 8, 8);
+                fp->vregs[rt] = (__uint128_t)lo | ((__uint128_t)hi << 64);
+                v = lo;
+            }
+            continue;
+        }
+        const uint64_t mask = a.bytes < 8 ? (1ull << (8 * a.bytes)) - 1 : ~0ull;
+        if (a.store) {
+            v = (a.fp ? (uint64_t)fp->vregs[rt] : rt == 31 ? 0 : mc->regs[rt]) & mask;
+            dev_write(dev, off, v, a.bytes);
+        } else {
+            v = dev_read(dev, off, a.bytes) & mask;
+            if (a.fp) {
+                fp->vregs[rt] = (__uint128_t)v;
+            } else if (rt != 31) {
+                uint64_t r = v;
+                if (a.sign) {
+                    const int64_t sv = sext(v, 8 * a.bytes);
+                    r = a.to64 ? (uint64_t)sv : (uint32_t)sv;
+                }
+                mc->regs[rt] = r;
+            }
+        }
+    }
+    if (a.wb) {
+        *rn += a.imm;
+    }
+    mc->pc += 4;
+
+    g_total++;
+    count(first, a.store, v);
+    if (g_logged < LOG_FIRST) {
+        g_logged++;
+        char line[160];
+        int n = snprintf(line, sizeof(line), "xbased-native-mmio: %s %s+%06x %s %0*llx (%u)\n", dev->name,
+                         a.store ? "w" : "r", first - dev->base, a.store ? "<-" : "->",
+                         (int)(2 * (a.bytes > 8 ? 8 : a.bytes)), (unsigned long long)v, a.bytes);
+        nc_dump_line(2, line, (size_t)n);
+    }
+    return true;
+}
+
+/* The host address a decoded load or store's first element is at: its base
+ * register and offset (the fault address may lie further in, an access
+ * that crosses into the page that faulted, or be either of a pair's) */
+static bool access_ea(uint32_t insn, const Access *a, const mcontext_t *mc, uint64_t *ea)
+{
+    const uint64_t base = a->rn == 31 ? mc->sp : mc->regs[a->rn];
+    if (a->count == 2) {
+        *ea = base + (a->wb == 1 ? 0 : a->imm);
+        return true;
+    }
+    if ((insn & 0x3b000000u) == 0x39000000u) {          /* unsigned offset, scaled */
+        *ea = base + ((insn >> 10) & 0xfff) * (uint64_t)a->bytes;
+        return true;
+    }
+    if ((insn & 0x3b200c00u) == 0x38200800u) {          /* register offset */
+        const unsigned rm = (insn >> 16) & 31;
+        uint64_t off = rm == 31 ? 0 : mc->regs[rm];
+        switch ((insn >> 13) & 7) {
+        case 2:                                         /* UXTW */
+            off = (uint32_t)off;
+            break;
+        case 6:                                         /* SXTW */
+            off = (uint64_t)(int64_t)(int32_t)off;
+            break;
+        case 3: case 7:                                 /* LSL (UXTX), SXTX */
+            break;
+        default:
+            return false;
+        }
+        *ea = base + (((insn >> 12) & 1) ? off << __builtin_ctz(a->bytes) : off);
+        return true;
+    }
+    /* unscaled, pre-index: base + simm9; post-index: base */
+    *ea = base + (a->wb == 1 ? 0 : (uint64_t)sext((insn >> 12) & 0x1ff, 9));
+    return true;
+}
+
+/* The access's first element's guest address, the fault address within
+ * the access */
+static bool ram_first(const NcVm *vm, const siginfo_t *info, const mcontext_t *mc, uint32_t insn,
+                      const Access *a, uint32_t *first)
+{
+    uint64_t ea;
+    if (!access_ea(insn, a, mc, &ea)) {
+        return false;
+    }
+    const uint64_t fa = (uint64_t)(uintptr_t)info->si_addr;
+    if (fa < ea || fa - ea >= (uint64_t)a->count * a->bytes) {
+        return false;
+    }
+    const uint64_t guest = nc_vm_guest_of(vm, (void *)(uintptr_t)ea);
+    if (guest == UINT64_MAX) {
+        return false;
+    }
+    *first = (uint32_t)guest;
+    return true;
+}
+
+bool nc_ram_access_span(const NcVm *vm, const siginfo_t *info, void *ucontext, uint32_t *lo,
+                        uint32_t *hi, bool *store)
+{
+    const mcontext_t *mc = &((ucontext_t *)ucontext)->uc_mcontext;
+    Access a;
+    uint32_t first;
+    const uint32_t insn = *(const uint32_t *)(uintptr_t)mc->pc;
+    if (!decode(insn, &a) || a.prefetch || !ram_first(vm, info, mc, insn, &a, &first)) {
+        return false;
+    }
+    const uint32_t n = a.count * a.bytes, p0 = nc_vm_phys(vm, first);
+    if (p0 == UINT32_MAX || (p0 & (NC_PAGE - 1)) + n > NC_PAGE || (uint64_t)p0 + n > vm->phys_end) {
+        return false;
+    }
+    *lo = p0;
+    *hi = p0 + n;
+    *store = a.store;
+    return true;
+}
+
+bool nc_ram_fault_reads(const siginfo_t *info, void *ucontext)
+{
+    const mcontext_t *mc = &((ucontext_t *)ucontext)->uc_mcontext;
+    Access a;
+    return decode(*(const uint32_t *)(uintptr_t)mc->pc, &a) && !a.store;
+}
+
+bool nc_ram_emulate(NcVm *vm, const siginfo_t *info, void *ucontext,
+                    void (*stored)(uint32_t pa, uint32_t n))
+{
+    ucontext_t *uc = ucontext;
+    mcontext_t *mc = &uc->uc_mcontext;
+    Access a;
+    uint32_t first;
+    const uint32_t insn = *(const uint32_t *)(uintptr_t)mc->pc;
+    if (!decode(insn, &a) || a.prefetch || !ram_first(vm, info, mc, insn, &a, &first)) {
+        return false;
+    }
+    struct fpsimd_context *fp = a.fp ? nc_a64_fpsimd(uc) : NULL;
+    const uint32_t n = a.count * a.bytes, pa = nc_vm_phys(vm, first);
+    if ((a.fp && !fp) || pa == UINT32_MAX || (pa & (NC_PAGE - 1)) + n > NC_PAGE ||
+        (uint64_t)pa + n > vm->phys_end) {
+        return false;
+    }
+    for (unsigned e = 0; e < a.count; e++) {
+        const unsigned rt = e ? a.rt2 : a.rt;
+        const uint32_t at = pa + e * a.bytes;
+        uint8_t *m = vm->phys + at;
+        if (a.bytes == 16) {
+            if (a.store) {
+                stored(at, 16);
+                memcpy(m, &fp->vregs[rt], 16);
+            } else {
+                memcpy(&fp->vregs[rt], m, 16);
+            }
+            continue;
+        }
+        if (a.store) {
+            const uint64_t v = a.fp ? (uint64_t)fp->vregs[rt] : rt == 31 ? 0 : mc->regs[rt];
+            stored(at, a.bytes);
+            memcpy(m, &v, a.bytes);     /* little-endian: the low bytes */
+            continue;
+        }
+        uint64_t v = 0;
+        memcpy(&v, m, a.bytes);
+        if (a.fp) {
+            fp->vregs[rt] = (__uint128_t)v; /* a scalar load clears the rest */
+        } else if (rt != 31) {
+            uint64_t r = v;
+            if (a.sign) {
+                const int64_t sv = sext(v, 8 * a.bytes);
+                r = a.to64 ? (uint64_t)sv : (uint32_t)sv;
+            }
+            mc->regs[rt] = r;
+        }
+    }
+    if (a.wb) {
+        uint64_t *rn = a.rn == 31 ? (uint64_t *)&mc->sp : (uint64_t *)&mc->regs[a.rn];
+        *rn += a.imm;
+    }
+    mc->pc += 4;
+    return true;
+}
+
+#else /* x86-64: the faulting instruction run against a buffer */
 
 #include "native/cpu/x64emu.h"
 #include "native/cpu/cpu.h"
@@ -248,6 +607,7 @@ bool nc_ram_emulate(NcVm *vm, const siginfo_t *info, void *ucontext,
     }
     return true;
 }
+#endif
 
 /* nc_mmio_access's store may run again (nc_mmio_retry); one was asked for */
 static __thread bool t_retry_ok, t_retry;

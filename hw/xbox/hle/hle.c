@@ -183,12 +183,18 @@ double g_hle_prof_ns_per_tick = 1.0;
 void hle_prof_init(void)
 {
     g_hle_prof_on = getenv("XBASED_HLE_PROF") != NULL;
+#if defined(__aarch64__)
+    uint64_t f;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
+    g_hle_prof_ns_per_tick = f ? 1e9 / (double)f : 1.0;
+#else
     /* the TSC's rate against the monotonic clock, over 20 ms */
     const int64_t t0 = hle_prof_now(), n0 = hle_now_ns();
     while (hle_now_ns() - n0 < 20000000) {
     }
     const int64_t t1 = hle_prof_now(), n1 = hle_now_ns();
     g_hle_prof_ns_per_tick = t1 > t0 ? (double)(n1 - n0) / (double)(t1 - t0) : 1.0;
+#endif
 }
 
 /* Per second: milliseconds of host time per bucket (calls). */

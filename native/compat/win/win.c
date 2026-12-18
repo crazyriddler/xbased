@@ -279,6 +279,10 @@ void nc_win_thread_priority(int level)
                                                        : THREAD_PRIORITY_HIGHEST);
 }
 
+void nc_win_thread_fastest(void)
+{
+}
+
 long nc_sysconf(int name)
 {
     SYSTEM_INFO si;

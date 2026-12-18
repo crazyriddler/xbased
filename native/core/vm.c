@@ -89,10 +89,16 @@ bool nc_vm_init(NcVm *vm, uint32_t ram_size)
     }
     vm->ram_size = ram_size;
 #else
-    /* x86-64 (the translator runs guest code at its own addresses): the
-     * guest's 4 GiB at host address 0, from 0x10000 (the kernel keeps the
-     * first 64 KiB, mmap_min_addr; no title maps there). A PIE executable
-     * and its libraries live far above. */
+    /* the guest's pages are mapped and protected one by one */
+    if (sysconf(_SC_PAGESIZE) != NC_PAGE) {
+        nc_log("xbased-native", "vm: the host's pages are %ld bytes, the guest's %u", sysconf(_SC_PAGESIZE), NC_PAGE);
+        nc_vm_why = "xbased needs a kernel with 4 KiB pages.";
+        return false;
+    }
+    /* The guest's 4 GiB at host address 0 (the translator runs guest code
+     * at its own addresses), from 0x10000 (the kernel keeps the first
+     * 64 KiB, mmap_min_addr; no title maps there). A PIE executable and its
+     * libraries live far above. */
     vm->reservation_len = (1ull << 32) - 0x10000;
 #ifndef MAP_FIXED_NOREPLACE
 #define MAP_FIXED_NOREPLACE 0x100000

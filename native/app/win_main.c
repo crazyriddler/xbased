@@ -698,6 +698,7 @@ static void *core_thread(void *arg)
 {
     nc_win_thread_name("vcpu");
     nc_win_thread_priority(1);
+    nc_win_thread_fastest();
     if (!nc_core_boot(&g_core, g_disc_fd)) {
         nc_log("xbased-app", "core: boot failed");
         if (!nc_hle_fatal()) {

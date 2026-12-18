@@ -362,6 +362,8 @@ bool hle_pipe_wait(uint64_t hash, int64_t until)
         }
 #if defined(__x86_64__) || defined(__i386__)
         __builtin_ia32_pause();
+#elif defined(__aarch64__)
+        __asm__ volatile("yield");
 #endif
     }
 }

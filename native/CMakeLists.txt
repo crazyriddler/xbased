@@ -1,5 +1,5 @@
 # xbased native core (QEMU-free): its own x86 translator + reimplemented Xbox
-# kernel, for Windows x64 and Linux x86-64.
+# kernel, for Windows x64 and Linux x86-64 and aarch64.
 #
 # xbased_native is the core library, the xbased executable runs it
 # (cmake/app_win.cmake).
@@ -29,18 +29,41 @@ if(XBASED_LTO AND CMAKE_BUILD_TYPE STREQUAL "Release")
 endif()
 
 get_filename_component(NC_REPO "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
-# Linux on x86-64: the same translator as Windows (cmake/linux.cmake)
+# Linux on x86-64 (the same translator as Windows) or aarch64 (cmake/linux.cmake)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
   set(NC_LINUX_X64 ON)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+  set(NC_LINUX_A64 ON)
 endif()
-if(NC_LINUX_X64)
+if(NC_LINUX_X64 OR NC_LINUX_A64)
+  set(NC_LINUX ON)
+endif()
+# The guest CPU: x86jit, the x86-32 -> x86-64 translator (cpu/cpu_x86.cpp,
+# on Zydis), on x86-64 hosts; a64jit, the x86-32 -> AArch64 translator
+# (cpu/a64), on aarch64 hosts, with the interpreter for what it doesn't
+# translate; interp, the portable interpreter (cpu/interp) alone; stub, none
+# (cpu/cpu_stub.c: the dashboard alone).
+if(NC_LINUX_A64)
+  set(NC_CPU_BACKEND_DEFAULT a64jit)
+else()
+  set(NC_CPU_BACKEND_DEFAULT x86jit)
+endif()
+set(XBASED_CPU_BACKEND "${NC_CPU_BACKEND_DEFAULT}" CACHE STRING "the guest CPU: x86jit (x86-64 hosts), a64jit (aarch64 hosts), interp or stub")
+set_property(CACHE XBASED_CPU_BACKEND PROPERTY STRINGS x86jit a64jit interp stub)
+if(NC_LINUX_A64 AND XBASED_CPU_BACKEND STREQUAL "x86jit")
+  message(FATAL_ERROR "XBASED_CPU_BACKEND=x86jit needs an x86-64 host")
+elseif(NOT NC_LINUX_A64 AND (XBASED_CPU_BACKEND STREQUAL "a64jit" OR XBASED_CPU_BACKEND STREQUAL "stub"))
+  # (the host side of a fault, core/fault_a64.c, is aarch64's alone)
+  message(FATAL_ERROR "XBASED_CPU_BACKEND=${XBASED_CPU_BACKEND} needs an aarch64 host")
+endif()
+if(NC_LINUX)
   include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/linux.cmake")
 elseif(WIN32)
   # Windows x64: the guest CPU is the core's own x86-32 -> x86-64 translator
   # (cpu/cpu_x86.cpp, on Zydis); cmake/win.cmake.
   include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/win.cmake")
 else()
-  message(FATAL_ERROR "xbased builds for Windows x64 and Linux x86-64")
+  message(FATAL_ERROR "xbased builds for Windows x64 and Linux x86-64 or aarch64")
 endif()
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/hle.cmake")
 
@@ -77,18 +100,36 @@ target_include_directories(nc_slirp BEFORE PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/
 target_include_directories(nc_slirp PUBLIC "${CMAKE_BINARY_DIR}/slirp")
 target_link_libraries(nc_slirp PRIVATE nc_glib)
 target_compile_options(nc_slirp PRIVATE -w)
-if(NC_LINUX_X64)
+if(NC_LINUX)
   target_compile_options(nc_slirp PRIVATE "SHELL:-include signal.h")   # misc.c's
 endif()
 
+# NC_INTERP_SOURCES: the interpreter as another back end's fallback (interp.h);
+# interp_backend.cpp makes it the CPU itself.
+set(NC_INTERP_SOURCES cpu/interp/interp.cpp cpu/interp/interp_int.cpp cpu/interp/interp_x87.cpp
+    cpu/interp/interp_simd.cpp cpu/interp/interp_mem.c)
+if(XBASED_CPU_BACKEND STREQUAL "x86jit")
+  set(NC_CPU_SOURCES cpu/cpu_x86.cpp)
+elseif(XBASED_CPU_BACKEND STREQUAL "a64jit")
+  set(NC_CPU_SOURCES cpu/cpu_common.c ${NC_INTERP_SOURCES} cpu/a64/jit.cpp cpu/a64/translate.cpp cpu/a64/translate_fp.cpp)
+elseif(XBASED_CPU_BACKEND STREQUAL "interp")
+  set(NC_CPU_SOURCES cpu/cpu_common.c ${NC_INTERP_SOURCES} cpu/interp/interp_backend.cpp)
+elseif(XBASED_CPU_BACKEND STREQUAL "stub")
+  set(NC_CPU_SOURCES cpu/cpu_stub.c)
+else()
+  message(FATAL_ERROR "unknown XBASED_CPU_BACKEND ${XBASED_CPU_BACKEND}")
+endif()
+
+# (core/mmio.c replays a faulting host instruction with cpu/x64emu.cpp on x86-64)
 if(NC_LINUX_X64)
-  set(NC_PLATFORM_SOURCES core/vm.c core/fault_win.c core/jmp_x64.c cpu/cpu_x86.cpp cpu/x64emu.cpp
-      compat/linux/seh.c compat/linux/linux.c)
-  set(NC_CPU_LIB nc_zydis)
+  set(NC_PLATFORM_SOURCES core/vm.c core/fault_win.c core/jmp_x64.c cpu/x64emu.cpp compat/linux/seh.c
+      compat/linux/linux.c)
+  set(NC_SYS_LIBS pthread dl m)
+elseif(NC_LINUX_A64)
+  set(NC_PLATFORM_SOURCES core/vm.c core/fault_a64.c core/jmp_a64.c compat/linux/linux.c)
   set(NC_SYS_LIBS pthread dl m)
 else()
-  set(NC_PLATFORM_SOURCES core/vm.c core/vm_win.cpp core/fault_win.c core/jmp_x64.c cpu/cpu_x86.cpp cpu/x64emu.cpp compat/win/win.c)
-  set(NC_CPU_LIB nc_zydis)
+  set(NC_PLATFORM_SOURCES core/vm.c core/vm_win.cpp core/fault_win.c core/jmp_x64.c cpu/x64emu.cpp compat/win/win.c)
   if(XBASED_UWP)
     # the translated code's pages one view written, one run (core/jit_mem.c)
     list(APPEND NC_PLATFORM_SOURCES core/jit_mem.c)
@@ -100,6 +141,7 @@ else()
     set(NC_SYS_LIBS ws2_32 iphlpapi winmm bcrypt dwmapi synchronization pthread)
   endif()
 endif()
+list(APPEND NC_PLATFORM_SOURCES ${NC_CPU_SOURCES})
 
 add_library(xbased_native STATIC
   ${NC_PLATFORM_SOURCES}
@@ -160,7 +202,8 @@ target_include_directories(xbased_native PUBLIC "${NC_REPO}")
 target_include_directories(xbased_native PRIVATE "${NC_XXHASH_DIR}")
 # hw/xbox/hle/core/xbe.c here as in the host tests (hle_pure.h: the C library alone)
 target_compile_definitions(xbased_native PRIVATE HLE_HOST_TEST)
-target_link_libraries(xbased_native PUBLIC ${NC_CPU_LIB} xbased_hle xbased_apu nc_slirp ${NC_SYS_LIBS} z)
+# Zydis: the translator's, and the guest code the mods fit (app/mod_fit.c) on every host
+target_link_libraries(xbased_native PUBLIC nc_zydis xbased_hle xbased_apu nc_slirp ${NC_SYS_LIBS} z)
 target_compile_options(xbased_native PRIVATE -Wall -Wno-unused-parameter)
 target_sources(xbased_native PRIVATE core/cci_image.c core/chd_image.c core/fold_image.c core/nbd_image.c core/ram_image.c)
 
@@ -249,13 +292,37 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/app_win.cmake")
 #   cputest: the translator (cpu/cpu_x86.cpp) against the host processor,
 #   32-bit code run in compatibility mode and translated, results compared
 #   (tests/native/cpu/cputest.cpp)
-if(WIN32)
+if(WIN32 OR NC_LINUX_X64)
   add_executable(cputest EXCLUDE_FROM_ALL "${NC_REPO}/tests/native/cpu/cputest.cpp" cpu/cpu_x86.cpp)
   target_include_directories(cputest PRIVATE "${NC_REPO}")
   target_link_libraries(cputest PRIVATE nc_zydis)
   target_compile_options(cputest PRIVATE -Wall -Wno-unused-parameter)
   target_compile_definitions(cputest PRIVATE NC_CPU_DIAG=1)
-  nc_win_compat(cputest)
+  if(WIN32)
+    nc_win_compat(cputest)
+  else()
+    target_sources(cputest PRIVATE compat/linux/seh.c)
+    nc_linux_compat(cputest)
+  endif()
+endif()
+#   cputest-interp: the same tests against the interpreter (cpu/interp)
+if(NC_LINUX_X64)
+  add_executable(cputest-interp EXCLUDE_FROM_ALL "${NC_REPO}/tests/native/cpu/cputest.cpp" cpu/cpu_common.c
+                 ${NC_INTERP_SOURCES} cpu/interp/interp_backend.cpp compat/linux/seh.c)
+  target_include_directories(cputest-interp PRIVATE "${NC_REPO}")
+  target_link_libraries(cputest-interp PRIVATE nc_zydis m)
+  target_compile_options(cputest-interp PRIVATE -Wall -Wno-unused-parameter)
+  target_compile_definitions(cputest-interp PRIVATE NC_CPU_DIAG=1 NC_CPU_INTERP=1)
+  nc_linux_compat(cputest-interp)
+endif()
+#   a64diff: the AArch64 translator (cpu/a64) against the interpreter, on
+#   random guest code (tests/native/cpu/a64diff.cpp)
+if(NC_LINUX_A64)
+  add_executable(a64diff EXCLUDE_FROM_ALL "${NC_REPO}/tests/native/cpu/a64diff.cpp" cpu/cpu_common.c
+                 ${NC_INTERP_SOURCES} cpu/a64/jit.cpp cpu/a64/translate.cpp cpu/a64/translate_fp.cpp)
+  target_include_directories(a64diff PRIVATE "${NC_REPO}")
+  target_link_libraries(a64diff PRIVATE nc_zydis pthread m)
+  target_compile_definitions(a64diff PRIVATE NC_CPU_DIAG=1)
 endif()
 # The translator's diagnostics in the app itself (NC_SMC_CHECK): off, and
 # never in a release; -DXBASED_CPU_DIAG=ON for a build to investigate a title.
@@ -281,6 +348,6 @@ if(WIN32)
   if(TARGET xbased)
     nc_win_compat(xbased)
   endif()
-elseif(NC_LINUX_X64)
+elseif(NC_LINUX)
   nc_linux_compat(xbased_native xbased_hle xbased_apu nc_glib nc_slirp xbased)
 endif()

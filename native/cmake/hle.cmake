@@ -112,7 +112,6 @@ add_library(xbased_apu STATIC
   ${NC_APU}/dsp/dsp.c
   ${NC_APU}/dsp/dsp_cpu.c
   ${NC_APU}/dsp/dsp_dma.c
-  ${NC_APU}/dsp/dsp_rec.cpp
   ${NC_APU}/dsp/gp_ep.c
   ${NC_APU}/vp/resample.c
   ${NC_APU}/vp/vp.c
@@ -120,12 +119,18 @@ add_library(xbased_apu STATIC
 target_include_directories(xbased_apu PRIVATE "${NC_REPO}")
 target_compile_options(xbased_apu PRIVATE -Wno-unused-parameter -Wno-unused-function -Wno-sign-compare
                        -Wno-unused-variable)
-# the GP's program compiled to x86-64 (dsp/dsp_rec.cpp) with Zydis's encoder
-target_link_libraries(xbased_apu PRIVATE nc_zydis)
+if(NC_LINUX_A64)
+  # no recompiler: the GP's program on the interpreter (dsp/dsp_cpu.c)
+  target_sources(xbased_apu PRIVATE ${NC_APU}/dsp/dsp_rec_none.c)
+else()
+  # the GP's program compiled to x86-64 (dsp/dsp_rec.cpp) with Zydis's encoder
+  target_sources(xbased_apu PRIVATE ${NC_APU}/dsp/dsp_rec.cpp)
+  target_link_libraries(xbased_apu PRIVATE nc_zydis)
+endif()
 # the audio output on SDL3's audio streams (dev/apu/out.c)
 target_link_libraries(xbased_apu PUBLIC xbased_hle SDL3::SDL3)
 
-if(NC_LINUX_X64)
+if(NC_LINUX)
   # the window's Vulkan surface from SDL (vk/swapchain.c)
   target_link_libraries(xbased_hle PUBLIC SDL3::SDL3)
 endif()

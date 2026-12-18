@@ -1307,6 +1307,8 @@ static void spin_until(uint64_t until)
     while (now_ns() < until) {
 #if defined(__x86_64__) || defined(__i386__)
         __builtin_ia32_pause();
+#elif defined(__aarch64__)
+        __asm__ volatile("yield");
 #endif
     }
 }

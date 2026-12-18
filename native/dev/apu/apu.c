@@ -831,7 +831,27 @@ void nc_dev_apu_init(NcVm *vm)
 void nc_dev_apu_spin_wait(const uint32_t *word)
 {
     mcpx_apu_spin_wait(); /* GP frames run to completion meanwhile */
+#if defined(__aarch64__)
+    /* WFE on the word: the APU thread's store clears the exclusive monitor
+     * (the event stream bounds each wait otherwise). */
+    uint64_t f, t0, t;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t0));
+    for (;;) {
+        uint32_t v;
+        __asm__ volatile("ldaxr %w0, [%1]" : "=r"(v) : "r"(word) : "memory");
+        if (!v) {
+            break;
+        }
+        __asm__ volatile("wfe" ::: "memory");
+        __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t));
+        if (t - t0 > f / 1000) {
+            break;
+        }
+    }
+#else
     for (int i = 0; i < 1000 && __atomic_load_n(word, __ATOMIC_ACQUIRE); i++) {
         usleep(1);
     }
+#endif
 }
