@@ -292,7 +292,8 @@ static uint16_t switches_of(unsigned player, const NcPadState *p)
     }
     if (g_io.lever) {
         /* a driving cabinet: A, B (and X) its buttons, the paddles its
-         * gear lever, Y its view change */
+         * gear lever, Y its view change; the Maximum Tunes' X their
+         * Intrude Change (#807) */
         const bool y = p->analog[3] >= 0x80;
         v |= p->analog[0] >= 0x80 ? 0x0200 : 0;
         v |= p->analog[1] >= 0x80 ? 0x0100 : 0;
@@ -310,7 +311,7 @@ static uint16_t switches_of(unsigned player, const NcPadState *p)
             v |= player == 0 ? (g_io.gear ? 0x1000 : 0x2000) : 0;
             break;
         case LEVER_H:
-            v |= player == 0 ? (uint16_t)(k_gate[g_io.gear] | (y ? 0x0002 : 0)) : 0;
+            v |= player == 0 ? (uint16_t)(k_gate[g_io.gear] | (y ? 0x0002 : 0) | (p->analog[2] >= 0x80 ? 0x0001 : 0)) : 0;
             break;
         }
         return v;
@@ -321,6 +322,43 @@ static uint16_t switches_of(unsigned player, const NcPadState *p)
     v |= p->analog[3] >= 0x80 ? 0x0040 : 0;     /* Y: push 4 */
     v |= p->analog[4] >= 0x80 ? 0x0020 : 0;     /* black: push 5 */
     v |= p->analog[5] >= 0x80 ? 0x0010 : 0;     /* white: push 6 */
+    return v;
+}
+
+/* a stick as a lever's switches: up, down, left, right */
+static uint16_t lever_of_stick(int16_t x, int16_t y)
+{
+    const int t = 16384;
+    return (uint16_t)((y > t ? 0x2000 : 0) | (y < -t ? 0x1000 : 0) | (x < -t ? 0x0800 : 0) | (x > t ? 0x0400 : 0));
+}
+
+/* Gundam's two levers (#783): each a player's up, down, left, right, push
+ * 1 (its trigger) and push 2 (the button on its top), the right lever
+ * player 2's. One pad drives both: the left stick (or the d-pad), LT (or
+ * A) and a click of the stick (or B) the left; the right stick, RT (or X)
+ * and its click (or Y) the right. A second pad's d-pad, A and B still move
+ * the right one, as player 2's controls */
+static uint16_t twin_switches(unsigned player, const NcPadState p[2])
+{
+    const NcPadState *a = &p[0], *q = &p[player];
+    uint16_t v = 0;
+    v |= (q->buttons & NC_PAD_START) ? 0x8000 : 0;
+    v |= player == 0 && g_io.service ? 0x4000 : 0;
+    v |= (q->buttons & NC_PAD_DPAD_UP) ? 0x2000 : 0;
+    v |= (q->buttons & NC_PAD_DPAD_DOWN) ? 0x1000 : 0;
+    v |= (q->buttons & NC_PAD_DPAD_LEFT) ? 0x0800 : 0;
+    v |= (q->buttons & NC_PAD_DPAD_RIGHT) ? 0x0400 : 0;
+    v |= q->analog[0] >= 0x80 ? 0x0200 : 0;
+    v |= q->analog[1] >= 0x80 ? 0x0100 : 0;
+    if (player == 0) {
+        v |= lever_of_stick(a->lx, a->ly);
+        v |= a->analog[6] >= 0x80 ? 0x0200 : 0;
+        v |= (a->buttons & NC_PAD_LTHUMB) ? 0x0100 : 0;
+    } else {
+        v |= lever_of_stick(a->rx, a->ry);
+        v |= a->analog[7] >= 0x80 || a->analog[2] >= 0x80 ? 0x0200 : 0;
+        v |= (a->buttons & NC_PAD_RTHUMB) || a->analog[3] >= 0x80 ? 0x0100 : 0;
+    }
     return v;
 }
 
@@ -351,6 +389,14 @@ static void analogs_of(const NcPadState p[2], uint16_t ch[8])
             }
         }
         break;
+    case NC_ARC_TWIN: {
+        /* Gundam's pedal, on channel 1: LB or RB. At rest it reads the
+         * middle, under the game's PEDAL MIN (its GAME ASSIGNMENTS: 140 of
+         * 255); held, the top */
+        const uint8_t b = p[0].analog[4] > p[0].analog[5] ? p[0].analog[4] : p[0].analog[5];
+        ch[1] = (uint16_t)(0x8000 + b * 128);
+        break;
+    }
     case NC_ARC_BOARD: {
         /* Ollie King's board: its swing, the lean that steers, on channel 1
          * (its input test's BOARD SWING), from the left stick across and the
@@ -477,7 +523,7 @@ static int command(const uint8_t *s, int left, uint8_t **d, uint8_t *end, const 
         *o++ = 0x01;
         *o++ = g_io.test ? 0x80 : 0;            /* the system's: Test */
         for (int i = 0; i < s[1]; i++) {
-            const uint16_t v = switches_of((unsigned)i, &p[i]);
+            const uint16_t v = g_io.kind == NC_ARC_TWIN ? twin_switches((unsigned)i, p) : switches_of((unsigned)i, &p[i]);
             for (int j = 0; j < s[2]; j++) {
                 *o++ = (uint8_t)(v >> ((1 - j) * 8));
             }

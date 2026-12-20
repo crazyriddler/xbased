@@ -75,12 +75,12 @@ feel like a console. You don't need a BIOS, an MCPX ROM or a hard disk image.
 
 | Platform | File | |
 |---|---|---|
-| **Windows** 10/11 (x64) | `xbased-1.4.2-windows-x64.zip` | Unzip it into any folder and run `xbased.exe`. There's nothing to install, and everything stays in that folder. |
-| **Linux** (x86-64) | `xbased-1.4.2-x86_64.AppImage` | Make it executable with `chmod +x` and run it. It needs Ubuntu 22.04 or newer, or any distribution of the same age. |
-| **Linux** (ARM64), experimental | `xbased-1.4.2-aarch64.AppImage` | The same as on x86-64, for ARM computers. |
-| **Mac** (Apple Silicon), experimental | `xbased-1.4.2-macos-arm64.zip` | Unzip it and move `xbased.app` to Applications. It needs macOS 13 or newer, and the [Mac guide](docs/MAC.md) shows how to open it the first time. |
-| **Android** (ARM64), experimental | `xbased-1.4.2-android-arm64.apk` | Open it on the phone or tablet to install it. It needs Android 10 or newer, and the [Android guide](docs/ANDROID.md) has the steps. On Snapdragon phones the Turnip driver is highly recommended, since with Qualcomm's own many games draw wrong. |
-| **Xbox** Series X\|S (Developer Mode) | `xbased-1.4.2-xbox-x64.appx` | Install it from your PC through the console's Device Portal. The [Xbox guide](docs/XBOX.md) has the steps. |
+| **Windows** 10/11 (x64) | `xbased-1.4.3-windows-x64.zip` | Unzip it into any folder and run `xbased.exe`. There's nothing to install, and everything stays in that folder. |
+| **Linux** (x86-64) | `xbased-1.4.3-x86_64.AppImage` | Make it executable with `chmod +x` and run it. It needs Ubuntu 22.04 or newer, or any distribution of the same age. |
+| **Linux** (ARM64), experimental | `xbased-1.4.3-aarch64.AppImage` | The same as on x86-64, for ARM computers. |
+| **Mac** (Apple Silicon), experimental | `xbased-1.4.3-macos-arm64.zip` | Unzip it and move `xbased.app` to Applications. It needs macOS 13 or newer, and the [Mac guide](docs/MAC.md) shows how to open it the first time. |
+| **Android** (ARM64), experimental | `xbased-1.4.3-android-arm64.apk` | Open it on the phone or tablet to install it. It needs Android 10 or newer, and the [Android guide](docs/ANDROID.md) has the steps. On Snapdragon phones the Turnip driver is highly recommended, since with Qualcomm's own many games draw wrong. |
+| **Xbox** Series X\|S (Developer Mode) | `xbased-1.4.3-xbox-x64.appx` | Install it from your PC through the console's Device Portal. The [Xbox guide](docs/XBOX.md) has the steps. |
 
 You can get them all from **[Releases](https://github.com/crazyriddler/xbased/releases/latest)**.
 
@@ -271,7 +271,8 @@ console in Developer Mode and a USB drive for your games.
 
 ### Wheels, light guns and more
 - **Steering wheels.** Any wheel your PC sees works, with its own page
-  for the buttons, the pedals and how far it turns. The Chihiro racers
+  for the buttons, the pedals and how far it turns. Pedals on a cable of
+  their own can go on it too. The Chihiro racers
   drive a force feedback wheel.
 - **Light guns.** They work with the mouse or with a controller. The
   House of the Dead III and the Chihiro gun games pick the light gun on

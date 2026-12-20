@@ -1,5 +1,26 @@
 # xbased changelog
 
+## 1.4.3 (2026-12)
+
+### New
+- Pedals on a USB cable of their own, like a G27's on a Leo Bodnar
+  adapter, can be set on the wheel's page (#801). Pick Accelerator or
+  Brake, press A and push the pedal.
+
+### Fixes
+- In Gundam Battle Operating Simulator only the left lever moved. One
+  controller plays both now, the sticks are the levers, LT and RT their
+  triggers, a click of each stick the button on its top and LB or RB the
+  pedal (#783).
+- In the Maximum Tunes nothing worked as Intrude Change, so the card
+  options and retiring couldn't be reached. It's on X now, on a
+  controller and on a wheel (#807).
+- On Linux, Chihiro games dumped as cue or gdi didn't show up in the game
+  list (#792).
+- On a Mac, shaders were compiled with Metal's fast math, which drops the
+  infinities and NaNs Xbox graphics count on. That could be behind the
+  broken picture in Halo on a Mac.
+
 ## 1.4.2 (2026-12)
 
 ### New

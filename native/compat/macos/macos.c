@@ -94,6 +94,12 @@ const char *nc_vk_library_path(void)
         return path[0] ? path : NULL;
     }
     done = true;
+    /* MoltenVK compiles every shader with Metal's fast math unless told not
+     * to: no infinities, no NaNs, no signed zeros. The NV2A's programs live
+     * on them (RCP of 0, a w of 0 or infinity on 2D quads, fog's NaN), and
+     * fast math folded the tests away: a 1/x < 0 became x < 0. Set before
+     * MoltenVK is loaded, and only if the user hasn't set it */
+    setenv("MVK_CONFIG_FAST_MATH_ENABLED", "0", 0);
     const char *env = getenv("XBASED_VULKAN_LIBRARY");
     if (file_exists(env)) {
         snprintf(path, sizeof(path), "%s", env);

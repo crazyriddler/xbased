@@ -495,7 +495,7 @@ bool im_wgroup_name(const Config *c, int player, int wheel, int input, char *out
     } else if (ways == 4 && wheel >= 0) {
         /* one hat's four ways (its codes up, right, down, left) */
         const int h = (e[0] - WH_HAT) / 4, b = WH_HAT + h * 4;
-        if (e[0] >= WH_HAT && e[0] == b && e[1] == b + 2 && e[2] == b + 3 && e[3] == b + 1) {
+        if (e[0] >= WH_HAT && e[0] < WH_EXT && e[0] == b && e[1] == b + 2 && e[2] == b + 3 && e[3] == b + 1) {
             snprintf(out, n, h ? "%s %d" : "%s", T(S_IN_DPAD), h + 1);
             return true;
         }
