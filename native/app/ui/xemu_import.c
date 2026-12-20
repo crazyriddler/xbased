@@ -690,6 +690,8 @@ typedef struct Run {
     bool failed;
     char err[512];
     FILE *log;                      /* <data>/xemu_import.log: each file's outcome */
+    bool nosig[MAX_FILES];          /* resign: no signature found in it */
+    bool again;                     /* resign: only those (a second key tried) */
 } Run;
 
 static void add_title(Run *r, uint32_t id)
@@ -774,7 +776,8 @@ typedef struct Keys {
     uint8_t src_mac[6], dst_mac[6];  /* the consoles' MAC addresses (save_mac.c) */
     bool have_mac;
     bool have_cert;
-    char why[400];                  /* !have_cert: why (cert_from_files) */
+    bool retail;                    /* have_cert: the retail one (nc_cert_hmac), the BIOS's not read */
+    char why[400];                  /* the BIOS's key not read: why (cert_from_files) */
     /* per title: its auth key (HMAC(cert, title's signature key)[0:16]) */
     uint32_t ids[MAX_TITLES];
     uint8_t auth[MAX_TITLES][16];
@@ -790,6 +793,25 @@ static const uint8_t k_zero[16];
 static void hmac(const uint8_t *key, size_t kl, const uint8_t *d, size_t n, uint8_t out[20])
 {
     nc_hmac_sha1(key, kl, d, n, NULL, 0, out);
+}
+
+/* The BIOS's key not read (none given, or one such as Cerbios or EvoX M8
+ * where it isn't found, #800): the retail one xbased's kernel has, the same
+ * on every Xbox. */
+static void cert_or_retail(Keys *k)
+{
+    k->retail = !k->have_cert;
+    k->have_cert = true;
+}
+
+/* HMAC under the console's certificate key: the BIOS's, or the retail one */
+static void cert_mac(const Keys *k, const uint8_t key[16], uint8_t mac[20])
+{
+    if (k->retail) {
+        nc_cert_hmac(key, 16, mac);
+    } else {
+        hmac(k->cert, 16, key, 16, mac);
+    }
 }
 
 /* The library's games' keys for the titles imported: the games whose own
@@ -831,13 +853,13 @@ static void title_keys(Run *r, Keys *k)
             for (int i = 0; i < k->n; i++) {
                 uint8_t mac[20];
                 if (!k->have[i] && g.title_id == k->ids[i]) {
-                    hmac(k->cert, 16, g.sig_key, 16, mac);
+                    cert_mac(k, g.sig_key, mac);
                     memcpy(k->auth[i], mac, 16);
                     k->have[i] = true;
                 }
                 for (int a = 0; a < 16; a++) {
                     if (g.alt_ids[a] && g.alt_ids[a] == k->ids[i] && !alt_have[i]) {
-                        hmac(k->cert, 16, g.alt_keys[a], 16, mac);
+                        cert_mac(k, g.alt_keys[a], mac);
                         memcpy(alt[i], mac, 16);
                         alt_have[i] = true;
                     }
@@ -981,7 +1003,9 @@ static bool find_sig(Run *r, const char *root, int fi, const uint8_t *d, uint32_
  * back damaged): a signature at any 4-byte step of the first or the last
  * 512 bytes, over what follows it to the end, or what comes before it from
  * the start (each end as the file has it, or before its padding). A file up
- * to 1 MiB: some 500 signatures over it at most. */
+ * to 1 MiB: some 500 signatures over it at most. In the first 64 bytes of a
+ * file up to 64 KiB, at any byte (007 Nightfire's at 9 over [29, end),
+ * #806). */
 static bool find_sig_wide(int fi, const uint8_t *d, uint32_t n, const uint8_t auth[16], const uint8_t hd[16],
                           Hit *hit)
 {
@@ -996,23 +1020,26 @@ static bool find_sig_wide(int fi, const uint8_t *d, uint32_t n, const uint8_t au
         }
         for (int side = 0; side < 2; side++) {
             for (uint32_t k = 0; k <= 512; k += 4) {
-                /* side 0: the signature at p = k, over [p + 20, m); side 1: at
-                 * p = m - 20 - k (4-aligned from the end), over [0, p) */
-                const int64_t p = side == 0 ? (int64_t)k : (int64_t)m - 20 - (int64_t)k;
-                if (p < 0 || p + 20 > m) {
-                    break;
-                }
-                const uint32_t a = side == 0 ? (uint32_t)p + 20 : 0, b = side == 0 ? m : (uint32_t)p;
-                if (b <= a + 4) {
-                    continue;
-                }
-                uint8_t sig[2][20];
-                hmac(auth, 16, d + a, b - a, sig[ROAM]);
-                hmac(hd, 16, sig[ROAM], 20, sig[NOROAM]);
-                for (int kind = 0; kind < 2; kind++) {
-                    if (!memcmp(d + p, sig[kind], 20)) {
-                        *hit = (Hit){fi, a, b, kind, -1, (uint32_t)p};
-                        return true;
+                /* side 0: the signature at p = k (+ 1 to 3), over [p + 20, m);
+                 * side 1: at p = m - 20 - k (4-aligned from the end), over [0, p) */
+                const uint32_t steps = side == 0 && k < 64 && n <= (1u << 16) ? 4 : 1;
+                for (uint32_t step = 0; step < steps; step++) {
+                    const int64_t p = side == 0 ? (int64_t)(k + step) : (int64_t)m - 20 - (int64_t)k;
+                    if (p < 0 || p + 20 > m) {
+                        break;
+                    }
+                    const uint32_t a = side == 0 ? (uint32_t)p + 20 : 0, b = side == 0 ? m : (uint32_t)p;
+                    if (b <= a + 4) {
+                        continue;
+                    }
+                    uint8_t sig[2][20];
+                    hmac(auth, 16, d + a, b - a, sig[ROAM]);
+                    hmac(hd, 16, sig[ROAM], 20, sig[NOROAM]);
+                    for (int kind = 0; kind < 2; kind++) {
+                        if (!memcmp(d + p, sig[kind], 20)) {
+                            *hit = (Hit){fi, a, b, kind, -1, (uint32_t)p};
+                            return true;
+                        }
                     }
                 }
             }
@@ -1212,6 +1239,49 @@ static bool find_sig_zeroed(int fi, const uint8_t *d, uint32_t n, const uint8_t 
     return found;
 }
 
+/* A save in blocks of a power of two, each its data and then its signature
+ * over it, the last one shorter (Scarface: 8 KiB blocks, its profile
+ * "damaged" after the import, #646). The first block's tells the size; each
+ * block whose signature is there is one hit. Into *hits (grown); how many. */
+static int find_block_chain(int fi, const uint8_t *d, uint32_t n, const uint8_t auth[16], const uint8_t hd[16],
+                            Hit **hits, int nh, int *cap)
+{
+    for (uint32_t bs = 256; bs <= (1u << 16) && bs < n; bs <<= 1) {
+        uint8_t sig[2][20];
+        hmac(auth, 16, d, bs - 20, sig[ROAM]);
+        hmac(hd, 16, sig[ROAM], 20, sig[NOROAM]);
+        if (memcmp(d + bs - 20, sig[ROAM], 20) && memcmp(d + bs - 20, sig[NOROAM], 20)) {
+            continue;
+        }
+        const int blocks = (int)((n + bs - 1) / bs);
+        if (nh + blocks > *cap) {
+            Hit *t = realloc(*hits, (size_t)(nh + blocks + *cap) * sizeof(Hit));
+            if (!t) {
+                return 0;
+            }
+            *hits = t;
+            *cap += nh + blocks;
+        }
+        int k = 0;
+        for (uint32_t a = 0; a < n; a += bs) {
+            const uint32_t e = n - a > bs ? a + bs : n;
+            if (e - a <= 20) {
+                break;
+            }
+            hmac(auth, 16, d + a, e - 20 - a, sig[ROAM]);
+            hmac(hd, 16, sig[ROAM], 20, sig[NOROAM]);
+            for (int kind = 0; kind < 2; kind++) {
+                if (!memcmp(d + e - 20, sig[kind], 20)) {
+                    (*hits)[nh + k++] = (Hit){fi, a, e - 20, kind, -1, e - 20};
+                    break;
+                }
+            }
+        }
+        return k;
+    }
+    return 0;
+}
+
 /* Hit h's data signed under key (its roaming signature): [a, b) of d, and
  * for a BioWare header the file's length n after it. */
 static void sign_hit(const uint8_t key[16], const uint8_t *d, uint32_t n, const Hit *h, uint8_t out[20])
@@ -1309,10 +1379,15 @@ static void recrypt(Run *r, const char *p, const char *rel, uint32_t tid, uint8_
  * console's, for a memory unit's image taken out). */
 static void resign(Run *r, const char *root, Keys *k, XiReport *rep, bool to_xemu)
 {
-    Hit *hits = calloc((size_t)r->nfiles * 6 + 1, sizeof(Hit));
+    int cap = r->nfiles * 6 + 1;
+    Hit *hits = calloc((size_t)cap, sizeof(Hit));
     int nh = 0;
     bool nokey[MAX_TITLES] = {0};
     for (int fi = 0; hits && fi < r->nfiles; fi++) {
+        if (r->again && !r->nosig[fi]) {
+            continue;
+        }
+        r->nosig[fi] = false;
         const char *rel = r->files[fi];
         /* AREA/<title id>/... */
         const char *s1 = strchr(rel, '/');
@@ -1382,7 +1457,7 @@ static void resign(Run *r, const char *root, Keys *k, XiReport *rep, bool to_xem
             }
             nh += nb;
         }
-        const int nerf = found || nhead ? 0 : find_erf_sigs(r, root, fi, d, (uint32_t)n, auth, hd, hits + nh);
+        int nerf = found || nhead ? 0 : find_erf_sigs(r, root, fi, d, (uint32_t)n, auth, hd, hits + nh);
         for (int i = 0; i < nerf; i++) {
             hits[nh + i].title = ti;
             LOG("%s: %s signature of [%u, %u)%s at %s+%u\n", rel, hits[nh + i].kind == NOROAM ? "console" : "roaming",
@@ -1390,6 +1465,16 @@ static void resign(Run *r, const char *root, Keys *k, XiReport *rep, bool to_xem
                 r->files[hits[nh + i].holder], hits[nh + i].off);
         }
         nh += nerf;
+        const int nblk = found || nhead || nerf ? 0 : find_block_chain(fi, d, (uint32_t)n, auth, hd, &hits, nh, &cap);
+        for (int i = 0; i < nblk; i++) {
+            hits[nh + i].title = ti;
+        }
+        if (nblk) {
+            LOG("%s: %s signatures of %d blocks of %u bytes\n", rel, hits[nh].kind == NOROAM ? "console" : "roaming", nblk,
+                hits[nh].b + 20);
+        }
+        nerf += nblk;
+        nh += nblk;
         if (!found && !nhead && !nerf) {
             found = find_sig_zeroed(fi, d, (uint32_t)n, auth, hd, &h) || find_sig_wide(fi, d, (uint32_t)n, auth, hd, &h);
             h.title = ti;
@@ -1400,6 +1485,7 @@ static void resign(Run *r, const char *root, Keys *k, XiReport *rep, bool to_xem
                 h.holder >= 0 ? r->files[h.holder] : "itself", h.off, h.zeroed ? " (its place zeros)" : "");
         } else if (!nhead && !nerf) {
             rep->unsigned_files++;
+            r->nosig[fi] = true;
             LOG("%s: no signature found (%u bytes)\n", rel, (unsigned)n);
         }
         if (found && k->have_mac && nc_save_mac_file(tid, base_name(rel))) {
@@ -1614,8 +1700,7 @@ static int import_thread(void *arg)
     k->have_mac = eeprom_mac(ee, en, k->src_mac);
     SDL_free(ee);
     k->have_cert = cert_from_files(mcpxp, flashp, k->cert, k->why, sizeof(k->why));
-    rep.no_cert = !k->have_cert;
-    snprintf(rep.key_why, sizeof(rep.key_why), "%s", k->why);
+    cert_or_retail(k);
     native_hd_key(g_hdd, k->dst_hd);
     native_mac(g_hdd, k->dst_mac);
     /* the disk */
@@ -1666,13 +1751,8 @@ static int import_thread(void *arg)
     snprintf(lp, sizeof(lp), "%sxemu_import.log", cfg_data_dir());
     r->log = fopen(lp, "w");
     LOG("xemu's settings: %s\nhard disk image: %s (%s)\nBIOS key: %s%s\n", g_toml, hddp, disk.qcow ? "qcow2" : "raw",
-        k->have_cert ? "found" : "not found: ", k->why);
-    if (k->have_cert) {
-        title_keys(r, k);
-    } else {
-        k->n = r->ntitles;
-        memcpy(k->ids, r->titles, sizeof(uint32_t) * (size_t)r->ntitles);
-    }
+        k->retail ? "the retail one, not read from the BIOS: " : "found", k->retail ? k->why : "");
+    title_keys(r, k);
     resign(r, p1, k, &rep, false);
     LOG("%d files of %d titles, %d signatures replaced, %d files without one found, %d titles without their game\n",
         rep.files, rep.titles, rep.resigned, rep.unsigned_files, rep.no_key);
@@ -1681,8 +1761,8 @@ static int import_thread(void *arg)
     }
     rep.ok = true;
     SDL_Log("xemu import: %d files of %d titles, %d signatures replaced, %d without one found, %d titles "
-                "without their game, BIOS key %s", rep.files, rep.titles, rep.resigned, rep.unsigned_files, rep.no_key,
-                k->have_cert ? "found" : "missing");
+                "without their game, key %s", rep.files, rep.titles, rep.resigned, rep.unsigned_files, rep.no_key,
+                k->retail ? "the retail one" : "the BIOS's");
 out:
     if (r && r->log) {
         fclose(r->log);
@@ -1881,8 +1961,6 @@ static int folder_thread(void *arg)
             snprintf(fwhy, sizeof(fwhy), "no BIOS and boot ROM in the folder, and from xemu's settings %s", k->why);
         }
     }
-    rep.no_cert = !k->have_cert && fwhy[0];
-    snprintf(rep.key_why, sizeof(rep.key_why), "%s", fwhy);
     native_hd_key(g_hdd, k->dst_hd);
     native_mac(g_hdd, k->dst_mac);
     char p1[1200];
@@ -1936,28 +2014,37 @@ static int folder_thread(void *arg)
         LOG("folder: %s\nkeys: another xbased's, the console's EEPROM %s (no BIOS with the MCPX 1.0 boot ROM in "
             "the folder%s%s)\n", g_folder, eep_used, fwhy[0] ? ": " : "", fwhy);
     } else {
-        LOG("folder: %s\nkeys: xemu's settings %s, the console's EEPROM %s, BIOS key not found: %s\n", g_folder,
-            g_toml, eep_used, fwhy);
+        LOG("folder: %s\nkeys: xemu's settings %s, the console's EEPROM %s, the retail key (the BIOS's not read: "
+            "%s)\n", g_folder, g_toml, eep_used, fwhy);
+        cert_or_retail(k);
     }
-    if (!toml && !k->have_cert) {
+    if (!k->have_cert) {
         /* xbased's roaming key: zero for every title (k->auth calloc'd) */
         k->n = r->ntitles;
         memcpy(k->ids, r->titles, sizeof(uint32_t) * (size_t)r->ntitles);
         for (int i = 0; i < k->n; i++) {
             k->have[i] = true;
         }
-    } else if (k->have_cert) {
-        title_keys(r, k);
     } else {
-        k->n = r->ntitles;
-        memcpy(k->ids, r->titles, sizeof(uint32_t) * (size_t)r->ntitles);
+        title_keys(r, k);
     }
     resign(r, p1, k, &rep, false);
+    if (!k->have_cert && rep.unsigned_files) {
+        /* not signed as xbased signs: an Xbox's, an Xbox 360's or xemu's
+         * saves (a Series X has no xemu, #806), with the retail key */
+        LOG("%d files not signed as xbased signs: as an Xbox signs\n", rep.unsigned_files);
+        memset(k->have, 0, sizeof(k->have));
+        cert_or_retail(k);
+        title_keys(r, k);
+        XiReport again = {0};
+        r->again = true;
+        resign(r, p1, k, &again, false);
+        rep.resigned += again.resigned;
+        rep.unsigned_files = again.unsigned_files;
+        rep.no_key = again.no_key;
+    }
     LOG("%d files of %d titles, %d signatures replaced, %d files without one found, %d titles without their game\n",
         rep.files, rep.titles, rep.resigned, rep.unsigned_files, rep.no_key);
-    /* signed, but not as xbased signs: an Xbox's or an Xbox 360's saves, the
-     * key they need not given (the message says how) */
-    rep.foreign = !toml && !k->have_cert ? rep.unsigned_files : 0;
     if (r->titles_full || r->files_full) {
         LOG("more than %d titles or %d files: the rest were copied but not re-signed\n", MAX_TITLES, MAX_FILES);
     }
@@ -2363,6 +2450,7 @@ static bool xemu_keys(const char *tomlp, const char *hdd, Keys *k)
         return false;
     }
     k->have_cert = cert_from_files(mcpxp, flashp, k->cert, k->why, sizeof(k->why));
+    cert_or_retail(k);
     native_hd_key(hdd, k->dst_hd);
     native_mac(hdd, k->dst_mac);
     return true;
@@ -2401,16 +2489,6 @@ static void titles_of(Run *r)
                 add_title(r, (uint32_t)strtoul(id, NULL, 16));
             }
         }
-    }
-}
-
-static void keys_for(Run *r, Keys *k)
-{
-    if (k->have_cert) {
-        title_keys(r, k);
-    } else {
-        k->n = r->ntitles;
-        memcpy(k->ids, r->titles, sizeof(uint32_t) * (size_t)r->ntitles);
     }
 }
 
@@ -2504,10 +2582,9 @@ static XiReport mu_import_do(void)
     r->log = fopen(lp, "w");
     LOG("image: %s (%s, %llu bytes)\n", g_img, disk.qcow ? "qcow2" : "raw", (unsigned long long)disk.size);
     if (xemu_keys(g_toml, g_hdd, k)) {
-        LOG("keys: xemu's settings %s, BIOS key %s%s\n", g_toml, k->have_cert ? "found" : "not found: ", k->why);
-        rep.no_cert = !k->have_cert;
-        snprintf(rep.key_why, sizeof(rep.key_why), "%s", k->why);
-        keys_for(r, k);
+        LOG("keys: xemu's settings %s, BIOS key %s%s\n", g_toml,
+            k->retail ? "the retail one, not read from the BIOS: " : "found", k->retail ? k->why : "");
+        title_keys(r, k);
         resign(r, root, k, &rep, false);
     } else {
         LOG("keys: none (no xemu settings or EEPROM): the signatures left as they were\n");
@@ -2686,9 +2763,7 @@ static XiReport mu_export_do(void)
             goto out;
         }
         titles_of(r);
-        rep.no_cert = !k->have_cert;
-        snprintf(rep.key_why, sizeof(rep.key_why), "%s", k->why);
-        keys_for(r, k);
+        title_keys(r, k);
         resign(r, tmp, k, &rep, true);
         rep.titles = r->ntitles;
     } else {

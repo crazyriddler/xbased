@@ -90,11 +90,7 @@ static void SDLCALL folder_cb(void *ud, const char *const *files, int filter)
  * folder open (#516) */
 static void pick_folder(void)
 {
-#ifdef XBASED_UWP
-    dash_toast(T(S_IMPORT_FOLDER_PICK_XB));
-#else
     dash_toast(T(S_IMPORT_FOLDER_PICK));
-#endif
     dash_browse_folder(T(S_SAVES_FOLDER), folder_cb, NULL);
 }
 
@@ -135,9 +131,8 @@ static void import_from(Dash *d, int choice)
     if (!xi_find_toml(g_xemu_toml, sizeof(g_xemu_toml))) {
         g_xemu_toml[0] = 0;
 #if defined(XBASED_UWP) || defined(__ANDROID__)
-        /* no xemu here: another xbased's saves, as its Export saves wrote
-         * them (a phone: a console's or another emulator's too, its keys
-         * from a BIOS and MCPX ROM in the folder) */
+        /* no xemu here: a folder of saves, as another xbased's Export
+         * saves wrote them, or a console's or xemu's (#806) */
         pick_folder();
         return;
 #endif
@@ -357,9 +352,6 @@ void dash_import_poll(void)
         if (k > 0 && k < (int)sizeof(msg)) {
             if (r.no_keys) {
                 snprintf(msg + k, sizeof(msg) - (size_t)k, " %s", T(S_MU_NO_KEYS));
-            } else if (r.no_cert && k < (int)sizeof(msg) - 1) {
-                msg[k++] = ' ';
-                snprintf(msg + k, sizeof(msg) - (size_t)k, T(S_IMPORT_XEMU_NOBIOS), r.key_why);
             } else if (r.no_key) {
                 msg[k++] = ' ';
                 snprintf(msg + k, sizeof(msg) - (size_t)k, T(r.mu_out ? S_MU_EXPORT_NOKEY : S_IMPORT_XEMU_NOKEY),
@@ -369,16 +361,9 @@ void dash_import_poll(void)
     } else {
         int k = snprintf(msg, sizeof(msg), T(r.folder ? S_IMPORT_FOLDER_DONE : S_IMPORT_XEMU_DONE), r.titles, r.files,
                          r.resigned);
-        if (r.no_cert && k > 0 && k < (int)sizeof(msg) - 1) {
-            msg[k++] = ' ';
-            k += snprintf(msg + k, sizeof(msg) - (size_t)k, T(r.folder ? S_IMPORT_FOLDER_NOBIOS : S_IMPORT_XEMU_NOBIOS),
-                          r.key_why);
-        } else if (r.no_key && k > 0 && k < (int)sizeof(msg)) {
+        if (r.no_key && k > 0 && k < (int)sizeof(msg)) {
             msg[k++] = ' ';
             k += snprintf(msg + k, sizeof(msg) - (size_t)k, T(S_IMPORT_XEMU_NOKEY), r.no_key);
-        } else if (r.foreign && k > 0 && k < (int)sizeof(msg) - 1) {
-            msg[k++] = ' ';
-            k += snprintf(msg + k, sizeof(msg) - (size_t)k, T(S_IMPORT_FOLDER_FOREIGN), r.foreign);
         }
     }
     dash_toast(msg);

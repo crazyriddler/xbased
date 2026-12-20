@@ -29,6 +29,9 @@ typedef struct In {
     SDL_Keycode key;        /* the key pressed (remapping), 0 none */
     SDL_Keymod mod;         /* the modifiers held with it */
     int pad_button;         /* the gamepad button pressed, -1 none */
+    int pad_with;           /* 1 + Guide or Back, held as it was pressed; 0 neither */
+    int pad_up;             /* 1 + the gamepad button let go, 0 none */
+    int pad_raw;            /* 1 + a controller's button SDL's mapping hasn't (im_pad_extra_button), 0 none */
     int mouse_button;       /* the mouse button pressed (SDL_BUTTON_*), 0 none (remapping) */
     int pad_axis;           /* an axis pushed past half: 1 + axis, negated for negative; 0 none */
     const char *text;       /* text typed (text fields) */
@@ -39,7 +42,7 @@ typedef struct In {
 enum Screen {
     SCR_MAIN, SCR_GAMES, SCR_GAME, SCR_GAME_SETTINGS, SCR_MODS, SCR_STATES, SCR_SETTINGS,
     SCR_REMAP, SCR_MEMORY, SCR_MEMORY_TITLE, SCR_ONLINE, SCR_ABOUT, SCR_INGAME, SCR_INGAME_SLOTS, SCR_STICKS,
-    SCR_TRIGGERS, SCR_BROWSE, SCR_FIND, SCR_COVER, SCR_PADMAP, SCR_GAME_SAVES, SCR_CALIB, SCR_CROP, SCR_COUNT
+    SCR_TRIGGERS, SCR_BROWSE, SCR_FIND, SCR_COVER, SCR_PADMAP, SCR_GAME_SAVES, SCR_CALIB, SCR_CROP, SCR_SHADER_OPTS, SCR_COUNT
 };
 
 typedef struct Dash {
@@ -127,7 +130,8 @@ typedef struct List {
     int *sel, *scroll;
     int visible;
     bool focused;
-    int head[8], nhead;     /* the rows that are headings (list_heading): not selectable */
+    int head[40], nhead;    /* the rows that are headings (list_heading): not selectable */
+    float fs;               /* its rows' text size (0: 26) */
 } List;
 void list_begin(List *l, float x, float y, float w, float h, float row_h);
 /* A row: its label and value; true when chosen (A, Enter, a click). delta:
@@ -166,6 +170,10 @@ void opt_choice_avail(List *l, enum UiStr label, const char *key, const char *co
                       int n, const char *def, const bool *avail, enum UiStr why);
 /* the next opt_choice, a game's: unset, it shows the game's own default v */
 void opt_next_game_default(const char *v);
+/* The next opt_choice's A (or a click on it) opens instead of stepping to
+ * the next value: opt_opened() true after it, once. */
+void opt_next_opens(void);
+bool opt_opened(void);
 void opt_bool(List *l, enum UiStr label, const char *key, bool def, bool flag_style);
 void opt_int(List *l, enum UiStr label, const char *key, int lo, int hi, int step, int def, const char *unit);
 /* The picture's calibration (#692, dash_calib.c): its row in the settings
@@ -173,6 +181,14 @@ void opt_int(List *l, enum UiStr label, const char *key, int lo, int hi, int ste
 void opt_calib(List *l);
 void opt_crop(List *l);
 void scr_crop(void);
+/* A CRT filter's or video signal's options (dash_shader.c, #805): v the
+ * setting's value, title its name. */
+void shader_opts_open(const char *v, bool sig, const char *title);
+void scr_shader_opts(void);
+/* The menu is over a game (its picture under it). */
+bool dash_over_game(void);
+/* The next dash_help_draw in a panel's width from x, not the screen's. */
+void dash_help_area(float x, float w);
 void scr_calib(void);
 void opt_videoflag(List *l, enum UiStr label, unsigned bit);
 
@@ -244,6 +260,9 @@ void scr_find(void);
 /* The on-screen keyboard (dash_find.c) at (x, y), keys of ks, typing into
  * buf (cap) by the input given; true when Done is pressed. dash_text_type
  * and dash_text_rub_out: a text field's typing and backspace. */
+/* the width of a list beside dash_osk's keyboard and its keys' size, the
+ * list at most want, sp between them (narrower screens: both less) */
+void dash_osk_fit(float x, float want, float sp, float *lw, float *ks);
 bool dash_osk(float x, float y, float ks, const In *in, char *buf, size_t cap);
 void dash_text_type(char *buf, size_t cap, const char *s);
 void dash_text_rub_out(char *buf);

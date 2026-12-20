@@ -183,16 +183,31 @@ void im_set_hotkey(Config *c, int h, SDL_Keycode k, SDL_Keymod mod);
 bool im_clear_hotkey(Config *c, int h);
 
 /* A shortcut's controller combination: none, the Guide button alone (a tap),
- * Guide with another button, the touchpad, Share (buttons the Xbox
- * controller hasn't: no game can mean them), or Back with another button
- * for controllers without a Guide button (the game sees Back pressed, not
- * the button with it) (hkpad.<shortcut>). */
+ * Guide with another button, the touchpad, Share, a back paddle or another
+ * extra button alone (buttons the Xbox controller hasn't: no game can mean
+ * them; a handheld's own, as a Retroid's M1 and M2, outside SDL's mapping:
+ * by their number, #813), or Back with another button for controllers
+ * without a Guide button (the game sees Back pressed, not the button with
+ * it) (hkpad.<shortcut>). */
 enum { IM_HKP_NONE, IM_HKP_GUIDE, IM_HKP_TOUCHPAD, IM_HKP_SHARE, IM_HKP_WITH,
-       IM_HKP_BACK_WITH = IM_HKP_WITH + 64 };   /* IM_HKP_WITH / IM_HKP_BACK_WITH + SDL button */
+       IM_HKP_BACK_WITH = IM_HKP_WITH + 64,     /* IM_HKP_WITH / IM_HKP_BACK_WITH + SDL button */
+       IM_HKP_ALONE = IM_HKP_BACK_WITH + 64,    /* + SDL button: a paddle, MISC2-6 */
+       IM_HKP_RAW = IM_HKP_ALONE + 64 };        /* + the joystick's button: one SDL's mapping hasn't */
 int im_hkpad_count(void);                   /* the choices, for the settings' row */
 const char *im_hkpad_value(int i);          /* "none", "guide", "guide+a", ... */
 const char *im_hkpad_label(int i);          /* "Guide + A" */
 const char *im_hkpad_default(int h);
+/* the setting a shortcut's controller combination is kept in (hkpad.<name>) */
+void im_hkpad_key(int h, char *out, size_t n);
+/* a value's label ("button17": "Button 17"), one the list hasn't too */
+void im_hkpad_label_of(const char *v, char *out, size_t n);
+/* the value of a code (the button pressed for it), "" if none */
+void im_hkpad_value_of(int code, char *out, size_t n);
+/* a gamepad button the game never has (alone it can be a shortcut) */
+bool im_hkp_alone(int sdl_button);
+/* a joystick's button that its gamepad mapping doesn't use (a handheld's
+ * extra buttons on Android, #813): its number, else -1 */
+int im_pad_extra_button(SDL_JoystickID id, int raw);
 
 /* The mouse's buttons, bound in a key's place ("Mouse Left"): this flag
  * and SDL's button (SDL_BUTTON_LEFT..X2); no key's code has it. */

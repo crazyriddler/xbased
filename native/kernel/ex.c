@@ -269,6 +269,11 @@ static void mid_hmac(const uint32_t mid[2][5], const uint8_t *data, size_t len, 
     nc_sha1_final(&s, out);
 }
 
+void nc_cert_hmac(const uint8_t *data, size_t len, uint8_t out[20])
+{
+    mid_hmac(k_cert_key, data, len, out);
+}
+
 static void sec_hmac(unsigned key, const uint8_t *data, size_t len, uint8_t out[20])
 {
     mid_hmac(k_eeprom_keys[key], data, len, out);
@@ -463,9 +468,9 @@ static void eeprom_upgrade(void)
     nc_log("xbased-native", "ex: the console has an identity of its own for the network (its HD key kept)");
 }
 
-/* The app asked for a new identity (<hdd>/eeprom.renew): another console on
- * the network had this one's (nc_net_twin), the hard disk copied from one
- * device to the other. */
+/* A new identity asked for (<hdd>/eeprom.renew, net.c nc_net_found_twin):
+ * another console on the network had this one's, the folder or the hard disk
+ * copied from one to the other. */
 static void eeprom_renew(void)
 {
     char p[330];
@@ -475,7 +480,7 @@ static void eeprom_renew(void)
     }
     eeprom_reidentify();
     unlink(p);
-    nc_log("xbased-native", "ex: a new identity for the console, as the app asked (its HD key kept)");
+    nc_log("xbased-native", "ex: a new identity for the console, as the network asked (its HD key kept)");
 }
 
 /* The image, whole or not at all: a new file put in the old one's place. */

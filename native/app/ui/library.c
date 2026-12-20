@@ -1984,6 +1984,8 @@ static int name_cmp(const void *a, const void *b)
     return SDL_strcasecmp((const char *)a, (const char *)b);
 }
 
+static bool pic_file_bad(const char *path);
+
 int lib_cover_files(LibGame *g, char (*names)[256], int max)
 {
     char dir[1200], cur[1200], in_use[256];
@@ -1992,6 +1994,13 @@ int lib_cover_files(LibGame *g, char (*names)[256], int max)
     current_get(g, in_use, sizeof(in_use));
     char used[1500];
     snprintf(used, sizeof(used), "%s/%s", dir, in_use);
+    if (in_use[0] && pic_file_bad(used)) {
+        remove(used);   /* no picture (a link's text, #812) */
+    }
+    if (pic_file_bad(cur)) {
+        remove(cur);
+        lib_fetch_cover(g);     /* fetched again, followed to the picture */
+    }
     if (SDL_GetPathInfo(cur, NULL) && (!in_use[0] || !SDL_GetPathInfo(used, NULL))) {
         /* a cover from before the folder (fetched, or set): kept in it */
         char safe[200], kp[1500];
@@ -2012,6 +2021,12 @@ int lib_cover_files(LibGame *g, char (*names)[256], int max)
     char **l = SDL_GlobDirectory(dir, NULL, 0, &count);
     for (int i = 0; l && i < count && n < max; i++) {
         if (is_pic_name(l[i]) && !strchr(l[i], '/') && !strchr(l[i], '\\')) {
+            char fp[1500];
+            snprintf(fp, sizeof(fp), "%s/%s", dir, l[i]);
+            if (pic_file_bad(fp)) {
+                remove(fp);     /* no picture (a link's text kept, #812) */
+                continue;
+            }
             snprintf(names[n++], 256, "%s", l[i]);
         }
     }
@@ -2169,6 +2184,81 @@ static bool download(const char *url, const char *to)
     return rename(tmp, to) == 0;
 }
 
+/* a whole picture: a PNG to its IEND, a JPEG to its end mark */
+static bool pic_whole(const uint8_t *d, size_t n)
+{
+    static const uint8_t png[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+    static const uint8_t iend[8] = {'I', 'E', 'N', 'D', 0xAE, 0x42, 0x60, 0x82};
+    if (n > 40 && !memcmp(d, png, sizeof(png))) {
+        return !memcmp(d + n - sizeof(iend), iend, sizeof(iend));
+    }
+    if (n > 40 && d[0] == 0xFF && d[1] == 0xD8 && d[2] == 0xFF) {
+        for (size_t k = 2; k < 34; k++) {
+            if (d[n - k] == 0xFF && d[n - k + 1] == 0xD9) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/* a cover file that's no picture: a few bytes of text, what a box art name
+ * that's a link in the list gave before (#812); read only when that small */
+static bool pic_file_bad(const char *path)
+{
+    SDL_PathInfo pi;
+    if (!SDL_GetPathInfo(path, &pi) || pi.type != SDL_PATHTYPE_FILE || pi.size >= 1024) {
+        return false;
+    }
+    size_t n = 0;
+    uint8_t *d = SDL_LoadFile(path, &n);
+    const bool bad = !d || !pic_whole(d, n);
+    SDL_free(d);
+    return bad;
+}
+
+static void url_escape(const char *s, char *out, size_t n);
+
+/* the list's box art by its name into to. 56 of the list's names are links
+ * to another's picture (the same box as another region's): what they give
+ * is that one's name, fetched instead; nothing but a whole picture replaces
+ * what's there (#812) */
+static bool download_box(const char *name, const char *to)
+{
+    char nm[512], tmp[1200];
+    snprintf(nm, sizeof(nm), "%s", name);
+    snprintf(tmp, sizeof(tmp), "%s.box", to);
+    for (int hop = 0; hop < 3; hop++) {
+        char esc[1600], url[1800];
+        url_escape(nm, esc, sizeof(esc));
+        snprintf(url, sizeof(url), THUMBS "%s", esc);
+        if (!download(url, tmp)) {
+            return false;
+        }
+        size_t n = 0;
+        uint8_t *d = SDL_LoadFile(tmp, &n);
+        if (d && pic_whole(d, n)) {
+            SDL_free(d);
+            remove(to);
+            return rename(tmp, to) == 0;
+        }
+        /* a link: the name of a file beside it, one line */
+        bool link = d && n > 4 && n < sizeof(nm) && !SDL_strncasecmp((char *)d + n - 4, ".png", 4);
+        for (size_t i = 0; link && i < n; i++) {
+            link = d[i] >= 0x20 && d[i] != '/' && d[i] != '\\';
+        }
+        if (link) {
+            snprintf(nm, sizeof(nm), "%.*s", (int)n, (const char *)d);
+        }
+        SDL_free(d);
+        remove(tmp);
+        if (!link) {
+            return false;
+        }
+    }
+    return false;
+}
+
 /* lowercase words, "&" as "and", groups dropped; a dotted acronym one word
  * (the list's Codename Kids Next Door - Operation V.I.D.E.O.G.A.M.E.), a
  * symbol or a dash between words (U+0080-00BF, U+2000-2BFF, U+3000-303F: a
@@ -2262,17 +2352,26 @@ static bool names_load(void)
     covers_dir(d, sizeof(d));
     snprintf(p, sizeof(p), "%s/boxart_names.txt", d);
     SDL_PathInfo pi;
-    if (!SDL_GetPathInfo(p, &pi) || pi.size < 1000) {
-        char js[1200];
-        snprintf(js, sizeof(js), "%s/tree.json", d);
+    const bool have = SDL_GetPathInfo(p, &pi) && pi.size >= 1000;
+    SDL_Time now = 0;
+    SDL_GetCurrentTime(&now);
+    /* read again after a week: the list renames its files ("(USA)" became
+     * "(USA, Europe)"), and an old name has no picture (#812) */
+    const bool old = have && now - pi.modify_time > SDL_SECONDS_TO_NS(7 * 24 * 3600);
+    char js[1200], fresh[1200];
+    snprintf(js, sizeof(js), "%s/tree.json", d);
+    snprintf(fresh, sizeof(fresh), "%s.new", p);
+    if (!have || old) {
         snprintf(L.status, sizeof(L.status), "libretro-thumbnails...");
-        if (!download(TREE, js)) {
-            return false;
-        }
+    }
+    if ((!have || old) && !download(TREE, js) && !have) {
+        return false;
+    }
+    if ((!have || old) && SDL_GetPathInfo(js, NULL)) {
         /* the "path" values under Named_Boxarts/ */
         size_t n = 0;
         char *t = SDL_LoadFile(js, &n);
-        FILE *f = t ? fopen(p, "wb") : NULL;
+        FILE *f = t ? fopen(fresh, "wb") : NULL;
         for (char *s = t; f && (s = strstr(s, "\"path\":\"Named_Boxarts/"));) {
             s += 22;    /* past "path":"Named_Boxarts/ */
             char *e = strchr(s, '"');
@@ -2295,11 +2394,20 @@ static bool names_load(void)
             }
             s = e;
         }
+        bool ok = f != NULL;
         if (f) {
-            fclose(f);
+            ok = !ferror(f);
+            ok = fclose(f) == 0 && ok;
         }
         SDL_free(t);
         remove(js);
+        SDL_PathInfo fi;
+        if (ok && SDL_GetPathInfo(fresh, &fi) && fi.size >= 1000) {
+            remove(p);
+            rename(fresh, p);
+        } else {
+            remove(fresh);  /* (the one before kept) */
+        }
     }
     size_t n = 0;
     char *t = SDL_LoadFile(p, &n);
@@ -2637,6 +2745,9 @@ static int fetch_thread(void *arg)
         if (if_none) {
             char have[1200];
             key_cover_path(&g->g, have, sizeof(have));
+            if (pic_file_bad(have)) {
+                remove(have);   /* no picture (a link's text, #812): fetched again */
+            }
             if (SDL_GetPathInfo(have, NULL) || key_cover_none(&g->g) || own_on_disk(g)) {
                 continue;   /* it has one, or it was taken off */
             }
@@ -2667,11 +2778,9 @@ static int fetch_thread(void *arg)
             fetch_ended(g, LIB_COVER_NONE);
             continue;
         }
-        char esc[600], url[800], to[1200];
-        url_escape(nm, esc, sizeof(esc));
-        snprintf(url, sizeof(url), THUMBS "%s", esc);
+        char to[1200];
         key_cover_path(&g->g, to, sizeof(to));
-        if (download(url, to)) {
+        if (download_box(nm, to)) {
             g->cover_tried = false;     /* the UI's thread loads it */
             fetch_ended(g, LIB_COVER_GOT);
         } else {
@@ -2896,10 +3005,7 @@ static int preview_thread(void *arg)
         preview_path(nm, p, sizeof(p));
         SDL_PathInfo pi;
         if (nm[0] && !SDL_GetPathInfo(p, &pi)) {
-            char esc[1600], url[1800];
-            url_escape(nm, esc, sizeof(esc));
-            snprintf(url, sizeof(url), THUMBS "%s", esc);
-            if (!download(url, p)) {
+            if (!download_box(nm, p)) {
                 SDL_LockMutex(P.mu);
                 snprintf(P.failed, sizeof(P.failed), "%s", nm);
                 SDL_UnlockMutex(P.mu);
@@ -2931,6 +3037,9 @@ UiTex *lib_cover_preview(const char *name, bool *failed)
     char p[1200];
     preview_path(name, p, sizeof(p));
     SDL_PathInfo pi;
+    if (pic_file_bad(p)) {
+        remove(p);      /* a link's text kept before (#812): fetched again */
+    }
     if (SDL_GetPathInfo(p, &pi) && pi.size > 0) {
         UiTex *t = lib_load_png(p);
         if (t) {
@@ -3027,6 +3136,9 @@ void lib_fetch_all_covers(void)
         char p[1200];
         LibGame *g = L.games[i];
         cover_path(g, p, sizeof(p));
+        if (!g->gone && !g->fetch_tried && pic_file_bad(p)) {
+            remove(p);      /* no picture (a link's text, #812): fetched again */
+        }
         if (!g->gone && !g->dup && !g->fetch_tried && !SDL_GetPathInfo(p, NULL) && !cover_none(g) &&
             L.nq < MAX_GAMES) {
             g->fetch_tried = true;      /* once a run (none online: not asked again each scan) */

@@ -204,7 +204,7 @@ static void act(const char *a, const char *label)
             SDL_INIT_INTERFACE(&d);
             d.type = SDL_JOYSTICK_TYPE_GAMEPAD;
             d.naxes = SDL_GAMEPAD_AXIS_COUNT;
-            d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+            d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT + 2;  /* (two past its mapping: a handheld's own) */
             d.name = "xbased virtual gamepad";
             vj = SDL_OpenJoystick(SDL_AttachVirtualJoystick(&d));
             for (int i = SDL_GAMEPAD_AXIS_LEFT_TRIGGER; vj && i <= SDL_GAMEPAD_AXIS_RIGHT_TRIGGER; i++) {
@@ -219,6 +219,13 @@ static void act(const char *a, const char *label)
             return;
         }
         sscanf(a + 5, "%15s %d", bn, &down);
+        if (vj && (bn[0] == '#')) {
+            /* "VPAD #<n> <1|0>": its button by number (past the mapping too) */
+            SDL_SetJoystickVirtualButton(vj, atoi(bn + 1), down != 0);
+            nc_log("xbased-auto", "%.1f s: virtual gamepad button %s %s", now_s() - g_auto.t0, bn + 1,
+                   down ? "down" : "up");
+            return;
+        }
         for (unsigned i = 0; vj && i < sizeof(k_b) / sizeof(k_b[0]); i++) {
             if (!_stricmp(bn, k_b[i].n)) {
                 SDL_SetJoystickVirtualButton(vj, k_b[i].b, down != 0);

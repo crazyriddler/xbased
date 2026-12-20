@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include "native/net/net.h"
 #include "native/core/nc.h"
+#include "native/kernel/kernel.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -53,6 +54,7 @@ static struct {
     uint64_t tx_ms, rx_ms;              /* the last frame sent, received for the NIC's address (nc_net_in_play) */
     char pcap_path[128];                /* pcap=: "" none */
     FILE *pcap;                         /* under lock */
+    bool twin;                          /* nc_net_found_twin: the run's */
 } g_net = {
     .lock = PTHREAD_MUTEX_INITIALIZER,
     .wake_fd = -1,
@@ -280,6 +282,25 @@ bool nc_net_mac(uint8_t mac[6])
     return memcmp(mac, none, 6) != 0;
 }
 
+void nc_net_found_twin(void)
+{
+    if (__atomic_exchange_n(&g_net.twin, true, __ATOMIC_ACQ_REL)) {
+        return;
+    }
+    char p[330];
+    snprintf(p, sizeof(p), "%s/eeprom.renew", nc_io_hdd_root());
+    FILE *f = fopen(p, "wb");
+    if (f) {
+        fclose(f);
+    }
+    nc_log("xbased-native-net", "a new identity for this console the next time it starts (%s)", f ? "asked" : "can't ask");
+}
+
+bool nc_net_twin(void)
+{
+    return __atomic_load_n(&g_net.twin, __ATOMIC_ACQUIRE);
+}
+
 void nc_net_deliver(const uint8_t *frame, size_t len)
 {
     const uint64_t t = now_ms();
@@ -460,6 +481,7 @@ void nc_net_run_end(void)
     g_net.tx_ms = g_net.rx_ms = 0;
     g_net.pcap_path[0] = 0;
     g_net.pcap = NULL;
+    __atomic_store_n(&g_net.twin, false, __ATOMIC_RELEASE);
 }
 
 void nc_net_start(void)

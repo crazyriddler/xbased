@@ -6,12 +6,17 @@ import android.media.AudioAttributes;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.os.storage.StorageManager;
+import android.os.storage.StorageVolume;
 import android.os.PowerManager;
 import android.os.VibrationAttributes;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
 import android.view.Display;
+import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.view.Window;
 import android.view.WindowManager;
 
@@ -192,6 +197,8 @@ public class XbasedActivity extends SDLActivity {
                 if (code < 200 || code >= 300) {
                     return false;
                 }
+                final long want = c.getContentLengthLong();
+                long got = 0;
                 try (InputStream in = c.getInputStream(); OutputStream os = new FileOutputStream(out)) {
                     final byte[] buf = new byte[1 << 16];
                     for (int n; (n = in.read(buf)) > 0; ) {
@@ -199,7 +206,11 @@ public class XbasedActivity extends SDLActivity {
                             throw new IOException("out of time");
                         }
                         os.write(buf, 0, n);
+                        got += n;
                     }
+                }
+                if (want >= 0 && got != want) {
+                    throw new IOException("cut short");     /* (the connection dropped: not a whole file) */
                 }
                 return true;
             }
@@ -287,9 +298,63 @@ public class XbasedActivity extends SDLActivity {
         return XbasedPaths.dataDir(this).getAbsolutePath() + "/";
     }
 
+    /** native (dash_browse.c): the SD cards and USB drives mounted, a line each with its
+     *  folder, its name and xbased's own folder on it, tabs between (most phones don't let
+     *  /storage be listed) */
+    public String xbasedVolumes() {
+        final StringBuilder sb = new StringBuilder();
+        try {
+            final StorageManager sm = (StorageManager) getSystemService(STORAGE_SERVICE);
+            final File[] own = getExternalFilesDirs(null);
+            for (StorageVolume v : sm.getStorageVolumes()) {
+                final String st = v.getState();
+                if (v.isPrimary() || !(Environment.MEDIA_MOUNTED.equals(st) || Environment.MEDIA_MOUNTED_READ_ONLY.equals(st))) {
+                    continue;
+                }
+                String dir = Build.VERSION.SDK_INT >= 30 && v.getDirectory() != null ? v.getDirectory().getAbsolutePath() : null;
+                String mine = "";
+                for (File f : own) {
+                    final String p = f != null ? f.getAbsolutePath() : "";
+                    final int i = p.indexOf("/Android/data/");
+                    if (i > 0 && (dir != null ? p.startsWith(dir + "/")
+                                              : v.getUuid() != null && p.startsWith("/storage/" + v.getUuid() + "/"))) {
+                        dir = p.substring(0, i);
+                        mine = p;
+                    }
+                }
+                if (dir != null) {
+                    sb.append(dir).append('\t').append(v.getDescription(this)).append('\t').append(mine).append('\n');
+                }
+            }
+        } catch (RuntimeException e) {
+            /* (none told: /storage's listing is still tried) */
+        }
+        return sb.toString();
+    }
+
     /** native (config.c): the APK's files copied out, a separator at its end */
     public String xbasedAppDir() {
         return XbasedPaths.appDir(this).getAbsolutePath() + "/";
+    }
+
+    /** A handheld's own Back key (a Retroid's, an Odin's: the controller's,
+     *  beside its Select) is Android's back, the menu in a game, not the
+     *  Xbox's Back: SDL takes both for the controller's Back (#813). A
+     *  controller with no Select (an Xbox one's View, sent as Back) keeps it. */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        final InputDevice d = event.getDevice();
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && !mBrokenLibraries && d != null &&
+            (d.getSources() & (InputDevice.SOURCE_GAMEPAD | InputDevice.SOURCE_JOYSTICK)) != 0 &&
+            d.hasKeys(KeyEvent.KEYCODE_BUTTON_SELECT)[0]) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                onNativeKeyDown(KeyEvent.KEYCODE_BACK);
+            } else if (event.getAction() == KeyEvent.ACTION_UP) {
+                onNativeKeyUp(KeyEvent.KEYCODE_BACK);
+            }
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     @Override

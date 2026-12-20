@@ -197,7 +197,7 @@ static const char k_fs_head[] =
     "#version 450\n"
     "layout(push_constant) uniform P { vec4 rect; vec4 extra; } pc;\n"
     "layout(set = 0, binding = 0) uniform sampler2D u_tex;\n"
-    "layout(set = 0, binding = 1, std140) uniform G { uvec4 w[48]; vec4 k; } g;\n"
+    "layout(set = 0, binding = 1, std140) uniform G { uvec4 w[48]; vec4 k; vec4 crt; } g;\n"
     "layout(location = 0) in vec2 v_uv;\n"
     "layout(location = 0) out vec4 o;\n"
     "uint lut(uint i) {\n"
@@ -477,17 +477,15 @@ static const char k_vs_tile[] =
     "}\n";
 /* A CRT's look (hle_present_set_crt): the frame's lines as scanlines (a
  * gaussian beam across each source line, wider where brighter), a phosphor
- * mask on the window's pixels, the tube's curve and its darker corners.
- * extra.x: the kind (1 soft scanlines, 2 a TV, 3 an arcade monitor),
- * extra.y: the render scale (the console's lines are the frame's / it).
- * Lines under ~2 window pixels each fade to flat: finer, they'd beat with
- * the pixel rows into waves where the tube curves. */
+ * mask on the window's pixels, the tube's curve and its darker corners,
+ * each as strong as g.crt says (hle_present_set_crt_look: the kind's own
+ * unless its options were changed, #805). extra.y: the render scale (the
+ * console's lines are the frame's / it). Lines under ~2 window pixels each
+ * fade to flat: finer, they'd beat with the pixel rows into waves where
+ * the tube curves. */
 static const char k_fs_crt[] =
     "void main() {\n"
-    "  int kind = int(pc.extra.x + 0.5);\n"
-    "  float scan = kind == 1 ? 0.30 : kind == 2 ? 0.50 : 0.65;\n"
-    "  float maskk = kind == 1 ? 0.0 : kind == 2 ? 0.12 : 0.22;\n"
-    "  float curve = kind == 1 ? 0.0 : kind == 2 ? 0.035 : 0.06;\n"
+    "  float scan = g.crt.x, maskk = g.crt.y, curve = g.crt.z;\n"
     "  vec2 uv = v_uv;\n"
     "  vec2 cc = uv * 2.0 - 1.0;\n"
     "  cc *= 1.0 + curve * dot(cc, cc) * vec2(1.0, 1.25);\n"
@@ -528,7 +526,7 @@ static const char k_fs_crt[] =
     "  vec3 mask = vec3(m == 0 ? 1.0 : 1.0 - maskk, m == 1 ? 1.0 : 1.0 - maskk, m == 2 ? 1.0 : 1.0 - maskk);\n"
     "  col *= mask * (1.0 + maskk * 0.9);\n"
     "  /* the corners */\n"
-    "  float vig = kind == 1 ? 1.0 : clamp(pow(16.0 * uv.x * uv.y * (1.0 - uv.x) * (1.0 - uv.y), 0.18), 0.0, 1.0);\n"
+    "  float vig = mix(1.0, clamp(pow(16.0 * uv.x * uv.y * (1.0 - uv.x) * (1.0 - uv.y), 0.18), 0.0, 1.0), g.crt.w);\n"
     "  o = ramp(col * vig);\n"
     "}\n";
 /* The frame rate in a corner (hle_present_set_osd): seven-segment digits,
@@ -1401,6 +1399,11 @@ static void lose_window(void)
 }
 
 static int g_crt;   /* the CRT filter's kind, 0 none */
+/* its look (hle_present_set_crt_look): as asked for (any thread, under its
+ * lock), the window's thread's copy in the ramp buffer, bumped at each */
+static pthread_mutex_t g_look_lock = PTHREAD_MUTEX_INITIALIZER;
+static float g_look_want[4] = { 0.65f, 0.22f, 0.06f, 1.0f }, g_look[4] = { 0.65f, 0.22f, 0.06f, 1.0f };
+static uint32_t g_look_serial;
 static float g_osd; /* the frame rate shown, 0 none */
 static bool g_osd_ff; /* fast forward's sign shown */
 
@@ -1488,16 +1491,24 @@ void hle_present_set_vsync(int mode)
 #ifdef XBASED_UWP
     mode = 1;
 #endif
-    mode = mode < 0 || mode > 2 ? 1 : mode;
-    if (mode != g_vsync) {
-        g_vsync = mode;
-        g_ps.stale = true;
-    }
+    /* (hle_present_begin makes the swapchain again when it was made for
+     * another: set and set back before it looks, it stays) */
+    g_vsync = mode < 0 || mode > 2 ? 1 : mode;
 }
 
 void hle_present_set_crt(int kind)
 {
     g_crt = kind < 0 ? 0 : kind > 3 ? 3 : kind;
+}
+
+void hle_present_set_crt_look(const float look[4])
+{
+    static const float hi[4] = { 1.0f, 1.0f, 0.1f, 1.0f };
+    pthread_mutex_lock(&g_look_lock);
+    for (unsigned i = 0; i < 4; i++) {
+        g_look_want[i] = look[i] < 0.0f ? 0.0f : look[i] > hi[i] ? hi[i] : look[i];
+    }
+    pthread_mutex_unlock(&g_look_lock);
 }
 
 /* ---- RetroArch slang presets (vk/slang.h) ---- */
@@ -1526,6 +1537,12 @@ static struct {
     /* the window's thread's: the chains running and what they were made of */
     HleSlang *run[SL_N];
     char have[SL_N][512];
+    /* their parameters (hle_present_set_preset_params): asked for, under
+     * lock; those each chain running has (fresh: a new one, none yet) */
+    char want_par[SL_N][4096];
+    uint32_t par_gen, par_have;
+    char have_par[SL_N][4096];
+    bool fresh[SL_N];
     uint32_t nsub;              /* the refreshes a frame (hle_present_set_subframes) */
     uint32_t sub, cur_nsub;     /* this refresh's subframe, of */
     uint64_t sub_serial;        /* the frame the first was of */
@@ -1550,6 +1567,19 @@ void hle_present_set_presets(const char *sig, const char *crt)
         g_sl.want_gen++;
         if (g_sl.state < 0) {
             g_sl.state = 0;     /* a new ask: its outcome to come */
+        }
+    }
+    pthread_mutex_unlock(&g_sl.lock);
+}
+
+void hle_present_set_preset_params(const char *sig, const char *crt)
+{
+    const char *p[SL_N] = { sig ? sig : "", crt ? crt : "" };
+    pthread_mutex_lock(&g_sl.lock);
+    for (unsigned i = 0; i < SL_N; i++) {
+        if (strcmp(g_sl.want_par[i], p[i]) != 0) {
+            snprintf(g_sl.want_par[i], sizeof(g_sl.want_par[i]), "%s", p[i]);
+            g_sl.par_gen++;
         }
     }
     pthread_mutex_unlock(&g_sl.lock);
@@ -1710,7 +1740,8 @@ static void *sl_build(void *arg)
 static bool sl_pending(void)
 {
     return __atomic_load_n(&g_sl.done, __ATOMIC_RELAXED) ||
-           __atomic_load_n(&g_sl.want_gen, __ATOMIC_RELAXED) != __atomic_load_n(&g_sl.have_gen, __ATOMIC_RELAXED);
+           __atomic_load_n(&g_sl.want_gen, __ATOMIC_RELAXED) != __atomic_load_n(&g_sl.have_gen, __ATOMIC_RELAXED) ||
+           __atomic_load_n(&g_sl.par_gen, __ATOMIC_RELAXED) != __atomic_load_n(&g_sl.par_have, __ATOMIC_RELAXED);
 }
 
 static bool wait_value(uint64_t v);
@@ -1734,6 +1765,7 @@ static void sl_sync(void)
             old[i] = g_sl.run[i];
             g_sl.run[i] = g_sl.ready[i];
             g_sl.ready[i] = NULL;
+            g_sl.fresh[i] = true;
             snprintf(g_sl.have[i], sizeof(g_sl.have[i]), "%s", g_sl.job[i]);
         }
         g_sl.have_gen = g_sl.job_gen;
@@ -1767,6 +1799,15 @@ static void sl_sync(void)
         }
         pthread_mutex_lock(&g_sl.lock);
     }
+    /* the parameters: a new chain's, or new ones for one running */
+    for (unsigned i = 0; i < SL_N; i++) {
+        if (g_sl.run[i] && (g_sl.fresh[i] || strcmp(g_sl.have_par[i], g_sl.want_par[i]) != 0)) {
+            snprintf(g_sl.have_par[i], sizeof(g_sl.have_par[i]), "%s", g_sl.want_par[i]);
+            hle_slang_set_params(g_sl.run[i], g_sl.have_par[i]);
+        }
+        g_sl.fresh[i] = false;
+    }
+    g_sl.par_have = g_sl.par_gen;
     if (!g_sl.building && g_sl.want_gen != g_sl.have_gen) {
         bool any = false;
         for (unsigned i = 0; i < SL_N; i++) {
@@ -2047,6 +2088,7 @@ bool hle_present_unchanged(HleWindow *win, uint64_t key)
         return false;
     }
     if (ov_new() || g_ps.shot_want || !g_ps.shown || !win || win != g_ps.win || g_ps.stale || !have_sc ||
+        g_ps.vmode != vsync_now() ||
         key != g_ps.shown_key || ww != g_ps.wsize.width || wh != g_ps.wsize.height ||
         hle_disp_gamma_seq() != g_ps.ramp_gen || __atomic_load_n(&g_cal, __ATOMIC_RELAXED) != g_ps.cal) {
         return false;
@@ -2259,7 +2301,7 @@ static bool g_smp_near;
 static void set_src(PsFrame *f, VkDescriptorSet ds, VkImageView src)
 {
     VkDescriptorImageInfo ii = { g_smp_near ? g_ps.smp_near : g_ps.smp, src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-    VkDescriptorBufferInfo bi = { g_ps.ubo, (VkDeviceSize)(f - g_ps.fr) * PS_RAMP, 768 + 16 };
+    VkDescriptorBufferInfo bi = { g_ps.ubo, (VkDeviceSize)(f - g_ps.fr) * PS_RAMP, 768 + 32 };
     VkWriteDescriptorSet wr[2] = {
         { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .dstBinding = 0,
           .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii },
@@ -3182,6 +3224,7 @@ static void ov_scene(VkCommandBuffer cb, PsFrame *f, unsigned p, const float pc_
     k = mix64(k, g_ps.ramp_gen);
     k = mix64(k, g_ps.cal);
     k = mix64(k, (uint64_t)g_crt << 32 | (uint64_t)g_ps.fmt);
+    k = mix64(k, g_look_serial);
     uint32_t sxy[2];
     memcpy(&sxy[0], &pc_in[2], 4);
     memcpy(&sxy[1], &pc_in[3], 4);
@@ -3436,10 +3479,20 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, i
             g_ps.fr[i].ramp_stale = true;  /* a new ramp shows now, with no new frame */
         }
     }
+    pthread_mutex_lock(&g_look_lock);
+    if (memcmp(g_look, g_look_want, sizeof(g_look)) != 0) {
+        memcpy(g_look, g_look_want, sizeof(g_look));
+        g_look_serial++;
+        for (unsigned i = 0; i < PS_FRAMES; i++) {
+            g_ps.fr[i].ramp_stale = true;
+        }
+    }
+    pthread_mutex_unlock(&g_look_lock);
     if (f->ramp_stale) {
         memcpy(g_ps.ubo_map + (size_t)g_ps.cur * PS_RAMP, g_ps.ramp, 768);
         const float k[4] = {g_ps.sat, 0.0f, 0.0f, 0.0f};
         memcpy(g_ps.ubo_map + (size_t)g_ps.cur * PS_RAMP + 768, k, sizeof(k));
+        memcpy(g_ps.ubo_map + (size_t)g_ps.cur * PS_RAMP + 768 + 16, g_look, sizeof(g_look));
         f->ramp_stale = false;
     }
     T.vkResetCommandPool(g_hvk.dev, f->pool, 0);

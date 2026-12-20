@@ -66,6 +66,9 @@ int hle_present_shot_end(const char *path, char *why, size_t n);
 /* The CRT filter on the window's picture: 0 none, 1 soft scanlines, 2 a
  * TV, 3 an arcade monitor (any thread; the next refresh). */
 void hle_present_set_crt(int kind);
+/* Its look (#805): scanlines and the mask's strength (0-1), the tube's
+ * curvature (0-0.1) and its darker corners (0-1). */
+void hle_present_set_crt_look(const float look[4]);
 /* RetroArch slang presets (.slangp paths, NULL or "" none) on the window's
  * picture (vk/slang.h): sig the video signal's (a composite, S-Video or RF
  * look, at the console's lines), crt the tube's, which scales the picture
@@ -73,6 +76,10 @@ void hle_present_set_crt(int kind);
  * filter then aren't used). Any thread: built on a thread of their own,
  * the picture as before until they're ready. */
 void hle_present_set_presets(const char *sig, const char *crt);
+/* Their parameters set apart from the presets' own values (#805):
+ * "name=value;..." each (NULL or "" none), at the next refresh, the
+ * parameters left out back at the presets' own. */
+void hle_present_set_preset_params(const char *sig, const char *crt);
 /* The presets' state: 1 every one asked for running, 0 still being built
  * (or none asked for), -1 one couldn't be (why: its reason; the picture
  * without it). seq: bumped at each new outcome, for whoever tells it. */

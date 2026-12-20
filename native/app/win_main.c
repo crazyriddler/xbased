@@ -60,6 +60,7 @@
 #include "native/app/leakcheck.h"
 #include "native/app/win_mods.h"
 #include "native/app/presets.h"
+#include "native/app/shader_opts.h"
 #include "native/dev/dev.h"
 #include "native/core/cheats.h"
 #include "native/core/debugopts.h"
@@ -1920,7 +1921,7 @@ static void notice(const char *text, const char *after_file)
     snprintf(g_notice, sizeof(g_notice), "%s", text);
     snprintf(g_notice_file, sizeof(g_notice_file), "%s", after_file ? after_file : "");
     g_notice_t0 = after_file ? 0 : ui_time();
-    g_notice_len = 2.4;
+    g_notice_len = SDL_clamp(strlen(text) / 20.0, 2.4, 8.0);   /* time to read it */
 }
 
 static void presets_tick(void);
@@ -1951,10 +1952,13 @@ static void overlay_tick(void)
         g_notice_t0 = ui_time();
     }
     const double now = ui_time();
-    static bool ram_told, debug_told;
+    static bool ram_told, debug_told, twin_told;
     if (!ram_told && nc_ram_image_result() == NC_RAM_NO_ROOM && nc_present_shown()) {
         ram_told = true;
         notice(T(S_RAM_NO_ROOM), NULL);     /* (#696: read from the disc as always) */
+    } else if (!twin_told && nc_net_twin()) {
+        twin_told = true;                   /* (#738: a copied folder's) */
+        notice(T(S_NET_TWIN), NULL);
     } else if (!debug_told && nc_present_shown() && !g_notice[0]) {
         /* the ini files' debug options on, as the game starts (#794): none forgotten */
         debug_told = true;
@@ -2129,7 +2133,21 @@ static struct {
 static void presets_apply(void)
 {
     char tube[1200], sig[1200];
-    hle_present_set_crt(nc_presets_crt_builtin(g_pre.crt));
+    const int builtin = nc_presets_crt_builtin(g_pre.crt);
+    hle_present_set_crt(builtin);
+    /* their options (#805): the built-in filter's look, the presets' parameters */
+    char id[128], tube_par[4096] = "", sig_par[4096] = "";
+    if (builtin) {
+        float look[4];
+        nc_sopt_builtin_look(builtin, look);
+        hle_present_set_crt_look(look);
+    } else if (nc_sopt_id(g_pre.crt, false, id, sizeof(id))) {
+        nc_sopt_line(id, tube_par, sizeof(tube_par));
+    }
+    if (nc_sopt_id(g_pre.sig, true, id, sizeof(id))) {
+        nc_sopt_line(id, sig_par, sizeof(sig_par));
+    }
+    hle_present_set_preset_params(sig_par, tube_par);
     const bool beam = nc_presets_is_beam(g_pre.crt);
     if (!nc_presets_crt_path(g_pre.crt, tube, sizeof(tube)) && g_pre.crt[0] &&
         !nc_presets_crt_builtin(g_pre.crt) && strcmp(g_pre.crt, "0") != 0) {
@@ -2456,6 +2474,7 @@ static void apply_cfg(const Config *global, const Config *game, bool sound)
     const char *crt = "0", *sig = "off";
     int fps_level = -1;             /* (the counter's level once, the game's over the global one) */
     int bfi = 0;
+    int vsync = 1;
     for (int k = 2; k >= 0; k--) {
         const Config *c = pick[k];
         const char *v;
@@ -2499,7 +2518,7 @@ static void apply_cfg(const Config *global, const Config *game, bool sound)
             sig = v;
         }
         if ((v = cfg_get(c, "vsync"))) {
-            hle_present_set_vsync(atoi(v));   /* 0 off, 1 on, 2 adaptive (#554) */
+            vsync = atoi(v);    /* 0 off, 1 on, 2 adaptive (#554) */
         }
         if ((v = cfg_get(c, "showfps"))) {
             fps_level = atoi(v);
@@ -2526,6 +2545,10 @@ static void apply_cfg(const Config *global, const Config *game, bool sound)
         }
     }
     nc_present_set_crop(crop[0], crop[1], crop[2], crop[3]);
+    /* once, the one that wins: the in-game menu applies these each frame,
+     * and the default's on and then the ini's off made the swapchain again
+     * every frame, the menu seconds behind on the Steam Deck (#818) */
+    hle_present_set_vsync(vsync);
     nc_present_set_smooth2d(smooth2d);
     presets_set(crt, sig, bfi);
     if (fps_level >= 0) {
@@ -3207,7 +3230,7 @@ static void run_reset(void)
     g_mute_bg = true;
 #endif
     g_boot = 0;
-    g_ov_up = false;
+    g_ov_up = true;     /* what's up before it (the dashboard's last picture, transitions off: #814) goes at its first frame */
     g_notice[0] = g_notice_file[0] = 0;
     g_notice_held = false;
     g_ff_hold = g_ff_on = false;
@@ -3680,17 +3703,19 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
                 if (ev.key.repeat) {
                     break;
                 }
+#ifdef __ANDROID__
+                if (ev.key.key == SDLK_AC_BACK) {
+                    /* Android's back, the gesture's or a handheld's key (#813):
+                     * the menu (and no keyboard for it) */
+                    ingame_menu(win, &paused, minimized);
+                    break;
+                }
+#endif
                 g_pad_last = false;
                 if (ev.key.key == SDLK_ESCAPE && g_mgrab) {
                     mouse_hold(false);
                     break;
                 }
-#ifdef __ANDROID__
-                if (ev.key.key == SDLK_AC_BACK) {
-                    ingame_menu(win, &paused, minimized);    /* Android's back: the menu */
-                    break;
-                }
-#endif
                 /* the shortcuts (Settings > Shortcuts): the key with the
                  * Ctrl and Alt it was set with (exactly), Shift too if it
                  * was; Shift with quick save/load otherwise: slot 2 */
@@ -3742,6 +3767,8 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
                     code = IM_HKP_TOUCHPAD;
                 } else if (b == SDL_GAMEPAD_BUTTON_MISC1) {
                     code = IM_HKP_SHARE;
+                } else if (im_hkp_alone(b)) {
+                    code = IM_HKP_ALONE + b;    /* a back paddle, an extra button (#813) */
                 } else if (pad_guide_held(gp)) {
                     code = IM_HKP_WITH + b;
                     g_guide_alone = false;
@@ -3783,9 +3810,37 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
                      IM_HKP_BACK_WITH + b == g_pad_held_code ||
                      (b == SDL_GAMEPAD_BUTTON_BACK && g_pad_held_code >= IM_HKP_BACK_WITH) ||
                      (b == SDL_GAMEPAD_BUTTON_TOUCHPAD && g_pad_held_code == IM_HKP_TOUCHPAD) ||
-                     (b == SDL_GAMEPAD_BUTTON_MISC1 && g_pad_held_code == IM_HKP_SHARE))) {
+                     (b == SDL_GAMEPAD_BUTTON_MISC1 && g_pad_held_code == IM_HKP_SHARE) ||
+                     IM_HKP_ALONE + b == g_pad_held_code)) {
                     hotkey_do(win, g_pad_held_hk, false, 1, &paused, minimized);
                     g_pad_held_hk = -1;
+                }
+                break;
+            }
+            case SDL_EVENT_JOYSTICK_BUTTON_DOWN:
+            case SDL_EVENT_JOYSTICK_BUTTON_UP: {
+                /* a button of a controller's that SDL's mapping hasn't (a
+                 * handheld's M1 and M2 on Android): a shortcut's alone (#813) */
+                const int raw = im_pad_extra_button(ev.jbutton.which, ev.jbutton.button);
+                if (raw < 0 || (!g_front && g_map.bg_ignore)) {
+                    break;
+                }
+                const int code = IM_HKP_RAW + raw;
+                if (ev.type == SDL_EVENT_JOYSTICK_BUTTON_UP) {
+                    if (g_pad_held_hk >= 0 && g_pad_held_code == code) {
+                        hotkey_do(win, g_pad_held_hk, false, 1, &paused, minimized);
+                        g_pad_held_hk = -1;
+                    }
+                    break;
+                }
+                g_pad_last = true;
+                for (int h = 0; h < IM_HOTKEYS; h++) {
+                    if (g_map.hk_pad[h] == code) {
+                        g_pad_held_hk = h;
+                        g_pad_held_code = code;
+                        hotkey_do(win, h, true, 1, &paused, minimized);
+                        break;
+                    }
                 }
                 break;
             }

@@ -118,7 +118,7 @@ static const CfgDoc k_docs[] = {
     {"voice", "Xbox Communicator in player 1's controller: 1 plugged in, 0 not"},
     {"mu", "Memory unit in player 1's controller: 1 plugged in, 0 not"},
     {"hk.*", "Keyboard shortcut: [Ctrl+][Alt+][Shift+]<key's name>, or none"},
-    {"hkpad.*", "Controller shortcut: none, guide, touchpad, share, or guide+ or back+ a button (back+start)"},
+    {"hkpad.*", "Controller shortcut: none, guide, touchpad, share, paddle1-4, misc2-6, button<n> (a controller's own button outside SDL's mapping, a handheld's M1 or M2), or guide+ or back+ a button (back+start)"},
     /* system */
     {"lang", "Console language: 1 English, 2 Japanese, 3 German, 4 French, 5 Spanish, 6 Italian, 7 Korean, "
              "8 Chinese, 9 Portuguese (auto: the interface's)"},

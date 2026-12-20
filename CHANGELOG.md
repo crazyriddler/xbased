@@ -1,5 +1,37 @@
 # xbased changelog
 
+## 1.4.2 (2026-12)
+
+### New
+- The CRT filter and the video signal can be tuned. Press A on their row
+  in the settings or in a game's menu (#805). RetroArch presets show
+  their own options in the same order and sections, and the built-in
+  filters get scanlines, mask, curvature and corners.
+- A shortcut can go on one button alone when the games don't use it,
+  like a handheld's M1 and M2, the back paddles or the Share button
+  (#813). Pick the shortcut's controller row, press A and then the button.
+- Two xbased windows on the same PC can play System Link games together
+  (#738).
+- On Android, SD cards and USB drives show up in Add games.
+
+### Fixes
+- Importing saves from xemu didn't sign them when the folder had no BIOS,
+  as on the Xbox, or when the BIOS was a modified one like Cerbios, so
+  games said the save was damaged (#806, #800). Scarface and Nightfire
+  saves came up damaged too (#646). Import them again after updating.
+- Some covers were saved as a broken file that came back every time they
+  were downloaded (#812). They download again by themselves.
+- With transitions off, the dashboard's last picture stayed over the game
+  until F1 was pressed (#814).
+- The on-screen keyboard went off the screen at 4:3 (#811).
+- On Android handhelds the Back key worked as Select in games. Now it
+  opens the menu in a game and goes back in the dashboard (#813).
+- With V-Sync off, the in-game menu lagged by several seconds on the
+  Steam Deck (#818).
+- A copied xbased folder has the same console identity as the original,
+  so the two couldn't see each other on the network. xbased notices it
+  and gives the copy its own the next time the game starts.
+
 ## 1.4.1 (2026-12)
 
 ### Fixes

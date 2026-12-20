@@ -883,6 +883,15 @@ int nc_sock_poll(void *fds, unsigned long n, int timeout)
     return WSAPoll((WSAPOLLFD *)fds, (ULONG)n, timeout);
 }
 
+/* A datagram to a port nobody has answered with ICMP: Windows gives the next
+ * recvfrom an error for it unless told not to. */
+int nc_sock_udp_quiet(SOCKET s)
+{
+    BOOL off = FALSE;
+    DWORD got = 0;
+    return WSAIoctl(s, _WSAIOW(IOC_VENDOR, 12) /* SIO_UDP_CONNRESET */, &off, sizeof(off), NULL, 0, &got, NULL, NULL);
+}
+
 int nc_sock_errno(void)
 {
     switch (WSAGetLastError()) {

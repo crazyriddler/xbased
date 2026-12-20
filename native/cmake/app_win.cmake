@@ -15,6 +15,7 @@ set(NC_APP_SOURCES
   "${CMAKE_CURRENT_SOURCE_DIR}/app/present.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/app/osd.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/app/presets.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/app/shader_opts.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/app/soundtracks.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/app/vsync.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/app/ui/ui.c"
@@ -39,6 +40,7 @@ set(NC_APP_SOURCES
   "${CMAKE_CURRENT_SOURCE_DIR}/app/ui/dash_find.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/app/ui/dash_cover.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/app/ui/dash_calib.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/app/ui/dash_shader.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/app/ui/xemu_import.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/app/ui/update.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/app/ui/shortcut.c"
@@ -124,7 +126,7 @@ else()
 endif()
 # xbased's version, set here alone: the app's (xbased_version.h, from
 # app/version.h.in) and the executable's version information (xbased.rc)
-set(XBASED_VERSION 1.4.1)
+set(XBASED_VERSION 1.4.2)
 string(REPLACE "." "," XBASED_VERSION_RC "${XBASED_VERSION}")
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/app/version.h.in" "${CMAKE_CURRENT_BINARY_DIR}/gen/xbased_version.h" @ONLY)
 if(NC_MACOS)

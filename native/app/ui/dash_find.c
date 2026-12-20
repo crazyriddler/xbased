@@ -10,6 +10,7 @@
 #include "native/app/ui/xbox_data.h"
 
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -457,6 +458,18 @@ static int wide_of(int kx)
 
 /* the keyboard at (x, y), keys of ks; the input was the screen's; its keys
  * type into buf (cap), Done sets *done */
+void dash_osk_fit(float x, float want, float sp, float *lw, float *ks)
+{
+    const float gap = 6, room = ui_w() - 56 - x - sp;  /* (to the screen's edge less its margin) */
+    *lw = want;
+    *ks = 52;
+    if (want + 10 * *ks + 9 * gap > room) {
+        /* a narrower screen (4:3, #811): the list narrower, the keys smaller */
+        *lw = fmaxf(room * 0.4f, room - 10 * *ks - 9 * gap);
+        *ks = fminf(52, floorf((room - *lw - 9 * gap) / 10));
+    }
+}
+
 bool dash_osk(float x, float y, float ks, const In *in, char *buf, size_t cap)
 {
     const float gap = 6;
@@ -691,7 +704,11 @@ void scr_find(void)
         D.in.mx = D.in.my = -1;
         D.in.pad = in.pad;
     }
-    const float lx = 70, lw = F.editing ? 520 : W - 140, ly = 140, lh = H - 140 - 110;
+    float lw = W - 140, ks = 52;
+    if (F.editing) {
+        dash_osk_fit(70, 520, 60, &lw, &ks);    /* (the keyboard beside it) */
+    }
+    const float lx = 70, ly = 140, lh = H - 140 - 110;
     List l;
     list_begin(&l, lx, ly, lw, lh, 52);
     l.focused = !F.editing && !D.ask;
@@ -811,7 +828,7 @@ void scr_find(void)
     list_end(&l);
     if (F.editing) {
         /* the keyboard, and the first games the search finds under it */
-        const float ks = 52, kx = lx + lw + 60;
+        const float kx = lx + lw + 60;
         if (!was_editing) {
             /* started this frame (the search row chosen): the press isn't a key's */
             memset(&in, 0, sizeof(in));

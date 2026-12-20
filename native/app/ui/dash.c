@@ -8,6 +8,7 @@
 #include "native/app/ui/dash_int.h"
 #include "native/app/ui/dash_disc.h"
 #include "native/app/soundtracks.h"
+#include "native/app/shader_opts.h"
 #include "native/app/ui/input_map.h"
 #include "native/app/ui/pointer.h"
 #include "native/app/ui/shortcut.h"
@@ -54,6 +55,7 @@ static bool g_game_running;
  * closes, not just the menu (dash_app_quit) */
 static bool g_app_quit;
 static float g_help_under;  /* under the last list begun: where its help goes (dash_help_draw) */
+static float g_help_x, g_help_w;    /* the next help's place, a panel's (dash_help_area); 0: the screen's */
 
 SDL_Window *dash_win(void)
 {
@@ -282,7 +284,7 @@ int dash_wrap_lines(const char *s, float size, int font, float max_w, char lines
     while (*s && nl < max) {
         size_t n = 0, last_space = 0;
         char *line = lines[nl];
-        while (s[n] && n < 511) {
+        while (s[n] && s[n] != '\n' && n < 511) {
             line[n] = s[n];
             line[n + 1] = 0;
             const unsigned char *u = (const unsigned char *)s + n;
@@ -308,7 +310,10 @@ int dash_wrap_lines(const char *s, float size, int font, float max_w, char lines
         }
         snprintf(line, 512, "%.*s", (int)n, s);
         nl++;
-        s += n ? n : 1;
+        s += n;
+        if (*s == '\n' || !n) {
+            s++;        /* (past a break, or a character wider than the line) */
+        }
         while (*s == ' ') {
             s++;
         }
@@ -510,6 +515,7 @@ void dash_save_cfg(void)
     }
 #endif
     cfg_save(&D.global);
+    nc_sopt_save();         /* the CRT filters' options (#805) */
     if (!g_game_running) {
         cc_sync(&D.global); /* the console's language and video flags: the EEPROM's too */
     }
@@ -635,6 +641,8 @@ static bool menu_pad_shortcut(const SDL_GamepadButtonEvent *b, int button)
         code = IM_HKP_TOUCHPAD;
     } else if (button == SDL_GAMEPAD_BUTTON_MISC1) {
         code = IM_HKP_SHARE;
+    } else if (im_hkp_alone(button)) {
+        code = IM_HKP_ALONE + button;
     } else if (gp && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_GUIDE)) {
         code = IM_HKP_WITH + button;
     } else if (gp && button != SDL_GAMEPAD_BUTTON_BACK && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_BACK)) {
@@ -1168,6 +1176,16 @@ static void poll_input(void)
                 in->pad_button = button;
                 in->any = true;
                 in->menu |= g_game_running && menu_pad_shortcut(&e.gbutton, button);
+                /* (a shortcut's button being set: Guide or Back held with it) */
+                SDL_Gamepad *gp = SDL_GetGamepadFromID(e.gbutton.which);
+                in->pad_with = !gp ? 0
+                               : button != SDL_GAMEPAD_BUTTON_GUIDE && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_GUIDE)
+                                   ? 1 + SDL_GAMEPAD_BUTTON_GUIDE
+                               : button != SDL_GAMEPAD_BUTTON_BACK && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_BACK)
+                                   ? 1 + SDL_GAMEPAD_BUTTON_BACK
+                                   : 0;
+            } else {
+                in->pad_up = 1 + button;
             }
             switch (button) {
             case SDL_GAMEPAD_BUTTON_DPAD_UP: held(1, down, e.gbutton.which); if (down) press(1); break;
@@ -1194,6 +1212,15 @@ static void poll_input(void)
              * mapping on Linux: LB and RB here as in the games (#793) */
             const int button = im_duke_bw_shoulder(e.jbutton.which, e.jbutton.button);
             const bool down = e.type == SDL_EVENT_JOYSTICK_BUTTON_DOWN;
+            if (button < 0 && down && !pads_away()) {
+                /* a handheld's extra button (a shortcut's alone, #813) */
+                const int raw = im_pad_extra_button(e.jbutton.which, e.jbutton.button);
+                if (raw >= 0) {
+                    in->pad_raw = 1 + raw;
+                    in->pad = in->any = true;
+                    in->menu |= g_game_running && IM_HKP_RAW + raw == g_ig_map.hk_pad[IM_HK_MENU];
+                }
+            }
             if (button < 0 || (down && pads_away())) {
                 break;
             }
@@ -1362,7 +1389,7 @@ static void auto_poll(void)
                     SDL_INIT_INTERFACE(&d);
                     d.type = SDL_JOYSTICK_TYPE_GAMEPAD;
                     d.naxes = SDL_GAMEPAD_AXIS_COUNT;
-                    d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+                    d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT + 2;  /* (two past its mapping: a handheld's own) */
                     d.name = "xbased virtual gamepad";
                     vj = SDL_OpenJoystick(SDL_AttachVirtualJoystick(&d));
                 }
@@ -1815,29 +1842,29 @@ bool list_row(List *l, const char *label, const char *value, int *delta)
         delta = NULL;           /* drawn without its arrows, as a row that can't change */
     }
     if (row_common(l, delta, &ry, &sel)) {
-        const float ty = ry + (l->row_h - 26) / 2 - 2;
+        const float fs = l->fs > 0 ? l->fs : 26, ty = ry + (l->row_h - fs) / 2 - 2;
         /* the label and the value share the row: each its width while
          * they fit, else the value at least half of it, the label the rest
          * (#336: a long label cut while a short value left room, a game's
          * "global (...)" values cut beside short labels) */
         const bool arrows = delta && sel;
         const int vfont = arrows ? UI_FONT_BOLD : UI_FONT_REGULAR, lfont = sel ? UI_FONT_BOLD : UI_FONT_REGULAR;
-        const float lw = ui_text_width(label, 26, lfont), lfree = l->w - 24 - lw - (arrows ? 52 : 0) - 40;
+        const float lw = ui_text_width(label, fs, lfont), lfree = l->w - 24 - lw - (arrows ? 52 : 0) - 40;
         const float vmax = lfree > l->w * 0.5f ? lfree : l->w * 0.5f;
-        const float vwant = value ? ui_text_width(value, 26, vfont) : 0;
+        const float vwant = value ? ui_text_width(value, fs, vfont) : 0;
         const float vroom = value ? (vwant < vmax ? vwant : vmax) + (arrows ? 52 : 0) + 28 : 0;
         const UiColor lc = off == LIST_OFF ? ui_alpha(UI_GREY, 0.5f) : sel ? UI_WHITE : UI_GREY;
-        ui_text_fit(l->x + 12, ty, label, 26, sel ? UI_FONT_BOLD : UI_FONT_REGULAR, lc, UI_ALIGN_LEFT,
+        ui_text_fit(l->x + 12, ty, label, fs, sel ? UI_FONT_BOLD : UI_FONT_REGULAR, lc, UI_ALIGN_LEFT,
                     l->w - 24 - vroom);
         if (value) {
             const float vx = l->w - 12;
             UiColor vc = off ? ui_alpha(UI_GREY, off == LIST_OFF ? 0.5f : 0.8f) : sel ? UI_GREEN_HI : UI_GREEN;
             if (arrows) {
-                ui_text(l->x + vx, ty, ">", 26, UI_FONT_BOLD, vc, UI_ALIGN_RIGHT);
-                const float vw = ui_text_fit(l->x + vx - 22, ty, value, 26, UI_FONT_BOLD, vc, UI_ALIGN_RIGHT, vmax);
-                ui_text(l->x + vx - 30 - vw, ty, "<", 26, UI_FONT_BOLD, vc, UI_ALIGN_RIGHT);
+                ui_text(l->x + vx, ty, ">", fs, UI_FONT_BOLD, vc, UI_ALIGN_RIGHT);
+                const float vw = ui_text_fit(l->x + vx - 22, ty, value, fs, UI_FONT_BOLD, vc, UI_ALIGN_RIGHT, vmax);
+                ui_text(l->x + vx - 30 - vw, ty, "<", fs, UI_FONT_BOLD, vc, UI_ALIGN_RIGHT);
             } else {
-                ui_text_fit(l->x + vx, ty, value, 26, UI_FONT_REGULAR, vc, UI_ALIGN_RIGHT, vmax);
+                ui_text_fit(l->x + vx, ty, value, fs, UI_FONT_REGULAR, vc, UI_ALIGN_RIGHT, vmax);
             }
         }
         /* mouse: a click on a value's arrows changes it */
@@ -1855,7 +1882,7 @@ bool list_row(List *l, const char *label, const char *value, int *delta)
 void list_heading(List *l, const char *title)
 {
     const int i = l->count++;
-    if (l->nhead < 8) {
+    if (l->nhead < (int)(sizeof(l->head) / sizeof(l->head[0]))) {
         l->head[l->nhead++] = i;
     }
     if (i < *l->scroll || i >= *l->scroll + l->visible) {
@@ -1925,7 +1952,7 @@ void list_end(List *l)
          * A section starts after each heading, and at the top when rows
          * come before the first heading. */
         if (l->nhead && (D.in.lb || D.in.rb)) {
-            int starts[9], ns = 0;
+            int starts[41], ns = 0;
             if (l->head[0] > 0) {
                 starts[ns++] = 0;
             }
@@ -2053,11 +2080,19 @@ float dash_list_h(float y, float row_h)
     return (rows < 3 ? 3 : rows) * row_h;
 }
 
+void dash_help_area(float x, float w)
+{
+    g_help_x = x;
+    g_help_w = w;
+}
+
 void dash_help_draw(void)
 {
     const char *s = g_help;
     const int when = g_help_when;
+    const float hx = g_help_x, hw = g_help_w;
     g_help = NULL;
+    g_help_x = g_help_w = 0;
     if (!s || dash_toast_on()) {
         return;     /* a notice in its place */
     }
@@ -2065,7 +2100,7 @@ void dash_help_draw(void)
     const char *note = !g_game_running ? NULL
                        : when == HELP_NEXT_START ? T(S_NEEDS_RESTART)
                        : when == HELP_ON_RESUME ? T(S_H_APPLIES_NOW) : NULL;
-    const float W = ui_w(), x = 76, tw = W - 172, fs = 20, lh = 28;
+    const float W = ui_w(), x = hw > 0 ? hx + 16 : 76, tw = hw > 0 ? hw - 16 : W - 172, fs = 20, lh = 28;
     const float top = g_help_under < dash_help_top() ? g_help_under : dash_help_top();
     enum { VIS = 3, MAXL = 16 };
     static char lines[MAXL][512];
@@ -2101,7 +2136,7 @@ void dash_help_draw(void)
         }
     }
     /* a thin green mark beside it: whose the text is */
-    ui_round(60, top + 3, 3, (n < VIS ? n : VIS) * lh - 8, 1.5f, ui_alpha(UI_GREEN, 0.55f));
+    ui_round(x - 16, top + 3, 3, (n < VIS ? n : VIS) * lh - 8, 1.5f, ui_alpha(UI_GREEN, 0.55f));
     ui_clip(x - 2, top - 2, tw + 8, VIS * lh);
     for (int i = 0; i < n; i++) {
         const float y = top + i * lh - off;
@@ -2260,6 +2295,25 @@ void opt_next_game_default(const char *v)
     g_game_def = v;
 }
 
+static bool g_opens, g_opened;     /* opt_next_opens, opt_opened */
+
+void opt_next_opens(void)
+{
+    g_opens = true;
+}
+
+bool opt_opened(void)
+{
+    const bool o = g_opened;
+    g_opened = false;
+    return o;
+}
+
+bool dash_over_game(void)
+{
+    return g_game_running;
+}
+
 void opt_choice_avail(List *l, enum UiStr label, const char *key, const char *const *vals, const char *const *names,
                       int n, const char *def, const bool *avail, enum UiStr why)
 {
@@ -2281,10 +2335,16 @@ void opt_choice_avail(List *l, enum UiStr label, const char *key, const char *co
         value_text(D.editing_game ? v : (v ? v : def), gv ? gv : def, choice_name, &ctx, text, sizeof(text));
     }
     int delta = 0;
+    const bool opens = g_opens;
+    g_opens = false;
     const bool chosen = list_row(l, T(label), text, &delta);
     opt_help(l, label);
     if (shown && !list_selected(l)) {
         g_unavail.key = NULL;   /* gone from the row: the setting's own value again */
+    }
+    if (chosen && opens) {
+        g_opened = true;
+        return;
     }
     if (chosen) {
         delta = 1;
@@ -4871,6 +4931,7 @@ int dash_run(SDL_Window *win, const char *exe)
         case SCR_COVER: scr_cover(); break;
         case SCR_CALIB: scr_calib(); break;
         case SCR_CROP: scr_crop(); break;
+        case SCR_SHADER_OPTS: scr_shader_opts(); break;
         default: break;
         }
         soundtracks_notice();
@@ -5290,13 +5351,20 @@ int dash_ingame(SDL_Window *win, const char *key, const char *title, int *slot,
         }
         ui_set_frame43(cfg_bool(&D.global, "ui.43", false));
         ui_begin();
-        /* the paused game under a green veil: blurred, over the overlay */
-        ui_cover(true);
-        ui_fill(ui_scene(false), UI_WHITE);
-        ui_fill(ui_scene(true), ui_alpha(UI_WHITE, ek));
+        /* the paused game under a green veil: blurred, over the overlay; a
+         * filter's options over the game's picture itself, as they change
+         * it (#805) */
+        const bool see = dash_top() == SCR_SHADER_OPTS;
+        ui_cover(!see);
+        if (!see) {
+            ui_fill(ui_scene(false), UI_WHITE);
+            ui_fill(ui_scene(true), ui_alpha(UI_WHITE, ek));
+        }
         ui_set_alpha(ek);
-        ui_fill_grad((UiColor){0, 12, 0, 150}, (UiColor){0, 24, 0, 190});
-        ui_glow(ui_w() / 2, ui_h() / 2, ui_h() * 0.8f, ui_alpha(UI_GREEN, 0.10f));
+        if (!see) {
+            ui_fill_grad((UiColor){0, 12, 0, 150}, (UiColor){0, 24, 0, 190});
+            ui_glow(ui_w() / 2, ui_h() / 2, ui_h() * 0.8f, ui_alpha(UI_GREEN, 0.10f));
+        }
         switch (dash_top()) {
         case SCR_INGAME: scr_ingame(); break;
         case SCR_INGAME_SLOTS: scr_ingame_slots(); break;
@@ -5308,6 +5376,7 @@ int dash_ingame(SDL_Window *win, const char *key, const char *title, int *slot,
         case SCR_SETTINGS: scr_settings(); break;
         case SCR_CALIB: scr_calib(); break;
         case SCR_CROP: scr_crop(); break;
+        case SCR_SHADER_OPTS: scr_shader_opts(); break;
         default: dash_pop(); break;
         }
         if (D.ask) {

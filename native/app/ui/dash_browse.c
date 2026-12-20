@@ -25,6 +25,7 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 #ifdef __ANDROID__
+#include "native/compat/android/android_app.h"
 #include <dirent.h>
 #endif
 #ifdef __APPLE__
@@ -572,12 +573,34 @@ static void mount_space(const char *path, const char *fs, char *sub, size_t cap)
 
 #ifdef __ANDROID__
 /* Android: the phone's storage and its SD cards and USB drives
- * (/storage/<id>), with the access to all files (android/: XbasedSetup) */
+ * (/storage/<id>), with the access to all files (android/: XbasedSetup).
+ * The cards are Android's to tell: most phones don't let /storage be
+ * listed. Without the access to all files, a card's own folder for
+ * xbased (Android/data/...), what's copied there. */
 static void drives(void)
 {
     char sub[160];
     mount_space("/storage/emulated/0", NULL, sub, sizeof(sub));
     place_add("/storage/emulated/0", T(S_BR_PHONE), sub, PK_DISK, 2);
+    static char vols[4096];     /* "<its folder>\t<its name>\t<xbased's folder on it>\n" each */
+    nc_android_string("xbasedVolumes", vols, sizeof(vols));
+    for (char *l = vols, *next; *l; l = next) {
+        next = strchr(l, '\n');
+        next = next ? (*next = 0, next + 1) : l + strlen(l);
+        char *name = strchr(l, '\t'), *own = name ? strchr(name + 1, '\t') : NULL;
+        if (!name) {
+            continue;
+        }
+        *name++ = 0;
+        if (own) {
+            *own++ = 0;
+        }
+        const char *at = access(l, R_OK | X_OK) == 0 ? l : own && own[0] && access(own, R_OK | X_OK) == 0 ? own : NULL;
+        if (at) {
+            mount_space(at, NULL, sub, sizeof(sub));
+            place_add(at, name, sub, PK_REMOVABLE, 2);
+        }
+    }
     DIR *d = opendir("/storage");
     struct dirent *e;
     while (d && (e = readdir(d))) {

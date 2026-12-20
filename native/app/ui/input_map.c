@@ -1348,6 +1348,17 @@ static const struct { const char *v, *label; int code; } k_hkp[] = {
     {"back+down", "Back + D-pad down", IM_HKP_BACK_WITH + SDL_GAMEPAD_BUTTON_DPAD_DOWN},
     {"back+left", "Back + D-pad left", IM_HKP_BACK_WITH + SDL_GAMEPAD_BUTTON_DPAD_LEFT},
     {"back+right", "Back + D-pad right", IM_HKP_BACK_WITH + SDL_GAMEPAD_BUTTON_DPAD_RIGHT},
+    /* the back paddles alone (an Elite's P1-P4, a Steam Deck's R4 R5 L4 L5,
+     * a DualSense Edge's), and the extra buttons past Share */
+    {"paddle1", "Paddle P1 (R4)", IM_HKP_ALONE + SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1},
+    {"paddle2", "Paddle P2 (R5)", IM_HKP_ALONE + SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2},
+    {"paddle3", "Paddle P3 (L4)", IM_HKP_ALONE + SDL_GAMEPAD_BUTTON_LEFT_PADDLE1},
+    {"paddle4", "Paddle P4 (L5)", IM_HKP_ALONE + SDL_GAMEPAD_BUTTON_LEFT_PADDLE2},
+    {"misc2", "Misc 2", IM_HKP_ALONE + SDL_GAMEPAD_BUTTON_MISC2},
+    {"misc3", "Misc 3", IM_HKP_ALONE + SDL_GAMEPAD_BUTTON_MISC3},
+    {"misc4", "Misc 4", IM_HKP_ALONE + SDL_GAMEPAD_BUTTON_MISC4},
+    {"misc5", "Misc 5", IM_HKP_ALONE + SDL_GAMEPAD_BUTTON_MISC5},
+    {"misc6", "Misc 6", IM_HKP_ALONE + SDL_GAMEPAD_BUTTON_MISC6},
 #ifdef XBASED_UWP
     /* (the menu's, which Back + Start opens whatever is set: the Xbox's
      * menu row says so) */
@@ -1421,7 +1432,69 @@ static int hkpad_code(const char *v)
             return k_hkp[hkp_at(i)].code;
         }
     }
+    int n = -1;
+    if (v && !SDL_strncasecmp(v, "button", 6) && SDL_sscanf(v + 6, "%d", &n) == 1 && n >= 0 && n < 64) {
+        return IM_HKP_RAW + n;  /* (a joystick's button by its number) */
+    }
     return IM_HKP_NONE;
+}
+
+void im_hkpad_key(int h, char *out, size_t n)
+{
+    snprintf(out, n, "hkpad.%s", k_hk_name[h]);
+}
+
+void im_hkpad_label_of(const char *v, char *out, size_t n)
+{
+    const int code = hkpad_code(v);
+    if (code >= IM_HKP_RAW) {
+        snprintf(out, n, "Button %d", code - IM_HKP_RAW);
+        return;
+    }
+    for (int i = 0; i < im_hkpad_count(); i++) {
+        if (k_hkp[hkp_at(i)].code == code) {
+            snprintf(out, n, "%s", im_hkpad_label(i));
+            return;
+        }
+    }
+    snprintf(out, n, "%s", T(S_NONE));
+}
+
+void im_hkpad_value_of(int code, char *out, size_t n)
+{
+    out[0] = 0;
+    if (code >= IM_HKP_RAW && code < IM_HKP_RAW + 64) {
+        snprintf(out, n, "button%d", code - IM_HKP_RAW);
+        return;
+    }
+    for (int i = 0; code != IM_HKP_NONE && i < im_hkpad_count(); i++) {
+        if (k_hkp[hkp_at(i)].code == code) {
+            snprintf(out, n, "%s", im_hkpad_value(i));
+            return;
+        }
+    }
+}
+
+bool im_hkp_alone(int b)
+{
+    return (b >= SDL_GAMEPAD_BUTTON_MISC1 && b <= SDL_GAMEPAD_BUTTON_TOUCHPAD) ||
+           (b >= SDL_GAMEPAD_BUTTON_MISC2 && b <= SDL_GAMEPAD_BUTTON_MISC6);
+}
+
+int im_pad_extra_button(SDL_JoystickID id, int raw)
+{
+    SDL_Gamepad *g = SDL_GetGamepadFromID(id);
+    if (!g || raw < 0 || raw >= 64 || im_duke_bw_shoulder(id, raw) >= 0) {
+        return -1;
+    }
+    int n = 0;
+    SDL_GamepadBinding **b = SDL_GetGamepadBindings(g, &n);
+    bool used = false;
+    for (int i = 0; b && i < n && !used; i++) {
+        used = b[i]->input_type == SDL_GAMEPAD_BINDTYPE_BUTTON && b[i]->input.button == raw;
+    }
+    SDL_free(b);
+    return used ? -1 : raw;
 }
 
 /* a stick's inverted axes (stick.linvert, stick.rinvert: off, y, x, xy),

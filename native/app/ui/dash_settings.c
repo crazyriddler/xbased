@@ -14,6 +14,7 @@
 #include "native/app/mod_fit.h"
 #include "native/app/mod_jmp.h"
 #include "native/app/presets.h"
+#include "native/app/shader_opts.h"
 #include "native/app/win_mods.h"
 #include "native/core/xcheat.h"
 #ifdef __ANDROID__
@@ -98,6 +99,55 @@ static bool beam_avail(void)
     return ok;
 }
 
+/* The selected row's filter has options: A opens them (#805), its hint says
+ * so (the settings' screens clear it each frame) */
+static bool g_sopt_row;
+
+/* v (a "crt" value, or "signal"'s: sig) has options; looked at again when
+ * it changes or after a while (a preset's files read) */
+static bool sopt_has(const char *v, bool sig)
+{
+    static char last[2][160];
+    static bool has[2];
+    static double at[2];
+    if (strcmp(last[sig], v) != 0 || ui_time() - at[sig] > 5.0) {
+        static NcShaderOpt o[NC_SOPT_MAX];
+        snprintf(last[sig], sizeof(last[sig]), "%s", v);
+        at[sig] = ui_time();
+        has[sig] = nc_sopt_list(v, sig, o, NC_SOPT_MAX) > 0;
+    }
+    return has[sig];
+}
+
+/* the next opt_choice for key's filter: A on it its options (sig: the
+ * video signal's) */
+static bool sopt_before(const char *key, const char *def, bool sig)
+{
+    const bool has = sopt_has(applied(key, def), sig);
+    if (has) {
+        opt_next_opens();
+    }
+    return has;
+}
+
+/* ... after it: the options opened, titled as the row names the value */
+static void sopt_after(List *l, bool has, const char *key, const char *def, bool sig, const char *const *vals,
+                       const char *const *names, int n)
+{
+    if (has && list_selected(l)) {
+        g_sopt_row = true;
+    }
+    if (opt_opened()) {
+        const char *v = applied(key, def), *title = v;
+        for (int i = 0; i < n; i++) {
+            if (!strcmp(vals[i], v)) {
+                title = names[i];
+            }
+        }
+        shader_opts_open(v, sig, title);
+    }
+}
+
 /* The CRT filter: off, the built-in ones, the presets shipped that are in
  * the shaders folder, then the user's own .slangp files at its top (#463);
  * the beam simulator greyed where the display can't run it. */
@@ -156,7 +206,9 @@ static void row_crt(List *l)
             list_next_off(LIST_OFF_VALUE, S_H_BEAM_NA);
         }
     }
+    const bool has = sopt_before("crt", "0", false);
     opt_choice_avail(l, S_CRT, "crt", vals, names, n, "0", avail, bfi ? S_H_BEAM_BFI : S_H_BEAM_NA);
+    sopt_after(l, has, "crt", "0", false, vals, names, n);
 }
 
 #ifndef XBASED_UWP
@@ -259,7 +311,9 @@ static void row_signal(List *l)
         }
     }
     if (n > 1) {
+        const bool has = sopt_before("signal", "off", true);
         opt_choice(l, S_SIGNAL, "signal", vals, names, n, "off");
+        sopt_after(l, has, "signal", "off", true, vals, names, n);
     }
 }
 
@@ -860,6 +914,7 @@ void scr_settings(void)
     D.editing_game = false;
     dash_import_poll();     /* (a memory unit's image: the toast once it's done) */
     tab_bar(tabs, TAB_N);
+    g_sopt_row = false;
     List l;
     /* the rows end above the selected one's help (dash_help) */
     list_begin(&l, 74, 190, W - 148, dash_list_h(190, 58), 58);
@@ -1233,10 +1288,8 @@ void scr_settings(void)
                 continue;   /* (always the whole screen) */
             }
 #endif
-            static const char *const k_names[IM_HOTKEYS] = {"menu", "save", "load",    "turbo",     "turbotoggle", "pause",
-                                                            "shot", "full", "fps",     "arctest",   "arcservice"};
-            char key[24], label[96];
-            snprintf(key, sizeof(key), "hkpad.%s", k_names[h]);
+            char key[24], label[96], shown[64];
+            im_hkpad_key(h, key, sizeof(key));
 #ifdef XBASED_UWP
             snprintf(label, sizeof(label), "%s", T(im_hotkey_label(h)));
 #else
@@ -1253,13 +1306,17 @@ void scr_settings(void)
                     cur = i;
                 }
             }
+            im_hkpad_label_of(v, shown, sizeof(shown));    /* (a button by its number too) */
             int delta = 0;
-            if (list_row(&l, label, im_hkpad_label(cur), &delta)) {
-                delta = 1;
+            if (list_row(&l, label, shown, &delta)) {
+                /* A: the button pressed for it (#813) */
+                D.remap_target = 2000 + h;
+                D.remap_since = ui_time();
+                dash_push(SCR_REMAP);
             }
             if (list_selected(&l)) {
                 dash_help(T(S_H_HOTKEY_PAD), HELP_ON_RESUME);
-                clearable = cur != 0;
+                clearable = SDL_strcasecmp(v, "none") != 0;     /* (a button by its number too) */
                 if (D.in.x) {
                     cfg_set(&D.global, key, "none");    /* (#468) */
                 }
@@ -1277,7 +1334,8 @@ void scr_settings(void)
         dash_pop();
     }
     /* X takes the selected folder or file out: said only on them (#336) */
-    draw_hints(T(S_CHANGE), T(S_BACK), removable ? T(S_REMOVE) : clearable ? T(S_CLEAR) : NULL, NULL);
+    draw_hints(T(g_sopt_row ? S_SO_OPTIONS : S_CHANGE), T(S_BACK), removable ? T(S_REMOVE) : clearable ? T(S_CLEAR) : NULL,
+               NULL);
 }
 
 /* ------------------------------------------------------------ a game's */
@@ -1451,6 +1509,7 @@ void scr_game_settings(void)
         D.tab = 0;
     }
     tab_bar(tabs, GT_N);
+    g_sopt_row = false;
     List l;
     list_begin(&l, 74, 190, W - 148, dash_list_h(190, 58), 58);    /* above the help (dash_help) */
     (void)H;
@@ -1521,7 +1580,7 @@ void scr_game_settings(void)
     if (D.in.back) {
         dash_pop();
     }
-    draw_hints(T(S_CHANGE), T(S_BACK), NULL, own ? T(S_RESET_GAME) : NULL);
+    draw_hints(T(g_sopt_row ? S_SO_OPTIONS : S_CHANGE), T(S_BACK), NULL, own ? T(S_RESET_GAME) : NULL);
     (void)rows_console;
 }
 
@@ -2611,8 +2670,96 @@ void scr_triggers(void)
     draw_hints(T(S_CHANGE), T(S_BACK), T(S_CLEAR), NULL);
 }
 
+/* A shortcut's controller buttons being set (#813): Guide or Back held with
+ * a button, or one the game never has, alone (Guide's tap, the touchpad,
+ * Share, a back paddle, a handheld's own extra button); B alone leaves it as
+ * it was, X alone takes it off. A button of the game's alone says so. */
+static void remap_pad_hotkey(void)
+{
+    static bool guide_alone;
+    static int told;    /* 1 a button of the game's pressed, 2 the menu's */
+    const float W = ui_w(), H = ui_h();
+    const int h = D.remap_target - 2000;
+    ui_rect(0, 0, W, H, (UiColor){0, 0, 0, 150});
+    ui_orb(W / 2, H * 0.36f, 50, 0.5f);
+    ui_text(W / 2, H * 0.55f, T(S_PRESS_HKPAD), 28, UI_FONT_REGULAR, UI_WHITE, UI_ALIGN_CENTER);
+    ui_text(W / 2, H * 0.62f, T(im_hotkey_label(h)), 40, UI_FONT_BOLD, UI_GREEN_HI, UI_ALIGN_CENTER);
+    const float left = 8 - (float)(ui_time() - D.remap_since);
+    char t[48];
+    snprintf(t, sizeof(t), "%.0f", left > 0 ? left : 0);
+    ui_text(W / 2, H * 0.72f, t, 26, UI_FONT_REGULAR, UI_GREY, UI_ALIGN_CENTER);
+    if (told) {
+        ui_text_fit(W / 2, H * 0.79f, T(told == 2 ? S_HKP_MENU : S_HKP_HOLD), 22, UI_FONT_REGULAR, UI_GREEN_HI,
+                    UI_ALIGN_CENTER, W - 120);
+    }
+    draw_hints(NULL, T(S_CANCEL), h != IM_HK_MENU ? T(S_CLEAR) : NULL, NULL);
+    if (ui_time() - D.remap_since < 0.3) {
+        guide_alone = false;     /* (the press that opened it) */
+        told = 0;
+        return;
+    }
+    const int b = D.in.pad_button;
+    char key[24], v[24] = "";
+    im_hkpad_key(h, key, sizeof(key));
+    bool done = left <= 0;
+    if (D.in.key == SDLK_ESCAPE || D.in.key == SDLK_AC_BACK) {
+        done = true;    /* (Android's back: the gesture's, a handheld's key) */
+    } else if (D.in.pad_raw) {
+        im_hkpad_value_of(IM_HKP_RAW + D.in.pad_raw - 1, v, sizeof(v));
+    } else if (b >= 0 && D.in.pad_with) {
+        im_hkpad_value_of((D.in.pad_with - 1 == SDL_GAMEPAD_BUTTON_GUIDE ? IM_HKP_WITH : IM_HKP_BACK_WITH) + b, v,
+                          sizeof(v));
+    } else if (b == SDL_GAMEPAD_BUTTON_GUIDE) {
+        guide_alone = true;     /* a tap, or held for another */
+    } else if (b == SDL_GAMEPAD_BUTTON_TOUCHPAD || b == SDL_GAMEPAD_BUTTON_MISC1 || im_hkp_alone(b)) {
+        im_hkpad_value_of(b == SDL_GAMEPAD_BUTTON_TOUCHPAD ? IM_HKP_TOUCHPAD
+                          : b == SDL_GAMEPAD_BUTTON_MISC1  ? IM_HKP_SHARE
+                                                           : IM_HKP_ALONE + b,
+                          v, sizeof(v));
+    } else if (b == SDL_GAMEPAD_BUTTON_EAST) {
+        done = true;
+    } else if (b == SDL_GAMEPAD_BUTTON_WEST && h != IM_HK_MENU) {
+        snprintf(v, sizeof(v), "none");
+    } else if (b >= 0 && b != SDL_GAMEPAD_BUTTON_BACK) {
+        told = 1;               /* the game's: with Guide or Back held */
+    }
+    if (b >= 0 && b != SDL_GAMEPAD_BUTTON_GUIDE) {
+        guide_alone = false;
+    }
+    if (D.in.pad_up == 1 + SDL_GAMEPAD_BUTTON_GUIDE && guide_alone) {
+        im_hkpad_value_of(IM_HKP_GUIDE, v, sizeof(v));
+    }
+    /* one shortcut a button: the menu's stays the menu's, another's moves here */
+    for (int o = 0; v[0] && SDL_strcasecmp(v, "none") && o < IM_HOTKEYS; o++) {
+        char ok[24];
+        im_hkpad_key(o, ok, sizeof(ok));
+        const char *ov = cfg_get(&D.global, ok);
+        if (o == h || SDL_strcasecmp(v, ov ? ov : im_hkpad_default(o))) {
+            continue;
+        }
+        if (o == IM_HK_MENU) {
+            told = 2;
+            v[0] = 0;
+            break;
+        }
+        cfg_set(&D.global, ok, "none");
+    }
+    if (v[0]) {
+        cfg_set(&D.global, key, v);
+        done = true;
+    }
+    if (done) {
+        dash_save_cfg();
+        D.sp--;     /* back without the press reaching the list */
+    }
+}
+
 void scr_remap(void)
 {
+    if (D.remap_target >= 2000) {
+        remap_pad_hotkey();
+        return;
+    }
     const float W = ui_w(), H = ui_h();
     const bool hotkey = D.remap_target >= 1000;
     const bool run = !hotkey && D.remap_qn > 1;     /* one of a run (a stick's ways, all of them) */
