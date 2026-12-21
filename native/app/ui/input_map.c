@@ -3,6 +3,7 @@
  */
 #include "native/app/ui/input_map.h"
 #include "native/arcade/profiles.h"
+#include "native/core/nc.h"
 #include "native/dev/usb.h"
 
 #include <math.h>
@@ -966,6 +967,34 @@ static int device_of(const Config *c, int player)
 int im_device(const Config *c, int player)
 {
     return device_of(c, player);
+}
+
+void im_digital_triggers(SDL_JoystickID id)
+{
+#ifdef __ANDROID__
+    /* A handheld whose L2 and R2 send KEYCODE_BUTTON_L2 and R2 alone (no
+     * trigger axes, #829): SDL makes them the joystick's buttons 15
+     * and 16, and the layout it makes for an Android controller leaves
+     * them out (it maps triggers from axes only), so LT and RT had
+     * nothing. Its GUID holds which keys the device has (bit 15: L2). */
+    const SDL_GUID g = SDL_GetJoystickGUIDForID(id);
+    const unsigned keys = (unsigned)g.data[12] | (unsigned)g.data[13] << 8;
+    char *m = SDL_GetGamepadMappingForID(id);
+    if (m && (keys & 0x8000u) && !strstr(m, "lefttrigger:") && !strstr(m, "righttrigger:")) {
+        const size_t n = strlen(m);
+        char *fix = SDL_malloc(n + 40);
+        if (fix) {
+            snprintf(fix, n + 40, "%s%slefttrigger:b15,righttrigger:b16,", m, n && m[n - 1] != ',' ? "," : "");
+            SDL_AddGamepadMapping(fix);
+            nc_log("xbased-app", "controller \"%s\": its L2 and R2 keys as the triggers",
+                   SDL_GetJoystickNameForID(id) ? SDL_GetJoystickNameForID(id) : "?");
+            SDL_free(fix);
+        }
+    }
+    SDL_free(m);
+#else
+    (void)id;
+#endif
 }
 
 int im_touch_player_of(const int device[4])

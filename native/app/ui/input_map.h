@@ -80,6 +80,10 @@ void im_cycle_device(Config *c, int player, int delta);
 #define IM_DEV_NONE (-2)
 #define IM_DEV_KEYBOARD (-1)
 #define IM_DEV_WHEEL 100
+/* Android: a controller whose L2 and R2 are keys (no trigger axes) gets
+ * them as the triggers, before it's opened as a gamepad (#829). Nothing
+ * elsewhere. */
+void im_digital_triggers(SDL_JoystickID id);
 int im_device(const Config *c, int player);
 /* The player the touch screen's controller plays, -1 none: the first set to
  * it, or on auto player 1 while no controller is connected (Android; -1

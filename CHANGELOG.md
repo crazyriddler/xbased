@@ -1,5 +1,20 @@
 # xbased changelog
 
+## 1.4.4 (2026-12)
+
+### New
+- The rows of the game list slide into place when it scrolls (#828).
+
+### Fixes
+- On a Mac, Halo, Halo 2, Dead or Alive 3 and Munch's Oddysee showed
+  logos, menus and text cut diagonally. Every square drawn as a triangle
+  fan lost one of its two triangles (#821).
+- On Android, controllers whose L2 and R2 send plain button presses had
+  no triggers. Those buttons work as LT and RT now, fully pressed while
+  held (#829).
+- On Android, the menus had no text with the system in Chinese, Japanese
+  or Korean (#830).
+
 ## 1.4.3 (2026-12)
 
 ### New

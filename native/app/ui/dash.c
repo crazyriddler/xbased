@@ -94,6 +94,7 @@ static void pads_sync(void)
         }
         for (int i = 0; i < 8 && !open; i++) {
             if (!g_pads[i]) {
+                im_digital_triggers(ids[k]);
                 g_pads[i] = SDL_OpenGamepad(ids[k]);
                 open = true;
             }
@@ -1141,6 +1142,7 @@ static void poll_input(void)
                 }
                 for (int i = 0; i < 8 && !open; i++) {
                     if (!g_pads[i]) {
+                        im_digital_triggers(e.gdevice.which);
                         g_pads[i] = SDL_OpenGamepad(e.gdevice.which);
                         open = true;
                     }
@@ -3594,22 +3596,40 @@ static void scr_games(void)
     }
     *scroll = *scroll > rows - vrows ? rows - vrows : *scroll;
     *scroll = *scroll < 0 ? 0 : *scroll;
+    /* The rows slide to where the view goes (#828: they jumped a row at a
+     * time, the one thing in the menus that didn't move): drawn from s_at,
+     * which comes to *scroll in a tenth of a second or so. A new layout,
+     * the screen opened, or the grid not drawn for a moment: there at once. */
+    static float s_at;
+    static double s_at_t;
+    const double now = ui_time();
+    if (cols != s_prev_cols || view != s_prev_view || D.anim == 0 || now - s_at_t > 0.25) {
+        s_at = (float)*scroll;
+    } else {
+        s_at += ((float)*scroll - s_at) * (1.0f - expf(-(float)(now - s_at_t) * 20.0f));
+        s_at = fabsf(s_at - (float)*scroll) < 0.003f ? (float)*scroll : s_at;
+    }
+    s_at_t = now;
+    const int first = (int)floorf(s_at);
+    const float part = s_at - (float)first;
     /* the rows on screen (and the selected card's glow), not the next one's top */
-    ui_clip(0, top - 20, W, vrows * (ch + gy) - gy + 20 + (view == 2 ? 6 : 16));
+    const float clip_y = top - 20;
+    ui_clip(0, clip_y, W, vrows * (ch + gy) - gy + 20 + (view == 2 ? 6 : 16));
     float hx = 0, hy = 0, hk = 1;     /* the game held: drawn last, over the rest */
     bool hdraw = false, drop = false;
     for (int r = 0; r <= vrows; r++) {
         for (int c = 0; c < cols; c++) {
-            const int i = (*scroll + r) * cols + c;
+            const int i = (first + r) * cols + c;
             if (i >= nc) {
                 break;
             }
             const bool s = i == *sel;
             const bool held = R.held && i == R.pos;
             const float k = held ? (view < 2 ? 1.16f : 1.06f) : s && view < 2 ? (view ? 1.08f : 1.06f) : 1.0f;
-            const float x = x0 + c * (cw + gx) - cw * (k - 1) / 2, y = top + r * (ch + gy) - ch * (k - 1) / 2;
+            const float x = x0 + c * (cw + gx) - cw * (k - 1) / 2;
+            const float y = top + (r - part) * (ch + gy) - ch * (k - 1) / 2;
             const bool over = D.in.mx >= x && D.in.mx < x + cw && D.in.my >= y && D.in.my < y + ch &&
-                              D.in.my < bottom + 20;
+                              D.in.my >= clip_y && D.in.my < bottom + 20;
             if (over && D.in.moved) {
                 *sel = i;
             }

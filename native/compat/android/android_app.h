@@ -32,6 +32,11 @@ bool nc_android_install_apk(const char *path);
 bool nc_android_share(const char *path, const char *title);
 /* the phone's vibrator at strength 1..255 for ms, 0 stopped; false: none */
 bool nc_android_rumble(int strength, int ms);
+/* the character cp drawn by the system's fonts in a line px pixels high: its
+ * coverage (SDL_malloc'd, w * h bytes; NULL when no font has it or it has
+ * no pixels; *adv < 0: no font has it), its box from the pen and the
+ * baseline, its advance */
+unsigned char *nc_android_glyph(unsigned cp, int px, bool bold, int *w, int *h, int *left, int *top, float *adv);
 
 #ifdef __cplusplus
 }

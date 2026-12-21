@@ -297,6 +297,53 @@ bool nc_android_rumble(int strength, int ms)
     return ok;
 }
 
+unsigned char *nc_android_glyph(unsigned cp, int px, bool bold, int *w, int *h, int *left, int *top, float *adv)
+{
+    *w = *h = *left = *top = 0;
+    *adv = -1;
+    JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+    jobject act = env ? (jobject)SDL_GetAndroidActivity() : NULL;
+    if (!act) {
+        return NULL;
+    }
+    jclass c = (*env)->GetObjectClass(env, act);
+    jmethodID m = c ? (*env)->GetMethodID(env, c, "glyph", "(IIZ)[I") : NULL;
+    if (!m && (*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+    }
+    jintArray r = m ? (jintArray)(*env)->CallObjectMethod(env, act, m, (jint)cp, (jint)px, (jboolean)bold) : NULL;
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        r = NULL;
+    }
+    unsigned char *out = NULL;
+    const jsize n = r ? (*env)->GetArrayLength(env, r) : 0;
+    jint *v = n >= 5 ? (*env)->GetIntArrayElements(env, r, NULL) : NULL;
+    if (v && v[0] >= 0 && v[1] >= 0 && (jsize)(5 + (int64_t)v[0] * v[1]) == n) {
+        *adv = (float)v[4] / 64.0f;
+        *left = v[2];
+        *top = v[3];
+        if (v[0] > 0 && v[1] > 0 && (out = SDL_malloc((size_t)v[0] * v[1]))) {
+            *w = v[0];
+            *h = v[1];
+            for (jsize i = 0; i < n - 5; i++) {
+                out[i] = (unsigned char)v[5 + i];
+            }
+        }
+    }
+    if (v) {
+        (*env)->ReleaseIntArrayElements(env, r, v, JNI_ABORT);
+    }
+    if (r) {
+        (*env)->DeleteLocalRef(env, r);
+    }
+    if (c) {
+        (*env)->DeleteLocalRef(env, c);
+    }
+    (*env)->DeleteLocalRef(env, act);
+    return out;
+}
+
 void uwp_exit(void)
 {
     fflush(NULL);

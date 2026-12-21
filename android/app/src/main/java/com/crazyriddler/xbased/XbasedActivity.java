@@ -2,6 +2,11 @@ package com.crazyriddler.xbased;
 
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Rect;
+import android.graphics.Typeface;
 import android.media.AudioAttributes;
 import android.net.wifi.WifiManager;
 import android.os.Build;
@@ -125,6 +130,53 @@ public class XbasedActivity extends SDLActivity {
             return s.toString();
         } catch (RuntimeException e) {
             return "";
+        }
+    }
+
+    private Paint mGlyphPaint;
+
+    /** native (ui.c): the character cp as the system's fonts draw it, its line px pixels high (the
+     *  height stb_truetype gives a face at px): {width, height, left, top from the baseline,
+     *  advance in 1/64 pixels, then width * height coverages 0..255}; null when no font has it.
+     *  The menus' font has no CJK, and Android 15's CJK font is a variable CFF2 one that
+     *  stb_truetype can't draw: with the phone in Chinese the menus had no text at all (#830). */
+    public int[] glyph(int cp, int px, boolean bold) {
+        try {
+            final String s = new String(Character.toChars(cp));
+            if (mGlyphPaint == null) {
+                mGlyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                mGlyphPaint.setColor(0xFFFFFFFF);
+            }
+            final Paint p = mGlyphPaint;
+            p.setTypeface(bold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            p.setTextSize(px);
+            final Paint.FontMetrics fm = p.getFontMetrics();
+            final float line = fm.descent - fm.ascent;
+            p.setTextSize(line > 0 ? px * px / line : px);
+            if (!p.hasGlyph(s)) {
+                return null;
+            }
+            final Rect b = new Rect();
+            p.getTextBounds(s, 0, s.length(), b);
+            final int w = Math.max(0, b.width()), h = Math.max(0, b.height());
+            final int[] out = new int[5 + w * h];
+            out[0] = w;
+            out[1] = h;
+            out[2] = b.left;
+            out[3] = b.top;
+            out[4] = Math.round(p.measureText(s) * 64);
+            if (w > 0 && h > 0) {
+                final Bitmap bm = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                new Canvas(bm).drawText(s, -b.left, -b.top, p);
+                bm.getPixels(out, 5, w, 0, 0, w, h);
+                bm.recycle();
+                for (int i = 5; i < out.length; i++) {
+                    out[i] >>>= 24;
+                }
+            }
+            return out;
+        } catch (RuntimeException e) {
+            return null;
         }
     }
 

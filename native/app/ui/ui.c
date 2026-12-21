@@ -5,7 +5,7 @@
  * (pixels: crisp at any window size) into one atlas texture, shelf-packed,
  * looked up in an open-addressed table. A codepoint the bundled font lacks
  * (CJK) comes from the first system font that has it (read the first time
- * one is needed).
+ * one is needed); on Android the system draws it.
  *
  * Two ways out, the same drawing: an SDL_Renderer on the dashboard's window,
  * or in a game's process the overlay of the game's presenter (swapchain.h):
@@ -15,6 +15,9 @@
  */
 #include "native/app/ui/ui.h"
 #include "hw/xbox/hle/vk/swapchain.h"
+#ifdef __ANDROID__
+#include "native/compat/android/android_app.h"
+#endif
 
 #include <math.h>
 #include <stdio.h>
@@ -440,6 +443,9 @@ static void fallback_fonts(void)
 #endif
     };
     U.fallbacks = true;
+#ifdef __ANDROID__
+    return;     /* the system draws what the faces lack (glyph) */
+#endif
     for (size_t i = 0; i < sizeof(k_paths) / sizeof(k_paths[0]) && U.nfaces < MAX_FACES; i++) {
         if (face_load(&U.face[U.nfaces], k_paths[i], 0)) {
             U.nfaces++;
@@ -757,17 +763,50 @@ static const Glyph *glyph(uint32_t cp, int style, int px)
                 f = &U.face[i];
             }
         }
+        /* the glyph's box (its top from the line's), its advance, and below
+         * its coverage */
+        int w = 0, hh = 0, x0 = 0, ytop = 0;
+        float adv = 0;
+        unsigned char *a = NULL;
+        bool sys = false;
+#ifdef __ANDROID__
+        if (!gi && cp > ' ') {
+            /* in none of the faces: as the system's fonts draw it, on the
+             * regular face's baseline (#830: with the phone in Chinese the
+             * menus had no text; Android 15's CJK font is a variable CFF2
+             * one, which stb_truetype can't read) */
+            int left, top;
+            a = nc_android_glyph(cp, px, style == UI_FONT_BOLD, &w, &hh, &left, &top, &adv);
+            if (adv >= 0) {
+                const float s0 = stbtt_ScaleForPixelHeight(&U.face[0].info, (float)px);
+                int asc, desc, gap;
+                stbtt_GetFontVMetrics(&U.face[0].info, &asc, &desc, &gap);
+                x0 = left;
+                ytop = top + (int)lrintf(asc * s0);
+                sys = true;
+            }
+        }
+#endif
         const float sc = stbtt_ScaleForPixelHeight(&f->info, (float)px);
-        int adv, lsb, x0, y0, x1, y1;
-        stbtt_GetGlyphHMetrics(&f->info, gi, &adv, &lsb);
-        stbtt_GetGlyphBitmapBox(&f->info, gi, sc, sc, &x0, &y0, &x1, &y1);
-        const int w = x1 - x0, hh = y1 - y0;
+        if (!sys) {
+            int iadv, lsb, x1, y0, y1;
+            stbtt_GetGlyphHMetrics(&f->info, gi, &iadv, &lsb);
+            stbtt_GetGlyphBitmapBox(&f->info, gi, sc, sc, &x0, &y0, &x1, &y1);
+            w = x1 - x0;
+            hh = y1 - y0;
+            adv = iadv * sc;
+            /* the face's ascent: baselines line up across faces */
+            int asc, desc, gap;
+            stbtt_GetFontVMetrics(&f->info, &asc, &desc, &gap);
+            ytop = y0 + (int)lrintf(asc * sc);
+        }
         if (U.shelf_x + w + 1 > U.atlas_n) {
             U.shelf_x = 0;
             U.shelf_y += U.shelf_h + 1;
             U.shelf_h = 0;
         }
         if (U.shelf_y + hh + 1 > U.atlas_n) {
+            SDL_free(a);
             atlas_reset();      /* full: start over (glyphs redraw as needed) */
             return glyph(cp, style, px);
         }
@@ -777,25 +816,27 @@ static const Glyph *glyph(uint32_t cp, int style, int px)
         g->w = (uint16_t)w;
         g->h = (uint16_t)hh;
         g->xoff = (int16_t)x0;
-        g->yoff = (int16_t)y0;
-        g->adv = adv * sc;
-        /* the face's ascent: baselines line up across faces */
-        int asc, desc, gap;
-        stbtt_GetFontVMetrics(&f->info, &asc, &desc, &gap);
-        g->yoff = (int16_t)(y0 + (int)lrintf(asc * sc));
-        if (w > 0 && hh > 0) {
-            unsigned char *a = SDL_malloc((size_t)w * hh);
-            stbtt_MakeGlyphBitmap(&f->info, a, w, hh, w, sc, sc, gi);
-            uint8_t *rgba = SDL_malloc((size_t)w * hh * 4);
-            for (int i = 0; i < w * hh; i++) {
-                rgba[i * 4] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = 255;
-                rgba[i * 4 + 3] = a[i];
+        g->yoff = (int16_t)ytop;
+        g->adv = adv;
+        if (w > 0 && hh > 0 && !sys) {
+            a = SDL_malloc((size_t)w * hh);
+            if (a) {
+                stbtt_MakeGlyphBitmap(&f->info, a, w, hh, w, sc, sc, gi);
             }
-            const SDL_Rect rc = {U.shelf_x, U.shelf_y, w, hh};
-            tex_put(U.atlas, &rc, rgba, w * 4);
-            SDL_free(a);
-            SDL_free(rgba);
         }
+        if (w > 0 && hh > 0 && a) {
+            uint8_t *rgba = SDL_malloc((size_t)w * hh * 4);
+            if (rgba) {
+                for (int i = 0; i < w * hh; i++) {
+                    rgba[i * 4] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = 255;
+                    rgba[i * 4 + 3] = a[i];
+                }
+                const SDL_Rect rc = {U.shelf_x, U.shelf_y, w, hh};
+                tex_put(U.atlas, &rc, rgba, w * 4);
+                SDL_free(rgba);
+            }
+        }
+        SDL_free(a);
         U.shelf_x += w + 1;
         if (hh > U.shelf_h) {
             U.shelf_h = hh;

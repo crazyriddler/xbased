@@ -165,6 +165,17 @@ static bool dozen(const HleDriver *d)
 }
 #endif
 
+/* Dozen and MoltenVK, whose GPUs draw no fans */
+static bool no_fans(const HleDriver *d)
+{
+#ifdef XBASED_DOZEN
+    if (dozen(d)) {
+        return true;
+    }
+#endif
+    return d->drv.driverID == VK_DRIVER_ID_MOLTENVK;
+}
+
 /* Seen on (driver, version, what showed it). */
 static const HleQuirk k_quirks[] = {
     { HLE_QUIRK_STATE_AFTER_PIPELINE, "state_after_pipeline", NULL },
@@ -193,10 +204,13 @@ static const HleQuirk k_quirks[] = {
      * console, 2026): E_INVALIDARG for an input element's AlignedByteOffset
      * 4 doesn't divide, and garbage models with the binding moved instead */
     { HLE_QUIRK_VB_ALIGN4, "vb_align4", dozen },
+#endif
     /* Dozen without options15 (the console's caps emulated on a GeForce,
      * 2026-12-03): Sniper Elite and Conflict Desert Storm II at a quarter
-     * of their speed */
-    { HLE_QUIRK_FAN_LISTS, "fan_lists", dozen },
+     * of their speed. MoltenVK 1.4.2 on an M2 Pro (#821): quads drawn as
+     * fans with one triangle each. */
+    { HLE_QUIRK_FAN_LISTS, "fan_lists", no_fans },
+#ifdef XBASED_DOZEN
     /* Dozen without options13 (the console's caps emulated on a GeForce,
      * 2026-12-03): SNK vs. Capcom at two thirds of its speed */
     { HLE_QUIRK_COPY_ALIGN, "copy_align", dozen },

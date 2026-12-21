@@ -13,9 +13,7 @@
 #include "hw/xbox/hle/tex/xg_swizzle.h"
 #include "hw/xbox/hle/vk/back.h"
 #include "hw/xbox/hle/vk/guest_ram.h"
-#ifdef XBASED_DOZEN
 #include "hw/xbox/hle/vk/quirks.h"
-#endif
 
 /* ---- arena ------------------------------------------------------------------- */
 
@@ -754,7 +752,6 @@ uint32_t hle_draw_prim_topology(uint32_t pt)
     case PT_TRIANGLESTRIP:
     case PT_QUADSTRIP:     return VT_TRI_STRIP;    /* same vertex order */
     case PT_TRIANGLEFAN:
-#ifdef XBASED_DOZEN
     case PT_POLYGON:       return hle_quirk(HLE_QUIRK_FAN_LISTS) ? VT_TRIS : VT_TRI_FAN;
     default:               return VT_TRIS;         /* lists; quads become triangles */
     }
@@ -770,12 +767,6 @@ bool hle_draw_prim_converted(uint32_t pt)
     return pt == PT_QUADLIST || pt == PT_LINELOOP || pt == PT_QUADLIST_EDGES ||
            pt == PT_QUADSTRIP_EDGES || fan_list(pt);
 }
-#else
-    case PT_POLYGON:       return VT_TRI_FAN;
-    default:               return VT_TRIS;         /* lists; quads become triangles */
-    }
-}
-#endif
 
 uint32_t hle_draw_prim_count(uint32_t pt, uint32_t n)
 {
@@ -791,11 +782,9 @@ uint32_t hle_draw_prim_count(uint32_t pt, uint32_t n)
     if (pt == PT_QUADSTRIP_EDGES) {
         return n >= 4 ? (n / 2 - 1) * 8 : 0;
     }
-#ifdef XBASED_DOZEN
     if (fan_list(pt)) {
         return n >= 3 ? (n - 2) * 3 : 0;
     }
-#endif
     return n;
 }
 
@@ -820,7 +809,6 @@ void hle_draw_prim_indices(uint32_t pt, const uint16_t *in, uint32_t n, uint32_t
                 *out++ = IN(v[(e + 1) & 3]);
             }
         }
-#ifdef XBASED_DOZEN
         return;
     }
     if (fan_list(pt)) {
@@ -829,7 +817,6 @@ void hle_draw_prim_indices(uint32_t pt, const uint16_t *in, uint32_t n, uint32_t
         for (uint32_t i = 0; i + 2 < n; i++) {
             *out++ = IN(i + 1); *out++ = IN(i + 2); *out++ = IN(0);
         }
-#endif
         return;
     }
     for (uint32_t i = 0; i < n; i++) {

@@ -36,11 +36,9 @@ uint32_t hle_draw_overlay_upload(const uint32_t h5[5], uint32_t *w, uint32_t *h)
 #define HLE_PT_QUADLIST_EDGES  11u
 #define HLE_PT_QUADSTRIP_EDGES 12u
 uint32_t hle_draw_prim_topology(uint32_t pt);
-#ifdef XBASED_DOZEN
 /* pt's indices are made anew (hle_draw_prim_indices): quads, line loops,
  * outlines, and fans as lists under HLE_QUIRK_FAN_LISTS */
 bool hle_draw_prim_converted(uint32_t pt);
-#endif
 uint32_t hle_draw_prim_count(uint32_t pt, uint32_t n);
 void hle_draw_prim_indices(uint32_t pt, const uint16_t *in, uint32_t n, uint32_t base,
                            uint16_t *out);

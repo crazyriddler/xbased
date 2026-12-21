@@ -679,6 +679,7 @@ static void pad_added(SDL_JoystickID id)
     }
     for (unsigned i = 0; i < 4; i++) {
         if (!g_pads[i]) {
+            im_digital_triggers(id);
             g_pads[i] = SDL_OpenGamepad(id);
             nc_log("xbased-app", "controller for player %u: %s", i + 1,
                    g_pads[i] ? SDL_GetGamepadName(g_pads[i]) : SDL_GetError());

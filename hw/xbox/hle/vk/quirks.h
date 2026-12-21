@@ -44,13 +44,20 @@ enum {
      * input element at another offset, and its vertex fetch drops the low
      * bits of an address, so moving the binding instead reads garbage). */
     HLE_QUIRK_VB_ALIGN4 = 1u << 3,
+#endif
     /* Triangle fans (and polygons) drawn as triangle lists, the indices
-     * made here (pb/pbres.c): D3D12 draws fans only with
+     * made here (pb/pbres.c). D3D12 draws fans only with
      * options15.TriangleFanSupported, which the Xbox's driver doesn't give,
      * and Dozen then rewrites each fan draw's indices with a compute shader
      * of its own and a barrier around it (Sniper Elite's title screen, its
-     * ~700 draws a frame mostly fans, at 7 fps instead of 30). */
+     * ~700 draws a frame mostly fans, at 7 fps instead of 30). Metal has no
+     * fans either, and MoltenVK converts a draw only when its pipeline was
+     * made with the fan topology: set at draw time (extended dynamic
+     * state), a fan went to Metal as a list, and each quad drawn as a fan
+     * lost its second triangle (Halo, Halo 2, Dead or Alive 3 and Munch's
+     * Oddysee on an M2 Pro, #821). */
     HLE_QUIRK_FAN_LISTS = 1u << 4,
+#ifdef XBASED_DOZEN
     /* Textures laid out in the arena as D3D12 copies them in one go: each
      * level at a 512-byte boundary, its rows 256 bytes apart rounded up
      * (pb/pbres.c, HleCmdTex.row_align). Without
