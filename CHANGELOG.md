@@ -21,6 +21,10 @@
   while the rest of the app starts (#831).
 
 ### Fixes
+- Ed, Edd n Eddy: The Mis-Edventures went straight back to the dashboard
+  (or closed with the Xbox Live account page when none was installed)
+  (#539). Booted from the disc it now gets the launch data Play Disc gives
+  it on a console, the same handoff Midway Arcade Treasures 3 already had.
 - The Xbox dashboard's menus and other 2D drawn through the console's
   convolution filters came out sharp and jagged. They're soft now, as on
   the console (#833).

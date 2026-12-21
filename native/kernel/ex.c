@@ -1307,22 +1307,33 @@ static bool dashboard_page(uint8_t *page, char *xbe, size_t n)
     return true;
 }
 
-/* Titles that read XGetLaunchInfo's launch type though the call didn't set
- * it: with no launch data (a boot from the disc) it fails with
- * ERROR_NOT_FOUND and leaves the variable as it was, so they go by whatever
- * the stack held there. On the console that's what the kernel's own calls
- * left; here the kernel doesn't run on the title's stack and it's a 0,
- * LDT_TITLE. Midway Arcade Treasures 3 then takes the boot for its return
- * from one of its games, reads Z:\mat3savesoft.dat (not there on a first
- * boot) and copies from a null pointer: an unhandled access violation on its
- * Loading screen (#476; xemu, on the console's kernel, hangs there now and
- * then). For them a boot from the disc gets the dashboard's page
- * (LDT_FROM_DASHBOARD, context 0), which they take as the plain boot it is. */
+/* Titles that need the launch data the dashboard gives a disc (Play Disc /
+ * LDT_FROM_DASHBOARD, context 0) when booted straight from the image:
+ *
+ * Midway Arcade Treasures 3 reads XGetLaunchInfo's launch type though the
+ * call didn't set it: with no launch data (a boot from the disc) it fails
+ * with ERROR_NOT_FOUND and leaves the variable as it was, so it goes by
+ * whatever the stack held there. On the console that's what the kernel's
+ * own calls left; here the kernel doesn't run on the title's stack and
+ * it's a 0, LDT_TITLE. It then takes the boot for its return from one of
+ * its games, reads Z:\mat3savesoft.dat (not there on a first boot) and
+ * copies from a null pointer: an unhandled access violation on its Loading
+ * screen (#476; xemu, on the console's kernel, hangs there now and then).
+ *
+ * Ed, Edd n Eddy: The Mis-Edventures's default.xbe goes straight back to
+ * the dashboard unless it was started that way (as on xemu without XBMC's
+ * Play Disc). With this page it stays in the game (#539). */
 #define LDT_FROM_DASHBOARD 2
 
 static bool title_disc_boot_page(uint32_t title_id)
 {
-    return title_id == 0x4D57002Du;     /* Midway Arcade Treasures 3 */
+    switch (title_id) {
+    case 0x4D57002Du:   /* Midway Arcade Treasures 3 (#476) */
+    case 0x4D570032u:   /* Ed, Edd n Eddy: The Mis-Edventures (#539) */
+        return true;
+    default:
+        return false;
+    }
 }
 
 void nc_kernel_disc_boot_page(NcKernel *k)
@@ -1335,7 +1346,7 @@ void nc_kernel_disc_boot_page(NcKernel *k)
     nc_wr32(page, LDT_FROM_DASHBOARD);
     nc_wr32(page + 4, k->title_id);
     nc_kernel_launch_page_restore(k, page);
-    nc_log("xbased-native", "launch: the dashboard's launch data for title %08x (it reads the type unset)",
+    nc_log("xbased-native", "launch: the dashboard's launch data for title %08x",
            k->title_id);
 }
 
