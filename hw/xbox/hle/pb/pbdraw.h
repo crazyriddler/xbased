@@ -154,6 +154,10 @@ void hle_pbd_scanout(void);
  * shows it again as the CPU writes it. A title with a device keeps its own
  * flips. */
 void hle_pbd_cpu_display(uint32_t pa);
+/* Decode thread: the TV encoder's output blanked or back (the title's
+ * AV_OPTION_BLANK_SCREEN): the frame on screen presented again, black while
+ * blanked, as every frame presented meanwhile. */
+void hle_pbd_blank(bool on);
 /* Any thread: guest memory [pa, pa + len) is kept for the next title (a quick
  * reboot): the decode thread writes the images over it back into it when it
  * is next idle. hle_pbd_keep_wait: until those copies are in memory (false:

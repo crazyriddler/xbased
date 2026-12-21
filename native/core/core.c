@@ -31,6 +31,7 @@ void (*nc_crash_hook)(void);
 static NcThread *g_boot;
 static bool g_relaunch;
 static bool g_dashboard;        /* boot the dashboard (nc_core_set_dashboard) */
+static char g_hdd_xbe[512];     /* or this hard disk program, the tray empty too (nc_core_set_hdd_xbe) */
 static char g_loadstate[512];   /* boot into this savestate (nc_core_set_loadstate) */
 static char g_boot_xbe[NC_LAUNCH_PAGE]; /* the disc's program to boot (nc_core_set_xbe; "": default.xbe) */
 static bool g_loaded;
@@ -43,6 +44,12 @@ void nc_core_set_relaunch(bool on)
 void nc_core_set_dashboard(bool on)
 {
     g_dashboard = on;
+}
+
+void nc_core_set_hdd_xbe(const char *path)
+{
+    snprintf(g_hdd_xbe, sizeof(g_hdd_xbe), "%s", path ? path : "");
+    g_dashboard = g_hdd_xbe[0] != 0;
 }
 
 void nc_core_set_xbe(const char *name)
@@ -289,8 +296,12 @@ bool nc_core_boot(NcCore *c, int disc_fd)
         snprintf(c->kernel.image_path, sizeof(c->kernel.image_path), "\\Device\\CdRom0%s", xbe_path);
     }
     if (g_dashboard) {
-        snprintf(xbe_path, sizeof(xbe_path), "%s", NC_DASHBOARD_PATH);
-        snprintf(c->kernel.image_path, sizeof(c->kernel.image_path), "%s", NC_DASHBOARD_PATH);
+        const char *dash = g_hdd_xbe[0] ? g_hdd_xbe : NC_DASHBOARD_PATH;
+        snprintf(xbe_path, sizeof(xbe_path), "%s", dash);
+        snprintf(c->kernel.image_path, sizeof(c->kernel.image_path), "%s", dash);
+        if (g_hdd_xbe[0]) {
+            nc_log("xbased-native", "booting the hard disk's %s", dash);
+        }
     }
     if (g_loadstate[0]) {
         /* a savestate: the XBE it was running (a relaunched title's own, the
@@ -849,6 +860,7 @@ void nc_core_end(NcCore *c, bool relaunch)
     g_loaded = false;
     g_relaunch = false;
     g_dashboard = false;
+    g_hdd_xbe[0] = 0;
     g_loadstate[0] = 0;
     g_boot_xbe[0] = 0;
     memset(c, 0, sizeof(*c));

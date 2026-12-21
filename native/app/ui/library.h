@@ -33,9 +33,7 @@ typedef struct LibGame {
     bool gone, dup;
     bool replaced;          /* its file changed: another entry has it now */
     bool fetch_tried;       /* box art looked for online this run */
-#ifdef XBASED_UWP
     bool fetch_if_none;     /* queued by lib_fetch_all_covers: fetched only if there's no cover yet */
-#endif
     unsigned seen;          /* the scan pass that found it last */
     bool loose;             /* not the library's: the disc in a drive (dash_disc.c), lib_adopt's */
     uint8_t arc_key;        /* a Chihiro game's key: 0 not looked for yet, else 1 + nc_arc_key's (native/arcade/pic.h) */

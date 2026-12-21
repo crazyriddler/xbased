@@ -100,6 +100,7 @@ static struct {
     bool dumped;                        /* the trace dumped (once a run) */
     bool trap_wait;                     /* a software trap until the ISR clears it */
     uint32_t trap_flips;                /* ... the flips counted as it came (pace_flip) */
+    uint32_t trap_starts;               /* ... the display's starts so far (g_starts) */
     int64_t pace_until;                 /* a flip in a trap's handler: no further till then */
     int64_t pace_slot;                  /* ... the last one's slot on the limit's grid */
     uint32_t pace_flips;                /* ... the flips counted by then (g_fl_flips) */
@@ -116,6 +117,8 @@ static struct {
     bool scan_req;                      /* hle_pb_vblank's */
     uint32_t fb_pa;                     /* hle_pb_display_fb's, for the decode thread */
     bool fb_req;
+    bool blank_on;                      /* hle_pb_display_blank's, for the decode thread */
+    bool blank_req;
     uint8_t gamma[3][256];              /* hle_pb_gamma's, for the decode thread */
     bool gamma_req;
     bool gamma_set;                     /* ... once at least (a savestate applies it again) */
@@ -129,6 +132,7 @@ static struct {
 } g_pb;
 
 static uint32_t g_fl_flips;             /* flips so far (hle_pb_flip_read) */
+static uint32_t g_starts;               /* the display moved to other memory so far (hle_pb_display_start) */
 static int64_t g_trap_flip_ns;          /* the last flip a trap's handler did (hle_pb_flips_in_traps) */
 
 /* The report gate on (g_sc_gate, XBASED_HLE_PB_VISGATE), and the report
@@ -172,7 +176,9 @@ void hle_pb_display_start(uint32_t pa)
     if (!g_pb.on) {
         return;
     }
-    __atomic_store_n(&g_pb.disp_pa, pa, __ATOMIC_RELAXED);
+    if (__atomic_exchange_n(&g_pb.disp_pa, pa, __ATOMIC_RELAXED) != pa) {
+        __atomic_add_fetch(&g_starts, 1, __ATOMIC_RELEASE);     /* (a trap's handler's: pace_flip) */
+    }
     if (hle_pbd_flip_due()) {
         /* now, before the increment that follows takes the swap: the decode
          * thread may see the start after that */
@@ -189,6 +195,16 @@ void hle_pb_display_fb(uint32_t pa)
     }
     __atomic_store_n(&g_pb.fb_pa, pa, __ATOMIC_RELAXED);
     __atomic_store_n(&g_pb.fb_req, true, __ATOMIC_RELEASE);
+    hle_pb_kick();
+}
+
+void hle_pb_display_blank(bool on)
+{
+    if (!g_pb.on) {
+        return;
+    }
+    __atomic_store_n(&g_pb.blank_on, on, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_pb.blank_req, true, __ATOMIC_RELEASE);
     hle_pb_kick();
 }
 
@@ -1016,6 +1032,7 @@ static int count_method(void *opaque, unsigned subch, uint32_t m, uint32_t v)
         hle_host_gpu_reg_mask(NV_PGRAPH_INTR, PGRAPH_INTR_ERROR, PGRAPH_INTR_ERROR);
         g_pb.trap_wait = true;
         g_pb.trap_flips = __atomic_load_n(&g_fl_flips, __ATOMIC_ACQUIRE);
+        g_pb.trap_starts = __atomic_load_n(&g_starts, __ATOMIC_ACQUIRE);
         g_trel.held = g_pb.p.dma_base + g_pb.p.get;
         g_trel.pending = true;
         g_pb.traps++;
@@ -1138,7 +1155,11 @@ static bool dma_object(uint32_t *base, uint32_t *limit, uint32_t *inst)
  * options allow after the last (hle_host_flip_min_ns: a vblank at Original,
  * the limit when lifted), on a grid of it while frames keep up, as a GPU
  * that slow would: the guest's D3D waits on it as on the console's. A flip
- * that comes later than that (a frame that took longer) holds nothing. */
+ * that comes later than that (a frame that took longer) holds nothing.
+ * A handler that points the display at the frame and leaves the flip
+ * counters alone flips too: the D3D built into Cerbios's boot animation
+ * (#819, D3D8 8008) flipped so at 320 to 480 a second, its logo, timed by
+ * frames, over in a third of a second instead of six. */
 /* A flip later than its slot keeps the grid: it is on the slot it came in
  * (its picture due there, the presenter's lead covering the rest) when that
  * is less than half the pace behind it, else on the next. From where it came
@@ -1201,6 +1222,9 @@ static void consume_pass(void)
     if (__atomic_exchange_n(&g_pb.fb_req, false, __ATOMIC_ACQ_REL)) {
         hle_pbd_cpu_display(__atomic_load_n(&g_pb.fb_pa, __ATOMIC_RELAXED));
     }
+    if (__atomic_exchange_n(&g_pb.blank_req, false, __ATOMIC_ACQ_REL)) {
+        hle_pbd_blank(__atomic_load_n(&g_pb.blank_on, __ATOMIC_RELAXED));
+    }
     if (__atomic_exchange_n(&g_pb.scan_req, false, __ATOMIC_ACQ_REL)) {
         hle_pbd_scanout();
     }
@@ -1221,7 +1245,8 @@ static void consume_pass(void)
         }
         g_pb.trap_wait = false;
         hle_host_gpu_trace(HLE_GTR_RESUME, 1);
-        if (__atomic_load_n(&g_fl_flips, __ATOMIC_ACQUIRE) != g_pb.trap_flips) {
+        if (__atomic_load_n(&g_fl_flips, __ATOMIC_ACQUIRE) != g_pb.trap_flips ||
+            __atomic_load_n(&g_starts, __ATOMIC_ACQUIRE) != g_pb.trap_starts) {
             pace_flip();                            /* its handler flipped */
             __atomic_store_n(&g_trap_flip_ns, hle_now_ns(), __ATOMIC_RELAXED);
         }

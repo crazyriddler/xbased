@@ -175,6 +175,13 @@ static void lows(void)
 
 void nc_osd_tick(uint64_t presented)
 {
+    /* a run's display counts its frames from 0 (hle_disp_run_end): the last
+     * run's count kept here, the next game's frames weren't counted until
+     * they passed it, 0 shown for minutes (one process since 1.4.0, #823) */
+    if (presented < g_seen) {
+        g_seen = presented;
+        g_last_ns = 0;
+    }
     if (!g_level) {
         g_seen = presented;
         return;

@@ -9,7 +9,8 @@
  *
  * Settings (xbased.ini): touch=auto (in the games and the menus), game (the
  * games only), menus (the menus only), off; touch.opacity=10..100 (60);
- * touch.vibrate=1 (0: the phone still);
+ * touch.vibrate=1 (the device's vibrator while it plays), always (with any
+ * controller too), 0 (the device still);
  * touch.layout=<name>:<x>,<y>,<size>;...
  * as the editor left it (each control's offset from its place, in 720ths
  * of the screen's height, and its size in percent).
@@ -23,8 +24,11 @@
 #include <stdbool.h>
 
 /* the settings above, read again (the game's start, the in-game menu's close);
- * vibrate: the phone shaking with player 1's rumble while the controller shows */
-void touch_config(const char *mode, int opacity, const char *layout, bool vibrate);
+ * vibrate: touch.vibrate's value (NULL: 1) */
+void touch_config(const char *mode, int opacity, const char *layout, const char *vibrate);
+/* touch.vibrate=always: the device's vibrator takes player 1's rumble
+ * whatever controller plays (#836) */
+bool touch_vibrate_always(void);
 /* the player it plays now (im_touch_player), -1 none */
 void touch_set_player(int p);
 /* the menus' screens (true) or the game (false): where touch= has it shown;
@@ -42,8 +46,9 @@ bool touch_event(const SDL_Event *e);
 void touch_pad(NcPadState *s);
 /* the overlay's frame (ui_begin done): the controls, or the editor */
 void touch_draw(void);
-/* player 1's rumble (the strengths sent to a controller): the phone's
- * vibrator while the touch controller is the one played */
+/* a player's rumble (the strengths sent to a controller): the device's
+ * vibrator, the touch controller's player's while it shows, player 1's on
+ * touch.vibrate=always (one player's a frame) */
 void touch_rumble(uint16_t l, uint16_t r);
 /* every finger let go, as if lifted: a menu that takes the screen (its
  * fingers' lifts go to it) */

@@ -44,6 +44,10 @@ void nc_core_set_relaunch(bool on);
 /* The next boot is the dashboard's (C:\xboxdash.xbe), with no disc: the app's
  * Dashboard, where Xbox Live accounts are made. */
 void nc_core_set_dashboard(bool on);
+/* The next boot is the hard disk's program at path (an Xbox path,
+ * \Device\Harddisk0\PartitionN\...), with no disc, as the dashboard's:
+ * the boot animation before a game (#819). NULL or "": none. */
+void nc_core_set_hdd_xbe(const char *path);
 
 /* Runs the guest until it stops; logs its summary. */
 void nc_core_run(NcCore *c);

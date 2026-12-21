@@ -420,7 +420,7 @@ static void test_preamble_slots(void)
             }
             HT_CHECK(hle_psh_glsl(&k, buf, sizeof(buf), NULL) > 0);
             dump(yuv ? "psh_slots_yuv" : "psh_slots");
-            const char *samp = strstr(buf, "vec4 samp(uint s, vec2 uv) {"), *samp3 = at(samp, "vec4 samp3(");
+            const char *samp = strstr(buf, "vec4 samp1(uint s, vec2 uv) {"), *samp3 = at(samp, "vec4 samp3(");
             const char *dmap = at(samp3, "vec3 dmap(uint m, vec4 c) {"), *sgn8 = at(dmap, "vec2 sgn8(");
             const char *mn = at(sgn8, "void main() {");
             HT_CHECK(samp && samp3 && dmap && sgn8 && mn);

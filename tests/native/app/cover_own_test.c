@@ -27,6 +27,7 @@ NcGdrom *nc_gdrom_open(const char *path) { (void)path; return NULL; }
 void nc_gdrom_close(NcGdrom *g) { (void)g; }
 UiTex *ui_texture_rgba(const uint8_t *rgba, int w, int h) { (void)rgba; (void)w; (void)h; return NULL; }
 void ui_texture_free(UiTex *t) { (void)t; }
+double ui_time(void) { return 0; }
 void xd_clean_name(const char *path, char *out, size_t n) { snprintf(out, n, "%s", path); }
 void xd_free_game(XdGame *g) { (void)g; }
 bool xd_is_arcade(const XdGame *g) { (void)g; return false; }

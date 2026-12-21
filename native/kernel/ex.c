@@ -1014,6 +1014,7 @@ static uint64_t AvSetSavedDataAddress(NcKernel *k, NcFrame *f, const uint32_t *a
 }
 
 #define AV_QUERY_AV_CAPABILITIES 6u
+#define AV_OPTION_BLANK_SCREEN   9u
 #define AV_STANDARD_MASK         0x00000F00u
 #define AV_REFRESH_MASK          0x00C00000u
 
@@ -1064,6 +1065,9 @@ static uint64_t AvSendTVEncoderOption(NcKernel *k, NcFrame *f, const uint32_t *a
     if (!(g_tv_option_logged & (1u << (a[1] & 31)))) {
         g_tv_option_logged |= 1u << (a[1] & 31);
         nc_log("xbased-native", "av: TV encoder option %u param %08x -> %08x", a[1], a[2], r);
+    }
+    if (a[1] == AV_OPTION_BLANK_SCREEN) {
+        nc_dev_nv2a_display_blank(a[2] != 0);
     }
     if (a[3]) {
         nc_vm_wr32(k->vm, a[3], r);
@@ -1159,6 +1163,9 @@ void nc_kernel_av_title_scan(NcKernel *k, NcFrame *f)
 static uint64_t AvSetDisplayMode(NcKernel *k, NcFrame *f, const uint32_t *a)
 {
     nc_log("xbased-native", "av: display mode %08x format %08x pitch %u fb %08x", a[2], a[3], a[4], a[5]);
+    /* a mode set turns the output on, blanked or not (D3D turns it on right
+     * after the call anyway) */
+    nc_dev_nv2a_display_blank(false);
     if (a[2]) {
         /* AV mode bit 30: the 50 Hz modes (PAL 576-line timings, as
          * 0x58030314 is); the 480-line, 480p and HD modes are 60 Hz. A VGA

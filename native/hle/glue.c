@@ -181,6 +181,10 @@ void nc_hle_stop(void)
 void nc_hle_end(void)
 {
     if (!g_booted) {
+        /* a boot that failed before the GPU's: its reason gone with the
+         * run, as a booted one's below (the next run's fall showed it) */
+        memset(g_fatal, 0, sizeof(g_fatal));
+        g_fatal_kind = NC_FATAL_NONE;
         return;
     }
     nc_hle_stop();

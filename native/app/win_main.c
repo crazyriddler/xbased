@@ -110,7 +110,7 @@
 static void touch_reload(const Config *global)
 {
     touch_config(cfg_get(global, "touch"), cfg_int(global, "touch.opacity", 60), cfg_get(global, "touch.layout"),
-                 cfg_bool(global, "touch.vibrate", true));
+                 cfg_get(global, "touch.vibrate"));
 }
 #endif
 void nc_audio_set_paused(bool on);
@@ -453,6 +453,37 @@ static void on_hangup(int sig)
 }
 #endif
 
+#if defined(_WIN32) && !defined(XBASED_UWP)
+/* The GPU's device made on a thread of its own while SDL starts, and the
+ * window's swapchain while the dashboard makes its first frame: Vulkan's
+ * instance took 160 ms here, the device 50 and the back end 70, after SDL's
+ * 140, and the driver's swapchain 190 more, all before the dashboard's
+ * first picture (#831). Windows only: elsewhere the instance and the
+ * surface take part of SDL's window system. */
+static struct {
+    pthread_t t;
+    bool on, ok;
+    char why[512];
+} g_gpu_early;
+
+static void *gpu_early_thread(void *arg)
+{
+    (void)arg;
+    g_gpu_early.ok = nc_hle_gpu_init(g_gpu_early.why, sizeof(g_gpu_early.why));
+    return NULL;
+}
+
+/* both done (before their answers are used, or the process ends) */
+static void gpu_early_wait(void)
+{
+    if (g_gpu_early.on) {
+        pthread_join(g_gpu_early.t, NULL);
+        g_gpu_early.on = false;
+    }
+    nc_present_prepare_wait();
+}
+#endif
+
 /* xbased closes: the shaders built since their last write written, then
  * the process ends at once. On Windows ExitProcess would first run every
  * DLL's detach (the GPU driver's, the gamepads', the audio's) with the
@@ -461,6 +492,9 @@ static void on_hangup(int sig)
  * TerminateProcess skips that. */
 static _Noreturn void app_exit(int code)
 {
+#if defined(_WIN32) && !defined(XBASED_UWP)
+    gpu_early_wait();
+#endif
     nc_hle_save_caches();
 #ifdef XBASED_UWP
     dash_save_wait();       /* the settings the in-game menu saved: written */
@@ -1413,8 +1447,8 @@ static void update_pads(bool focused)
             forced_wk = forced ? wk : -1;
         }
 #ifdef __ANDROID__
-        if ((int)i == touch_p) {
-            touch_rumble(l, r);     /* (the phone's own while its touch controller plays) */
+        if ((int)i == (touch_vibrate_always() ? 0 : touch_p)) {
+            touch_rumble(l, r);     /* (the device's own: while its touch controller plays, or always, #836) */
         }
 #endif
         SDL_Gamepad *rp = pad ? pad : player_pad((int)i);
@@ -1492,9 +1526,11 @@ static void *save_thread(void *arg)
     return NULL;
 }
 
+static char g_bootanim[512];    /* (below: the boot animation's run) */
+
 static void save_state(int slot)
 {
-    if (SDL_GetAtomicInt(&g_core_state) != 1 || !hle_pb_active()) {
+    if (g_bootanim[0] || SDL_GetAtomicInt(&g_core_state) != 1 || !hle_pb_active()) {
         nc_log("xbased-app", "savestate: not available now");
         SDL_SetAtomicInt(&g_saved_slot, -1);
         return;
@@ -1521,6 +1557,10 @@ static void saves_finish(void)
 
 static void load_state(int slot)
 {
+    if (g_bootanim[0]) {
+        nc_log("xbased-app", "savestate %d: not during the boot animation", slot);
+        return;
+    }
     saves_finish();
     char path[MAX_PATH * 2], opt[MAX_PATH * 2 + 16];
     state_path(slot, path, sizeof(path));
@@ -1561,7 +1601,7 @@ static void *reload_thread(void *arg)
 
 static void reload_start(const char *why)
 {
-    if (g_online || SDL_GetAtomicInt(&g_core_state) != 1 || !hle_pb_active()) {
+    if (g_online || g_bootanim[0] || SDL_GetAtomicInt(&g_core_state) != 1 || !hle_pb_active()) {
         nc_log("xbased-app", "%s: at the next start (no state can be taken now)", why);
         return;
     }
@@ -2471,7 +2511,6 @@ static void apply_cfg(const Config *global, const Config *game, bool sound)
     live_apply(global, game);
     const Config *pick[3] = {game, global, cfg_base()};
     int crop[4] = {0, 0, 0, 0};     /* left, right, top, bottom: none unless set (a game's back to "global" leaves none) */
-    bool smooth2d = true;           /* (#657) */
     const char *crt = "0", *sig = "off";
     int fps_level = -1;             /* (the counter's level once, the game's over the global one) */
     int bfi = 0;
@@ -2502,9 +2541,6 @@ static void apply_cfg(const Config *global, const Config *game, bool sound)
         }
         if ((v = cfg_get(c, "fxaa"))) {
             nc_present_set_fxaa(atoi(v) != 0);
-        }
-        if ((v = cfg_get(c, "smooth2d"))) {
-            smooth2d = atoi(v) != 0;
         }
         if ((v = cfg_get(c, "upscale"))) {
             nc_present_set_upscale(nc_upscale_from_name(v));
@@ -2550,7 +2586,6 @@ static void apply_cfg(const Config *global, const Config *game, bool sound)
      * and the default's on and then the ini's off made the swapchain again
      * every frame, the menu seconds behind on the Steam Deck (#818) */
     hle_present_set_vsync(vsync);
-    nc_present_set_smooth2d(smooth2d);
     presets_set(crt, sig, bfi);
     if (fps_level >= 0) {
         nc_osd_set_level(fps_level);
@@ -3038,7 +3073,7 @@ static const char k_usage[] =
     "  fullscreen=0|1       start in a window or full screen\n"
     "  scale=N              internal resolution (1 to 8)\n"
     "  aspect=auto|4:3|16:9|stretch\n"
-    "  upscale=bilinear|fsr|nearest|integer, fxaa=0|1, smooth2d=0|1, crt=N\n"
+    "  upscale=bilinear|fsr|nearest|integer, fxaa=0|1, crt=N\n"
     "  downsample=0|1|2|4   the picture averaged to the console's resolution (times N) first\n"
     "  shaders=hybrid|async|sync\n"
     "  uncap, fpscap=N      the frame rate lifted, up to N a second\n"
@@ -3380,6 +3415,60 @@ static bool opt_cmdline(const char *word)
     return false;
 }
 
+/* The boot animation (#819, bootanim=1): a modded console's, the program
+ * Cerbios plays as the console starts (C:\BootAnims\Xbox\BootAnim.xbe on
+ * the hard disk, or the one C:\Cerbios.ini names: dash_bootanim_find), run
+ * as a game's session starts, with the tray empty, as the BIOS runs it
+ * before the disc. Its run over (its own end, a relaunch it asks for, a boot
+ * that fails, or a minute gone) the game boots from a black screen, as a
+ * restart boots it. Off, nothing of it runs but the option's look in the
+ * run's options; on with no animation there, a look for its file. Not
+ * before a savestate, a title's relaunch, the Xbox dashboard or a Chihiro
+ * game. */
+/* g_bootanim (above, by the savestates): this run is the animation's, its XBE's Xbox path */
+static bool g_after_anim;       /* this run the game's after it (the log's line) */
+
+static void hdd_dir(char *out, size_t n)
+{
+    const char *hv = opt_value("hdd");
+    if (hv) {
+        snprintf(out, n, "%s", hv);
+    } else {
+        snprintf(out, n, "%shdd", g_data_dir);
+    }
+}
+
+static void bootanim_take(const char *disc)
+{
+    g_bootanim[0] = 0;
+    const char *v = opt_value("bootanim");
+    if (!v || !strcmp(v, "0") || !disc || !strcmp(disc, "none") || opt_flag("relaunch") || opt_value("loadstate")) {
+        return;
+    }
+    char hdd[1024], x[sizeof(g_bootanim)];
+    hdd_dir(hdd, sizeof(hdd));
+    if (!dash_bootanim_find(hdd, x, sizeof(x))) {
+        nc_log("xbased-app", "boot animation: none on the hard disk (Cerbios 3's E:\\Cerbios\\BootAnims, "
+               "Cerbios 2's C:\\BootAnims)");
+        return;
+    }
+    if (!nc_nbd_is_uri(disc)) {
+        /* (a drive's or a network drive's disc is an Xbox one) */
+        char drive[1024];
+        if (!nc_gdox_marker_id(disc, drive, sizeof(drive))) {
+            XdGame g;
+            const bool arcade = xd_read_game(disc, &g) && xd_is_arcade(&g);
+            xd_free_game(&g);
+            if (arcade) {
+                nc_log("xbased-app", "boot animation: not before a Chihiro game");
+                return;
+            }
+        }
+    }
+    snprintf(g_bootanim, sizeof(g_bootanim), "%s", x);
+    nc_log("xbased-app", "---- the boot animation %s, then the game", g_bootanim);
+}
+
 /* One run of the game: its options, its disc, the core booted on its own
  * thread, the window's loop until the run ends (g_next), then the run's
  * end (run_end). again: the session's run before went on into this one
@@ -3393,10 +3482,17 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
     run_args();
     if (again) {
         nc_log("xbased-app", "---- started again (%s)",
-               opt_flag("relaunch") ? "the title's relaunch" : opt_value("loadstate") ? "a state loaded" : "a restart");
+               g_after_anim ? "the game, after its boot animation" : opt_flag("relaunch") ? "the title's relaunch"
+               : opt_value("loadstate") ? "a state loaded" : "a restart");
     }
+    g_after_anim = false;
+    g_bootanim[0] = 0;
+    if (!again && !xbox_dash) {
+        bootanim_take(disc);
+    }
+    const bool anim = g_bootanim[0] != 0;   /* this run the boot animation's: no disc, as the dashboard's */
     static char nbd_marker[MAX_PATH + 32];
-    if (!xbox_dash && nc_nbd_is_uri(disc)) {
+    if (!xbox_dash && !anim && nc_nbd_is_uri(disc)) {
         /* an NBD server's image (nbd://host:port/export: GDOX's drive, #236):
          * the disc is a marker file naming it, which every opening of the
          * disc reads to share the one connection (core/nbd_image.h) */
@@ -3408,7 +3504,7 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
         nc_log("xbased-app", "disc from %s", disc);
         disc = nbd_marker;
     }
-    if (!xbox_dash) {
+    if (!xbox_dash && !anim) {
         snprintf(g_disc, sizeof(g_disc), "%s", disc);
         {
             /* a folder with an ISO attacher's default.xbe beside the game's
@@ -3462,12 +3558,7 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
 #endif
     }
     char hdd[1024];
-    const char *hv = opt_value("hdd");
-    if (hv) {
-        snprintf(hdd, sizeof(hdd), "%s", hv);
-    } else {
-        snprintf(hdd, sizeof(hdd), "%shdd", g_data_dir);
-    }
+    hdd_dir(hdd, sizeof(hdd));
     make_hdd(hdd);
     {
         /* cache.clear=1: the cache partitions emptied before each game, as
@@ -3478,7 +3569,7 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
          * files copied after the briefing, its mission hung without them,
          * #675) */
         const char *cc = opt_value("cache.clear");
-        if (cc && strcmp(cc, "0") && !opt_flag("relaunch")) {
+        if (cc && strcmp(cc, "0") && !opt_flag("relaunch") && !anim) {
             const int n = cfg_clear_game_cache(hdd);
             nc_log("xbased-app", "game cache (partitions 3 to 5) cleared: %d file(s) removed", n < 0 ? 0 : n);
         }
@@ -3500,7 +3591,8 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
             g_online = true;
         }
     }
-    if (g_online) {
+    if (g_online || anim) {
+        /* (the boot animation: as it is, the game's frame rate and patches for the game) */
         int dropped = 0;
         for (int i = 0; i < g_nargs; i++) {
             char *a = g_args[i];
@@ -3510,8 +3602,10 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
                 dropped++;
             }
         }
-        nc_log("xbased-app", "online mode: original frame rate and speed, no patches, mods or cheats (%d settings "
-               "left out)", dropped);
+        if (g_online) {
+            nc_log("xbased-app", "online mode: original frame rate and speed, no patches, mods or cheats (%d settings "
+                   "left out)", dropped);
+        }
     }
     HleCalib cal = {0};     /* the picture's calibration (#692): the global values, then the game's */
     for (int i = 0; i < g_nargs; i++) {
@@ -3566,8 +3660,6 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
             nc_present_set_crop(g_crop[0], g_crop[1], g_crop[2], g_crop[3]);
         } else if (!strncmp(a, "fxaa=", 5)) {
             nc_present_set_fxaa(atoi(a + 5) != 0);
-        } else if (!strncmp(a, "smooth2d=", 9)) {
-            nc_present_set_smooth2d(atoi(a + 9) != 0);
         } else if (!strncmp(a, "upscale=", 8)) {
             nc_present_set_upscale(nc_upscale_from_name(a + 8));
         } else if (!strncmp(a, "downsample=", 11)) {
@@ -3635,12 +3727,13 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
     nc_present_set_widescreen_patch(!g_online && nc_win_mods_widescreen());
     nc_log("xbased-app", "native core: disc %s, hdd %s%s", g_disc, hdd, opt.uncap ? ", frame rate uncapped" : "");
 
-    const char *title = strrchr(g_disc, '\\');
-    const char *title2 = strrchr(g_disc, '/');
+    const char *shown = anim ? disc : g_disc;  /* (the animation's run: the game's name already) */
+    const char *title = strrchr(shown, '\\');
+    const char *title2 = strrchr(shown, '/');
     title = title2 > title ? title2 : title;
     char wtitle[512];
     snprintf(wtitle, sizeof(wtitle), "xbased - %s",
-             xbox_dash ? "Xbox Dashboard" : g_drive_title[0] ? g_drive_title : title ? title + 1 : g_disc);
+             xbox_dash ? "Xbox Dashboard" : g_drive_title[0] ? g_drive_title : title ? title + 1 : shown);
     SDL_SetWindowTitle(win, wtitle);
     window_fullscreen(win);
 #ifdef __ANDROID__
@@ -3660,6 +3753,9 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
 #ifndef XBASED_UWP
     nc_ram_image_want(g_loadram && !g_real_drive);
 #endif
+    if (anim) {
+        nc_core_set_hdd_xbe(g_bootanim);
+    }
     nc_core_fault_install(&g_core);     /* (the handlers once a process; the run's core each run) */
     pthread_attr_t attr;
     pthread_attr_init(&attr);
@@ -3671,6 +3767,7 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
     bool paused = false, minimized = false, focused = true, told = false;
     uint64_t raise_at = 0;
     (void)raise_at;
+    const uint64_t run_t0 = SDL_GetTicks();
     while (!g_next.kind) {
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
@@ -3992,6 +4089,14 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
             break;
         }
         const int state = SDL_GetAtomicInt(&g_core_state);
+        if (anim && (state < 0 || SDL_GetTicks() - run_t0 - paused_total() > 60000)) {
+            /* the animation over: its own end (a quit or a relaunch), a boot
+             * that failed (the log says why), or still on after a minute */
+            nc_log("xbased-app", "boot animation: %s", state >= 0 ? "still on after a minute" :
+                   g_core.kernel.quit || g_core.kernel.relaunch ? "over" : "it couldn't run");
+            run_next(NEXT_AGAIN, NULL);
+            break;
+        }
         if (state < 0) {
             if (g_core.kernel.relaunch) {
                 run_next(NEXT_AGAIN, "relaunch");
@@ -4039,6 +4144,10 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
     }
     nc_log("xbased-app", "native core: the run ends");
     run_end();
+    if (anim && g_next.kind == NEXT_AGAIN) {
+        hle_disp_blank();       /* (the animation's last picture off: the game from black) */
+        g_after_anim = true;
+    }
 #ifdef XBASED_DEVCTL
     nc_leak_run_end(g_data_dir, wtitle);
 #endif
@@ -4093,6 +4202,28 @@ static void game_window_size(int *w, int *h)
     *h = ch;
 }
 
+/* The GPU's caches (shaders, pipelines) beside the hard disk's folder, the
+ * settings' (a game's own hdd= keeps them there too): the GPU reads where
+ * they are as its device is made */
+static void gpu_base(void)
+{
+    static bool done;
+    if (done) {
+        return;
+    }
+    done = true;
+    const char *hv = opt_value("hdd");
+    char base[1100];
+    if (hv) {
+        snprintf(base, sizeof(base), "%s/../hle", hv);
+    } else {
+        snprintf(base, sizeof(base), "%shle", g_data_dir);
+    }
+    mkdir(base, 0775);
+    setenv("XBASED_NATIVE_BASE", base, 1);
+    shader_cache_by_version(base);
+}
+
 /* The one window, the dashboard's and every game's, and its presenter:
  * the game's pictures and, over them, the interface (the dashboard, the
  * in-game menu, the transitions, the notices) as its overlay. */
@@ -4145,21 +4276,7 @@ static SDL_Window *window_up(bool game)
     SDL_GetWindowSizeInPixels(win, &pw, &ph);
     g_nw.width = pw;
     g_nw.height = ph;
-    {
-        /* the GPU's caches (shaders, pipelines) beside the hard disk's
-         * folder, the settings' (a game's own hdd= keeps them there too):
-         * the GPU reads where they are as its device is made */
-        const char *hv = opt_value("hdd");
-        char base[1100];
-        if (hv) {
-            snprintf(base, sizeof(base), "%s/../hle", hv);
-        } else {
-            snprintf(base, sizeof(base), "%shle", g_data_dir);
-        }
-        mkdir(base, 0775);
-        setenv("XBASED_NATIVE_BASE", base, 1);
-        shader_cache_by_version(base);
-    }
+    gpu_base();
 #ifdef __ANDROID__
     {
         /* a GPU driver of the user's own (gpu_driver.h): the device is made
@@ -4173,10 +4290,25 @@ static SDL_Window *window_up(bool game)
      * draw through them */
     char fonts[MAX_PATH + 16], why[512] = "";
     snprintf(fonts, sizeof(fonts), "%sfonts/", g_exe_dir);
-    if (!nc_hle_gpu_init(why, sizeof(why))) {
+    bool gpu;
+#if defined(_WIN32) && !defined(XBASED_UWP)
+    if (g_gpu_early.on) {
+        gpu_early_wait();
+        gpu = g_gpu_early.ok;
+        snprintf(why, sizeof(why), "%s", g_gpu_early.why);
+    } else
+#endif
+    {
+        gpu = nc_hle_gpu_init(why, sizeof(why));
+    }
+    if (!gpu) {
         nc_log("xbased-app", "no GPU device: %s; the dashboard on a renderer of its own, no game can run", why);
     } else if (!nc_present_init() || !ui_init_overlay(fonts, ov_present, ov_size)) {
         nc_log("xbased-app", "no presenter: the dashboard on a renderer of its own, no game can run");
+    } else {
+#if defined(_WIN32) && !defined(XBASED_UWP)
+        nc_present_prepare_start(&g_nw);
+#endif
     }
     return win;
 }
@@ -4313,6 +4445,10 @@ int main(int argc, char *argv[])
 #endif
     nc_win_mods_cleanup(g_exe_dir);     /* what an update took away (win_mods.h) */
     xb_game_register();                 /* Windows' Game Mode for xbased (win_game.h, #737) */
+#if defined(_WIN32) && !defined(XBASED_UWP)
+    gpu_base();
+    g_gpu_early.on = pthread_create(&g_gpu_early.t, NULL, gpu_early_thread, NULL) == 0;
+#endif
 
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
 #ifdef XBASED_UWP
@@ -4359,6 +4495,9 @@ int main(int argc, char *argv[])
 #endif
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         fatal_box("xbased", SDL_GetError());
+#if defined(_WIN32) && !defined(XBASED_UWP)
+        gpu_early_wait();
+#endif
         return 1;
     }
 #ifndef _WIN32

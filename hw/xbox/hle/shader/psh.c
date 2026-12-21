@@ -274,7 +274,7 @@ static void shadow_sample(Buf *b, const HlePshKey *k, unsigned s, bool project3d
         return;
     }
     const char *r = project3d ? "clamp(pq.z, 0.0, m)" : "0.0";
-    put(b, "  vec4 t%u;\n  { uint ti = pc.tex[%u] & 0xFFFFu, si = (pc.tex[%u] >> 16) & 0x7FFFu;\n"
+    put(b, "  vec4 t%u;\n  { uint ti = pc.tex[%u] & 0xFFFFu, si = (pc.tex[%u] >> 16) & 0x0FFFu;\n"
            "    vec3 pq = nvproj(vTex%u);\n"
            "    vec2 uv = pq.xy;\n", s, s, s, s);
     if (*rect_text(k)) {
@@ -455,7 +455,7 @@ size_t hle_psh_glsl(const HlePshKey *k, char *buf, size_t cap, unsigned *unsuppo
                 "  return vec4(bil(c[0], w), bil(c[1], w), bil(c[2], w), bil(c[3], w));\n"
                 "}\n"
                 "vec4 samps(uint s, vec2 uv, vec4 f, bvec4 m, bool pt) {\n"
-                "  uint ti = pc.tex[s] & 0xFFFFu, si = (pc.tex[s] >> 16) & 0x7FFFu;\n"
+                "  uint ti = pc.tex[s] & 0xFFFFu, si = (pc.tex[s] >> 16) & 0x0FFFu;\n"
                 "%s"
                 "  if ((pc.flags & (1u << s)) != 0u)\n"
                 "    uv /= vec2(textureSize(sampler2D(uTex2D[nonuniformEXT(ti)], uSmp[0]), 0)) /\n"
@@ -535,18 +535,21 @@ size_t hle_psh_glsl(const HlePshKey *k, char *buf, size_t cap, unsigned *unsuppo
             HLE_NVPROJ_GLSL
             HLE_NEAREST_DIR_GLSL
             "%s%s"
+            HLE_CONV_GLSL
             /* Xbox linear (non-swizzled) textures use texel coordinates */
-            "vec4 samp(uint s, vec2 uv) {\n"
-            "  uint ti = pc.tex[s] & 0xFFFFu, si = (pc.tex[s] >> 16) & 0x7FFFu;\n"
+            "vec4 samp1(uint s, vec2 uv) {\n"
+            "  uint ti = pc.tex[s] & 0xFFFFu, si = (pc.tex[s] >> 16) & 0x0FFFu;\n"
             "%s"
             "  if ((pc.flags & (1u << s)) != 0u)\n"
             "    uv /= vec2(textureSize(sampler2D(uTex2D[nonuniformEXT(ti)], uSmp[0]), 0)) /\n"
             "          ((pc.flags & (256u << s)) != 0u ? float(pc.flags >> 24) : 1.0);\n"
             HLE_NEAREST_GLSL("ti")
+            HLE_CONV_CALL_GLSL("ti", "si", "s", "uv")
             "  return texture(sampler2D(uTex2D[nonuniformEXT(ti)], uSmp[nonuniformEXT(si)]), uv);\n"
             "}\n"
+            HLE_SAMP4_GLSL("samp", "samp1")
             "vec4 samp3(uint s, vec3 uvw) {\n"
-            "  uint ti = pc.tex[s] & 0xFFFFu, si = (pc.tex[s] >> 16) & 0x7FFFu;\n"
+            "  uint ti = pc.tex[s] & 0xFFFFu, si = (pc.tex[s] >> 16) & 0x0FFFu;\n"
             "  return texture(sampler3D(uTex3D[nonuniformEXT(ti)], uSmp[nonuniformEXT(si)]), "
             "uvw);\n"
             "}\n"
@@ -558,7 +561,7 @@ size_t hle_psh_glsl(const HlePshKey *k, char *buf, size_t cap, unsigned *unsuppo
              * to the frame's, which a later pass reads: 0 there hid him. */
             "vec4 sampc(uint s, vec3 dir) {\n"
             "  if (dir == vec3(0.0)) return vec4(0.0, 0.0, 0.0, 1.0);\n"
-            "  uint ti = pc.tex[s] & 0xFFFFu, si = (pc.tex[s] >> 16) & 0x7FFFu;\n"
+            "  uint ti = pc.tex[s] & 0xFFFFu, si = (pc.tex[s] >> 16) & 0x0FFFu;\n"
             "  return texture(samplerCube(uTexCube[nonuniformEXT(ti)], uSmp[nonuniformEXT(si)]), "
             "dir);\n"
             "}\n"
@@ -616,7 +619,7 @@ size_t hle_psh_glsl(const HlePshKey *k, char *buf, size_t cap, unsigned *unsuppo
             "  return vec2(d.z > 0.0 ? d.x : -d.x, d.y) / a.z;\n"
             "}\n"
             "vec4 samp2(uint s, vec2 uv) {\n"
-            "  uint ti = pc.tex[s] & 0xFFFFu, si = (pc.tex[s] >> 16) & 0x7FFFu;\n"
+            "  uint ti = pc.tex[s] & 0xFFFFu, si = (pc.tex[s] >> 16) & 0x0FFFu;\n"
             "  return texture(sampler2D(uTex2D[nonuniformEXT(ti)], uSmp[nonuniformEXT(si)]), uv);\n"
             "}\n" : "",
         /* the colour key's test (color_key), in the shaders that have one */
@@ -628,7 +631,7 @@ size_t hle_psh_glsl(const HlePshKey *k, char *buf, size_t cap, unsigned *unsuppo
         cyl_decl,
         k->two_side ? "  vec4 v0 = gl_FrontFacing ? vDiffuse : vBack0, v1 = gl_FrontFacing ? vSpecular : vBack1;\n"
                     : "  vec4 v0 = vDiffuse, v1 = vSpecular;\n",
-        k->two_d ? "  vec4 vTex0 = unsnap(vTex0i), vTex1 = unsnap(vTex1i), vTex2 = unsnap(vTex2i);\n"
+        k->two_d ? "  tri2d();\n  vec4 vTex0 = unsnap(vTex0i), vTex1 = unsnap(vTex1i), vTex2 = unsnap(vTex2i);\n"
                  : "  vec4 vTex0 = vTex0i, vTex1 = vTex1i, vTex2 = vTex2i;\n",
         k->point_sprite ? "vec4(gl_PointCoord, 1.0, 1.0)" : k->two_d ? "unsnap(vTex3i)" : "vTex3i");
     for (unsigned s = 0; s < 4 && cyl_n; s++) {
@@ -808,7 +811,7 @@ size_t hle_psh_glsl(const HlePshKey *k, char *buf, size_t cap, unsigned *unsuppo
                 break;
             }
             put(&b, "  vec4 t%u;\n"
-                    "  { uint ti = pc.tex[%u] & 0xFFFFu, si = (pc.tex[%u] >> 16) & 0x7FFFu;\n"
+                    "  { uint ti = pc.tex[%u] & 0xFFFFu, si = (pc.tex[%u] >> 16) & 0x0FFFu;\n"
                     "    t%u = texture(sampler2D(uTex2D[nonuniformEXT(ti)], "
                     "uSmp[nonuniformEXT(si)]), %s.%s); }\n",
                 s, s, s, s, tex_in(k, in, tn), m == HLE_PST_DPNDNT_AR ? "ar" : "gb");

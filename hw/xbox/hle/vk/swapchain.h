@@ -38,6 +38,11 @@ int64_t hle_present_subframes_at(void);
  * goes or changes size), waiting for one: the panel's pace. *w, *h: the
  * window's size. false: nothing to draw into (the HLE GPU not up yet, no
  * window): skip this refresh, no frame or end. */
+/* What hle_present_begin does before the frame (the presenter set up, the
+ * window's surface and swapchain made), ahead of the first one: on a thread
+ * of its own while the caller makes that frame (#831: the driver took 190 ms
+ * for the swapchain). Nothing else presents meanwhile. */
+bool hle_present_prepare(HleWindow *win);
 bool hle_present_begin(HleWindow *win, uint32_t *w, uint32_t *h);
 /* frame: the front frame, held until a newer one is taken; its size, false
  * when there is none yet. */
@@ -50,9 +55,10 @@ bool hle_present_frame(uint32_t *w, uint32_t *h);
  * resolution times it first (1, 2, 4; 0 none). key: what
  * hle_present_unchanged compares next. */
 void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, int down, uint64_t key);
-/* The 2D smoothing (#582) on or off (the setting, on unless set; #657): it
- * costs the GPU most at high render scales. */
-void hle_present_set_smooth2d(bool on);
+/* Whether the 2D draws smooth (#582, shader/ff.h HLE_TEX_SMOOTH2D): always,
+ * where the picture is scaled up bilinearly or by FSR, as of the last
+ * present (no setting: it costs next to nothing). */
+bool hle_present_smooth2d(void);
 
 /* A picture of the next refresh that goes through, as the window shows it,
  * written to path (a BMP) on the window's thread. */

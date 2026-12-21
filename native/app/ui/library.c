@@ -2738,7 +2738,6 @@ static int fetch_thread(void *arg)
         }
         LibGame *g = L.queue[--L.nq];
         const int left = L.nq;
-#ifdef XBASED_UWP
         const bool if_none = g->fetch_if_none;
         g->fetch_if_none = false;
         SDL_UnlockMutex(L.mu);
@@ -2752,9 +2751,6 @@ static int fetch_thread(void *arg)
                 continue;   /* it has one, or it was taken off */
             }
         }
-#else
-        SDL_UnlockMutex(L.mu);
-#endif
         if (xd_is_arcade(&g->g)) {
             /* an arcade game: the Xbox list's boxes aren't its (OutRun 2's
              * is its Xbox port's) */
@@ -2809,9 +2805,7 @@ void lib_fetch_cover(LibGame *g)
     SDL_LockMutex(L.mu);
     g_asked.g = g;
     g_asked.end = 0;
-#ifdef XBASED_UWP
     g->fetch_if_none = false;   /* asked for: fetched */
-#endif
     for (int i = 0; i < L.n; i++) {
         if (L.games[i] == g && L.nq < MAX_GAMES) {
             L.queue[L.nq++] = g;
@@ -3121,28 +3115,17 @@ bool lib_has_title(uint32_t title_id)
 
 void lib_fetch_all_covers(void)
 {
-#ifdef XBASED_UWP
-    /* those with a cover already left out by the fetching thread: a look at
-     * a file is the broker's quarter second on the Xbox, not for this one */
+    /* those with a cover already left out by the fetching thread: four or
+     * five looks at files a game, 1300 for this library of 215, held the
+     * dashboard's second frame 110 ms here (#831), and seconds on a disk
+     * asleep or a network folder; on the Xbox a look is the broker's
+     * quarter second */
     SDL_LockMutex(L.mu);
     for (int i = L.n - 1; i >= 0; i--) {
         LibGame *g = L.games[i];
         if (!g->gone && !g->dup && !g->fetch_tried && L.nq < MAX_GAMES) {
             g->fetch_tried = true;      /* once a run (none online: not asked again each scan) */
             g->fetch_if_none = true;
-#else
-    SDL_LockMutex(L.mu);
-    for (int i = L.n - 1; i >= 0; i--) {
-        char p[1200];
-        LibGame *g = L.games[i];
-        cover_path(g, p, sizeof(p));
-        if (!g->gone && !g->fetch_tried && pic_file_bad(p)) {
-            remove(p);      /* no picture (a link's text, #812): fetched again */
-        }
-        if (!g->gone && !g->dup && !g->fetch_tried && !SDL_GetPathInfo(p, NULL) && !cover_none(g) &&
-            L.nq < MAX_GAMES) {
-            g->fetch_tried = true;      /* once a run (none online: not asked again each scan) */
-#endif
             L.queue[L.nq++] = g;
         }
     }

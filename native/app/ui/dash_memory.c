@@ -30,6 +30,7 @@ typedef struct {
 static Entry g_titles[MAX_TITLES], g_saves[MAX_SAVES];
 static int g_ntitles, g_nsaves;
 static bool g_loaded;
+static int g_disk_gen;      /* bumped when saves come in from outside (an import, a memory unit) */
 static Entry *g_title;      /* the open one */
 static int g_target;        /* the save asked about */
 
@@ -270,6 +271,7 @@ void dash_mu_sync(void)
             dash_toast(T(S_MU_ERASED));
         }
         g_loaded = false;
+        g_disk_gen++;
     }
     g_mu_link_known = false;
 }
@@ -368,6 +370,7 @@ void dash_import_poll(void)
     }
     dash_toast(msg);
     g_loaded = false;   /* the list again */
+    g_disk_gen++;
 }
 
 static void exports_dir(char *out, size_t n)
@@ -877,6 +880,7 @@ void scr_memory_title(void)
 static Entry g_game;                    /* the game's UDATA folder, as a Memory title */
 static const LibGame *g_game_of;        /* the game g_game is of */
 static int g_game_saves;                /* its saves on the disk */
+static int g_game_gen = -1;             /* g_disk_gen when they were read (the Memory list's g_loaded is its own) */
 static char g_export_to[1100];
 static SDL_AtomicInt g_export_picked;   /* 1: a folder chosen to copy them to */
 
@@ -969,9 +973,9 @@ void scr_game_saves(void)
     const LibGame *g = D.cur;
     const float W = ui_w(), H = ui_h();
     dash_import_poll();
-    if (g != g_game_of || D.anim == 0 || !g_loaded) {
+    if (g != g_game_of || D.anim == 0 || g_game_gen != g_disk_gen) {
         game_load(g);
-        g_loaded = true;
+        g_game_gen = g_disk_gen;
     }
     if (SDL_CompareAndSwapAtomicInt(&g_export_picked, 1, 0)) {
         char to[1300];

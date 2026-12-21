@@ -269,6 +269,7 @@ static struct {
     uint32_t swap_ids;                  /* every swap's id (those and PCRTC_START's) */
     uint64_t swaps_seen;                /* swaps at the last PCRTC_START */
     uint64_t pcrtc_presents;
+    bool blank;                         /* the TV encoder's output blanked (hle_pbd_blank) */
     uint64_t epoch;                     /* a frame or 4 ms of draws: textures are checked
                                            for CPU writes once an epoch */
     uint64_t rt_uploads;                /* render targets the CPU wrote (rt_cpu_sync) */
@@ -1294,7 +1295,8 @@ static void obj_gpu_rows(PbObj *o, uint64_t end)
 static void rt_gpu_rows(PbObj *o)
 {
     if (!o->d.pitch) {
-        o->gpu_rows = o->d.h;           /* (swizzled: the whole) */
+        o->gpu_rows = o->d.h;           /* (swizzled: the whole, its block's size fixed: lands again) */
+        o->rows_anew = false;
         return;
     }
     const uint32_t cpa = R(NV097_SET_SURFACE_COLOR_OFFSET) & 0x0FFFFFFFu, v = R(NV097_SET_SURFACE_CLIP_VERTICAL);
@@ -2539,6 +2541,7 @@ static void swap(void)
     g_pd.vis_unsent = false;                /* a swap submits */
     c->surf = id;
     c->dump_off = HLE_SWAP_NO_DUMP;
+    c->black = g_pd.blank;
     hle_hitch_pb_swap(c->swap_id);          /* before the back end stamps its stages */
     hle_fe_commit();
     const uint32_t pa = fo ? fo->d.pa : 0;
@@ -2656,6 +2659,7 @@ static void present_at(uint32_t id, uint64_t due_ns)
     const uint32_t swap_id = c->swap_id;
     c->surf = id;
     c->dump_off = HLE_SWAP_NO_DUMP;
+    c->black = g_pd.blank;
     shown_part(o, ax, ay, &c->src_w, &c->src_h);
     hle_hitch_pb_swap(c->swap_id);
     hle_hitch_frame(c->swap_id, HLE_FR_FLIP);   /* shown as it is set */
@@ -2801,8 +2805,8 @@ void hle_pbd_scanout(void)
     if (!g_pd.on || !hle_pbd_scan_due() || !on_screen()) {
         return;
     }
-    if (present_flipped()) {
-        return;
+    if (present_flipped() || g_pd.blank) {
+        return;                             /* (blanked: nothing of it on screen) */
     }
     /* What the CPU wrote there (not a target the CPU uses from now on: its
      * unbinds aren't written back), or what the GPU drew there since it was
@@ -2834,6 +2838,32 @@ void hle_pbd_scanout(void)
                 "flip: shown again (first 4 logged)", cpu ? "CPU" : "GPU", g_pd.shown_id);
     }
     present_now(g_pd.shown_id);
+}
+
+/* AV_OPTION_BLANK_SCREEN: the console's output black from then on, until the
+ * title turns it on again, whatever its display scans out. D3D blanks it
+ * before it frees its frame buffers to make them again (Reset, a new device)
+ * and turns it on with the new display mode: Max Payne frees its first front
+ * buffer that way as it starts its intro movie, the memory went to its
+ * loader's buffers while it was still the display's, and their data came up
+ * as stripes over the screen for a moment, black on the console. */
+void hle_pbd_blank(bool on)
+{
+    if (!g_pd.on || on == g_pd.blank) {
+        return;
+    }
+    g_pd.blank = on;
+    HLE_RUN_STATIC(unsigned, s_logged, 0)
+    if (s_logged++ < 8) {
+        hle_log("xbased-hle-pb", "display %s by the title (first 8 logged)", on ? "blanked" : "on again");
+    }
+    /* black now; on again, the frame on screen back unless the title freed
+     * its memory meanwhile (the next frame presented shows then) */
+    const uint32_t id = on_screen();
+    const PbObj *o = obj_of(id);
+    if (o && (on || !obj_freed(o))) {
+        present_now(id);
+    }
 }
 
 void hle_pbd_cpu_display(uint32_t pa)
@@ -3029,6 +3059,7 @@ void hle_pbd_overlay(bool show)
         s->swap_id = ++g_pd.swap_ids;
         s->surf = g_pd.shown_id;
         s->dump_off = HLE_SWAP_NO_DUMP;
+        s->black = g_pd.blank;
         shown_part(obj_of(g_pd.shown_id), g_pd.shown_ax, g_pd.shown_ay, &s->src_w, &s->src_h);
         hle_hitch_pb_swap(s->swap_id);      /* a frame to the monitor, not a gap */
         hle_hitch_frame(s->swap_id, HLE_FR_FLIP);
@@ -3811,6 +3842,43 @@ bool hle_pbd_blit_images(uint32_t sbase, uint32_t sp, uint32_t dbase, uint32_t d
     if (g_dlog_left > 0) {
         hle_log("xbased-hle-pb", "blit %08x/%u -> %08x/%u bpp %u %ux%u from %u,%u to %u,%u objects %u -> %u",
                 sbase, sp, dbase, dp, bpp, w, h, ix, iy, ox, oy, src, dst);
+    }
+    /* A swizzled target's whole block of bytes, as they are, into memory of
+     * the same size: the same image there (its bytes in their order), into
+     * a target of its format and size made there, or the one there already.
+     * The boot animation of Cerbios copies its 1024 x 1024 logo target so
+     * into a texture and frees the target at once (#819): in memory, the
+     * copy waited behind the target's landing, which the free dropped, and
+     * the logo it held for two seconds was black. */
+    const uint32_t slen = si && so && !so->d.pitch ? so->d.w * so->d.h * (si->bpp / 8) : 0;
+    if (slen && bpp && !ix && !iy && !ox && !oy && (uint64_t)w * bpp * h == slen &&
+        (h == 1 || (sp == w * bpp && dp == w * bpp)) && sbase == so->d.pa &&
+        (uint64_t)dbase + slen <= hle_ram_size() &&
+        (!dd || (!dd->d.pitch && dd->d.xfmt == so->d.xfmt && dd->d.w == so->d.w && dd->d.h == so->d.h))) {
+        uint32_t sid = src, did = dd ? dst : object(dbase, so->d.xfmt, 0, so->d.w, so->d.h);
+        so = obj_of(sid);                   /* (a slot may have gone to it) */
+        PbObj *to = obj_of(did);
+        if (so && to && did != sid) {
+            if (g_dlog_left > 0) {
+                hle_log("xbased-hle-pb", "blit: swizzled target %u's bytes whole into target %u", sid, did);
+            }
+            coh_first_write(so, false);
+            coh_first_write(to, true);
+            HleCmdCopy *c = begin(HLE_OP_COPY, sizeof(*c));
+            memset(c, 0, sizeof(*c));
+            c->src = sid;
+            c->dst = did;
+            c->nrects = 1;
+            c->rect[0] = (HleRect){ 0, 0, (int32_t)so->d.w, (int32_t)so->d.h };
+            hle_fe_commit();
+            to->written = ++g_pd.wseq;
+            to->mem_pitch = 0;
+            obj_gpu_rows(to, to->d.h);
+            coh_drawn(to);
+            return true;
+        }
+        so = obj_of(src);
+        dd = obj_of(dst);
     }
     /* a target made for the destination is its rows in memory, of a size a surface has (the
      * blit's place and size are the title's, 16 bits each) */
@@ -7328,14 +7396,20 @@ void hle_pbd_method(uint32_t m, uint32_t v)
             g_pd.join_pending = false;
             g_pd.in_draw = true;
             g_pd.ndm = 0;
+        } else if (v && g_pd.in_draw && v == g_pd.prim) {
+            /* A begin of the primitive begun, with no end since: the
+             * primitive goes on, its next vertices completing the triangle
+             * the last ones began. Push buffers send a long mesh so, a begin
+             * before each packet of indices and one end after the last:
+             * Evil Dead: A Fistful of Boomstick's precompiled ones a begin
+             * every 2047 words (#449), Jedi Knight: Jedi Academy's 511
+             * words (1022 indices). Drawn as meshes of their own, a list's
+             * second part started mid-triangle: its triangles joined the
+             * wrong vertices, shards across the characters' clothes and
+             * faces (#822). */
         } else if (v) {
-            /* A begin with no end since the last one: what was begun is
-             * drawn first, as its end would. Evil Dead: A Fistful of
-             * Boomstick's precompiled push buffers send a mesh of more than
-             * 2047 words of indices as a begin, 2047 words, another begin and
-             * the rest: given only the rest, its first car lost most of its
-             * body, see-through to the inside, its tyres and the street
-             * behind (#449). */
+            /* A begin of another primitive with no end since the last one:
+             * what was begun is drawn first, as its end would. */
             if (g_pd.in_draw && (g_pd.nidx || g_pd.nimm || g_pd.ninl)) {
                 HLE_RUN_STATIC(unsigned, s_told, 0)
                 if (s_told++ < 4) {

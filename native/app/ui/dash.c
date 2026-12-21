@@ -741,7 +741,7 @@ static void touch_menus_sync(void)
 {
     const Config *game = g_game_running ? &D.game : NULL;
     touch_config(cfg_get(&D.global, "touch"), cfg_int(&D.global, "touch.opacity", 60),
-                 cfg_get(&D.global, "touch.layout"), cfg_bool(&D.global, "touch.vibrate", true));
+                 cfg_get(&D.global, "touch.layout"), cfg_get(&D.global, "touch.vibrate"));
     touch_set_player(im_touch_player(&D.global, game));
     touch_in_menus(true, g_game_running);
 }
@@ -2169,7 +2169,7 @@ static const struct {
     {S_OVERSCAN, S_H_OVERSCAN, HELP_NOW}, {S_CROP_LEFT, S_H_CROP, HELP_NOW}, {S_CROP_RIGHT, S_H_CROP, HELP_NOW},
     {S_CROP_TOP, S_H_CROP, HELP_NOW}, {S_CROP_BOTTOM, S_H_CROP, HELP_NOW},
     {S_FXAA, S_H_FXAA, HELP_NOW}, {S_ANISO, S_H_ANISO, HELP_ON_RESUME}, {S_UPSCALE, S_H_UPSCALE, HELP_NOW},
-    {S_DOWNSAMPLE, S_H_DOWNSAMPLE, HELP_NOW}, {S_SMOOTH2D, S_H_SMOOTH2D, HELP_NOW},
+    {S_DOWNSAMPLE, S_H_DOWNSAMPLE, HELP_NOW},
     {S_CRT, S_H_CRT, HELP_NOW}, {S_BFI, S_H_BFI, HELP_NOW}, {S_SIGNAL, S_H_SIGNAL, HELP_NOW}, {S_FULLSCREEN, S_H_FULLSCREEN, HELP_NOW},
     {S_SHOW_FPS, S_H_SHOW_FPS, HELP_NOW},
 #ifndef XBASED_UWP
@@ -2184,7 +2184,7 @@ static const struct {
     {S_PAL_GAMES, S_H_PAL, HELP_NEXT_START}, {S_RAM_SIZE, S_H_RAM, HELP_NEXT_START},
     {S_AVPACK, S_H_AVPACK, HELP_NEXT_START}, {S_DISC_SPEED, S_H_DISC, HELP_ON_RESUME},
     {S_HDD_E, S_H_HDD_E, HELP_NEXT_START},
-    {S_LOAD_RAM, S_H_LOAD_RAM, HELP_NEXT_START},
+    {S_LOAD_RAM, S_H_LOAD_RAM, HELP_NEXT_START}, {S_BOOT_ANIM, S_H_BOOT_ANIM, HELP_NEXT_START},
     {S_SHADERS_MODE, S_H_SHADERS, HELP_ON_RESUME}, {S_PREBUILD, S_H_PREBUILD, HELP_NEXT_START},
     {S_UI_LANG, S_H_UI_LANG, HELP_NOW}, {S_COVERS_ONLINE, S_H_COVERS, HELP_NOW},
     {S_ANIMATED_BG, S_H_ANIM_BG, HELP_NOW}, {S_TRANSITIONS, S_H_TRANSITIONS, HELP_NOW},
@@ -2688,6 +2688,161 @@ bool dash_xbox_dashboard_installed(void)
     return SDL_GetPathInfo(p, NULL);
 }
 #endif
+
+/* ------------------------------------------------------------ the boot animation */
+
+/* The boot animation before a game (#819): a modded console's, the program
+ * Cerbios plays as the console starts, on the hard disk. Cerbios 3 keeps its
+ * folder on E: (E:\Cerbios\cerbios.ini, E:\Cerbios\BootAnims), Cerbios 2 on
+ * C: (C:\Cerbios.ini, C:\BootAnims): the one an ini names (BootAnimPath=),
+ * else its default, as Cerbios falls back to it. Looked for only with the
+ * option on (win_main.c) and on the Settings page that greys the option
+ * without one. */
+static const struct {
+    const char *ini, *anim;
+} k_bootanim[] = {
+    {"Partition1/Cerbios/cerbios.ini", "\\Device\\Harddisk0\\Partition1\\Cerbios\\BootAnims\\Xbox\\BootAnim.xbe"},
+    {"Partition2/Cerbios.ini", "\\Device\\Harddisk0\\Partition2\\BootAnims\\Xbox\\BootAnim.xbe"},
+};
+
+typedef struct {
+    const char *want;
+    char found[256];
+} CiLook;
+
+static SDL_EnumerationResult SDLCALL ci_look(void *p, const char *dir, const char *name)
+{
+    (void)dir;
+    CiLook *l = p;
+    if (!SDL_strcasecmp(name, l->want)) {
+        SDL_strlcpy(l->found, name, sizeof(l->found));
+        return SDL_ENUM_SUCCESS;
+    }
+    return SDL_ENUM_CONTINUE;
+}
+
+/* rel (either slash) under root, its names in any case, as the console's
+ * FATX takes them and a Linux or Android host doesn't: the file's host path */
+static bool host_file_ci(const char *root, const char *rel, char *out, size_t n)
+{
+    char path[1400], name[256];
+    SDL_strlcpy(path, root, sizeof(path));
+    for (const char *p = rel; *p;) {
+        while (*p == '\\' || *p == '/') {
+            p++;
+        }
+        const size_t k = strcspn(p, "\\/");
+        if (!k) {
+            break;
+        }
+        if (k >= sizeof(name)) {
+            return false;
+        }
+        memcpy(name, p, k);
+        name[k] = 0;
+        p += k;
+        if (!strcmp(name, ".") || !strcmp(name, "..")) {
+            return false;
+        }
+        const size_t len = strlen(path);
+        snprintf(path + len, sizeof(path) - len, "/%s", name);
+        if (!SDL_GetPathInfo(path, NULL)) {
+            path[len] = 0;
+            CiLook l = {name, ""};
+            if (!SDL_EnumerateDirectory(path, ci_look, &l) || !l.found[0]) {
+                return false;
+            }
+            snprintf(path + len, sizeof(path) - len, "/%s", l.found);
+        }
+    }
+    SDL_PathInfo pi;
+    if (!SDL_GetPathInfo(path, &pi) || pi.type != SDL_PATHTYPE_FILE) {
+        return false;
+    }
+    snprintf(out, n, "%s", path);
+    return true;
+}
+
+/* x, a path on the hard disk (\Device\Harddisk0\PartitionN\..., C:\..., E:\...,
+ * Cerbios 3's HDD0- before a drive: the first disk), there: its \Device path
+ * in xpath. (HDD1-: a second disk, none here) */
+static bool bootanim_at(const char *hdd, const char *x, char *xpath, size_t n)
+{
+    static const char dev[] = "\\Device\\Harddisk0\\Partition";
+    const size_t dn = sizeof(dev) - 1;
+    int part = 0;
+    if (!SDL_strncasecmp(x, "HDD0-", 5)) {
+        x += 5;
+    }
+    const char *rest = NULL;
+    if (!SDL_strncasecmp(x, dev, dn) && x[dn] >= '1' && x[dn] <= '5' && x[dn + 1] == '\\') {
+        part = x[dn] - '0';
+        rest = x + dn + 2;
+    } else if ((x[0] == 'C' || x[0] == 'c' || x[0] == 'E' || x[0] == 'e') && x[1] == ':' && x[2] == '\\') {
+        part = (x[0] | 0x20) == 'c' ? 2 : 1;
+        rest = x + 3;
+    }
+    char rel[600], host[1400];
+    if (!rest || !rest[0] || snprintf(rel, sizeof(rel), "Partition%d\\%s", part, rest) >= (int)sizeof(rel) ||
+        !host_file_ci(hdd, rel, host, sizeof(host))) {
+        return false;
+    }
+    snprintf(xpath, n, "\\Device\\Harddisk0\\Partition%d\\%s", part, rest);
+    return true;
+}
+
+/* the boot animation an ini on the hard disk names (BootAnimPath=), there */
+static bool bootanim_ini(const char *hdd, const char *rel, char *xpath, size_t n)
+{
+    char ini[1400];
+    if (!host_file_ci(hdd, rel, ini, sizeof(ini))) {
+        return false;
+    }
+    size_t len = 0;
+    char *text = SDL_LoadFile(ini, &len);
+    bool found = false;
+    for (char *line = text; line && *line && !found;) {
+        char *nl = strpbrk(line, "\r\n");
+        if (nl) {
+            *nl = 0;
+        }
+        char *p = line + strspn(line, " \t");
+        if (!SDL_strncasecmp(p, "BootAnimPath", 12)) {
+            char *v = p + 12 + strspn(p + 12, " \t");
+            if (*v == '=') {
+                v += 1 + strspn(v + 1, " \t\"");
+                char *e = v + strlen(v);
+                while (e > v && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '"')) {
+                    *--e = 0;
+                }
+                found = bootanim_at(hdd, v, xpath, n);
+            }
+        }
+        line = nl ? nl + 1 : NULL;
+    }
+    SDL_free(text);
+    return found;
+}
+
+bool dash_bootanim_find(const char *hdd, char *xpath, size_t n)
+{
+    char root[1200];
+    if (!hdd || !hdd[0]) {
+        const char *h = cfg_get(&D.global, "hdd");
+        if (h && h[0]) {
+            snprintf(root, sizeof(root), "%s", h);
+        } else {
+            snprintf(root, sizeof(root), "%shdd", cfg_data_dir());
+        }
+        hdd = root;
+    }
+    for (size_t i = 0; i < SDL_arraysize(k_bootanim); i++) {
+        if (bootanim_ini(hdd, k_bootanim[i].ini, xpath, n) || bootanim_at(hdd, k_bootanim[i].anim, xpath, n)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 void dash_open_xbox_dashboard(void)
 {

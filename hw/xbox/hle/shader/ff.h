@@ -166,8 +166,9 @@ typedef struct HleFfPush {
                                          -2 aa / target h, then + (-1, 1) (aa: the
                                          NV2A's antialiasing scale, else 1) */
     uint32_t bump3[2];                /* stage 3's BUMPENVMAT (as bump) */
-    uint32_t tex[HLE_FF_STAGES];      /* image index | sampler index << 16, bit 31:
-                                         HLE_TEX_NEAREST */
+    uint32_t tex[HLE_FF_STAGES];      /* image index | sampler index << 16, bits
+                                         28: HLE_TEX_SMOOTH2D, 29-30: HLE_TEX_CONV,
+                                         31: HLE_TEX_NEAREST */
     uint32_t tfactor;                 /* TEXTUREFACTOR (D3DCOLOR) */
     uint32_t bumpl[3];                /* stages 1..3: BUMPENVLSCALE, LOFFSET (half
                                          pair) */
@@ -465,10 +466,13 @@ static inline const char *hle_push_glsl(void)
     "        " v " = ceil(vSnap.xy - 0.5);\n" \
     "        vSnap.zw = " v ";\n" \
     "      } else {\n" \
-    "        " v " -= vec2(equal(fract(" v "), vec2(0.5))) * (0.5 - 0.5 / float(rsc)); } } }\n"
+    "        " v " -= vec2(equal(fract(" v "), vec2(0.5))) * (0.5 - 0.5 / float(rsc)); } }\n" \
+    "    if (rsc > 1u && (pc.flags & 8192u) != 0u)\n" \
+    "      vKey = vec4(equal(ivec4(gl_VertexIndex & 3), ivec4(0, 1, 2, 3))); }\n"
 /* vSnap (2D draws): xy the vertex's place on the console, zw where it was
  * moved to (D3D screen pixels) */
-#define HLE_SNAP_OUT_GLSL "layout(location = 22) noperspective out vec4 vSnap;\n"
+#define HLE_SNAP_OUT_GLSL "layout(location = 22) noperspective out vec4 vSnap;\n" \
+    "layout(location = 23) noperspective out vec4 vKey;\n"
 /* A 2D draw's pixel stage (vk/draw.c two_d, decided on the CPU once a
  * draw: positions without perspective on the frame, whatever matrix or
  * program places them, no depth test that decides anything, a texture of
@@ -483,7 +487,8 @@ static inline const char *hle_push_glsl(void)
  * weights, and moves by its derivatives as far as vSnap.xy is from the image
  * pixel (vSnap.zw), in image pixels through vSnap.xy's own derivatives.
  *
- * snap2d (s: the stage, a 2D one; t unsnapped): a texture of the console's
+ * snap2d (s: the stage, a 2D one; t unsnapped), without the 2D smoothing
+ * (HLE_TEX_SMOOTH2D): a texture of the console's
  * resolution (HleFfPush.flags bit 4 + s clear: not a target at the
  * resolution scale) that the console's pixels cross a texel or more of each
  * (a font's, an icon's, 1:1) is read where the NV2A reads it, at the centre
@@ -496,7 +501,13 @@ static inline const char *hle_push_glsl(void)
  * places at the depth they stand in) came out some sharp, some smooth. A
  * texture stretched over more pixels than texels keeps its smooth reading
  * (its edge texels barely move), and a target at the scale keeps its own
- * detail. Both before any discard (their derivatives), their branches
+ * detail. A texture drawn smaller than it is both ways (over 1.25 texels a
+ * console pixel across and down: a font made at a higher resolution than the
+ * screen's) keeps its reading at the image's pixels too: read at the console
+ * pixels' centres it came out as the console shows it at 1x, its thin
+ * strokes run together, and the 2D smoothing then softened those (the
+ * Chinese letters of a translated Terminator 3 at 4x, #835). Both before
+ * any discard (their derivatives), their branches
  * on the draw's words alone (uniform control flow).
  * In every draw's shaders (1.2.19, 1.2.21) the 2D reading cost Midnight
  * Club 3 at 5x 45%, then 14% more GPU time than 1.2.18 (#482); over its
@@ -516,9 +527,88 @@ static inline const char *hle_push_glsl(void)
  * coordinates shrinking to the right: on 1/256 on, the column on each
  * quad's left edge read its neighbour in the texture, lines through them
  * (#784). The way is each stage's coordinates' own (ndir), found before any
- * stage can discard; the shaders' sampler index is the 15 bits under the
- * flag. */
+ * stage can discard; the shaders' sampler index is the 12 bits under the
+ * flag, HLE_TEX_CONV and HLE_TEX_SMOOTH2D. */
 #define HLE_TEX_NEAREST 0x80000000u
+/* The convolution filters (pb/kelvin.c tss: MIN 7, D3D's QUINCUNX and
+ * GAUSSIANCUBIC, the swap that filters an antialiased surface into the
+ * frame): the stage's kernel in bits 29-30 of its texture word (1 quincunx,
+ * 2 Gaussian), the sampler index in 16-27. Read with the bilinear sampler
+ * alone, the swap of the Xbox dashboard's 2x2 surface took one of each
+ * pixel's four samples: its menus' letters jagged at 1x, where the console
+ * (and xemu) shows them smooth (#833). The Gaussian, (1 2 1) x (1 2 1) / 16
+ * over the texels about the point, is four bilinear reads half a texel off
+ * it; quincunx, the centre-corner 2x surface's (the XDK's antialiasing
+ * filters page: the sample a half, the four corner samples about it an
+ * eighth each, a corner sample a texel to each side, its row and the next),
+ * three. A texel is the image's own: at a resolution scale the filter
+ * spans as many of the scaled surface's samples as the console's. */
+#define HLE_TEX_CONV 0x60000000u
+#define HLE_TEX_CONV_SHIFT 29
+#define HLE_CONV_GLSL \
+    "vec4 sconv(uint ti, uint si, vec2 uv, uint k) {\n" \
+    "  vec2 e = 1.0 / vec2(textureSize(sampler2D(uTex2D[nonuniformEXT(ti)], uSmp[0]), 0));\n" \
+    "  if (k == 1u)\n" \
+    "    return 0.5 * texture(sampler2D(uTex2D[nonuniformEXT(ti)], uSmp[nonuniformEXT(si)]), uv) +\n" \
+    "           0.25 * texture(sampler2D(uTex2D[nonuniformEXT(ti)], uSmp[nonuniformEXT(si)]), uv + vec2(-1.0, 0.5) * e) +\n" \
+    "           0.25 * texture(sampler2D(uTex2D[nonuniformEXT(ti)], uSmp[nonuniformEXT(si)]), uv + vec2(1.0, 0.5) * e);\n" \
+    "  return 0.25 * (texture(sampler2D(uTex2D[nonuniformEXT(ti)], uSmp[nonuniformEXT(si)]), uv - 0.5 * e) +\n" \
+    "                 texture(sampler2D(uTex2D[nonuniformEXT(ti)], uSmp[nonuniformEXT(si)]), uv + 0.5 * e) +\n" \
+    "                 texture(sampler2D(uTex2D[nonuniformEXT(ti)], uSmp[nonuniformEXT(si)]), uv + vec2(-0.5, 0.5) * e) +\n" \
+    "                 texture(sampler2D(uTex2D[nonuniformEXT(ti)], uSmp[nonuniformEXT(si)]), uv + vec2(0.5, -0.5) * e));\n" \
+    "}\n"
+#define HLE_CONV_CALL_GLSL(ti, si, s, uv) \
+    "  if ((pc.tex[" s "] & 0x60000000u) != 0u) return sconv(" ti ", " si ", " uv ", pc.tex[" s "] >> 29 & 3u);\n"
+/* The 2D smoothing (#582), bit 28 of every stage's word in a 2D draw,
+ * always on where vk/swapchain.c hle_present_smooth2d has it (the picture
+ * scaled up bilinearly or by FSR, no preset, CRT filter or downsampling to
+ * 1x; nearest and integer scaling keep the console's pixels square, and at
+ * 1x snap2d leaves every read as it is). A stage the console's pixels cross
+ * 0.75 texels or more of (each way; a point-sampled one always; one drawn
+ * smaller than it is both ways, over 1.25, as interpolated: #835) comes out
+ * as the console's picture scaled up bilinearly: each image pixel the
+ * bilinear mix of the four console pixels about it, each read where the
+ * NV2A reads it, at that pixel's centre with the stage's own filter, so a
+ * point-sampled stage stays the console's (HLE_SAMP4_GLSL: four reads in
+ * place of one, in 2D draws alone). Over a quad (a triangle with two sides
+ * along the screen's axes, within 0.02 of an image pixel, found from vKey,
+ * one-hot of each vertex's index & 3, distinct in a triangle of a list,
+ * strip or quad: its three varying components are the triangle's weights,
+ * their derivatives give each vertex's place from the pixel, tri2d, gTv) the
+ * console pixels mixed are the quad's own, those past its first and last
+ * console pixel centres the nearest one inside: read past them, a bilinear
+ * read took the texel past the quad's edge, a dark line across Area 51's
+ * pause panel at 2x (as xemu draws it). Where the texel past the edge is
+ * clear, the edge pixel's alpha fades as the console's picture fades it
+ * into what lies under the quad (two more reads in those pixels alone): the
+ * left side of each of Area 51's letters, its glyph's first column, came
+ * out hard. Read at the image's pixels, with only that outer half pinned
+ * to the console's value, the two met in steps down every letter. Smoothing
+ * the finished picture instead (1.2.32 to 1.4.4: the steps at the 2D
+ * console pixels' edges found and spread in seven passes) cost Area 51 at
+ * 6x 1.2 ms a frame on an RTX 4080, a fifth of its GPU time, and softened
+ * 3D pixels it took for 2D ones; this costs 0.25 ms. */
+#define HLE_TEX_SMOOTH2D 0x10000000u
+/* the 2D smoothing's read (HLE_TEX_SMOOTH2D): name(s, uv) is base(s, uv)
+ * at the four console pixel centres about the pixel, mixed bilinearly,
+ * where snap2d set up the stage (gQ); base takes the stage's native
+ * coordinates (before a linear texture's division) */
+#define HLE_SAMP4_GLSL(name, base) \
+    "vec4 " name "(uint s, vec2 uv) {\n" \
+    "#ifdef HLE_2D\n" \
+    "  if (gQ[s]) {\n" \
+    "    vec4 o = gO[s];\n" \
+    "    vec2 x = gSx[s], y = gSy[s], w = gW[s];\n" \
+    "    vec4 c = mix(mix(" base "(s, uv + x * o.x + y * o.y), " base "(s, uv + x * o.z + y * o.y), w.x),\n" \
+    "                 mix(" base "(s, uv + x * o.x + y * o.w), " base "(s, uv + x * o.z + y * o.w), w.x), w.y);\n" \
+    "    vec2 eo = gEo[s], ew = gEw[s];\n" \
+    "    if (ew.x > 0.0 && " base "(s, uv + x * eo.x).a < 0.002) c.a *= 1.0 - ew.x;\n" \
+    "    if (ew.y > 0.0 && " base "(s, uv + y * eo.y).a < 0.002) c.a *= 1.0 - ew.y;\n" \
+    "    return c;\n" \
+    "  }\n" \
+    "#endif\n" \
+    "  return " base "(s, uv);\n" \
+    "}\n"
 #define HLE_NEAREST_DIR_GLSL \
     "vec2 gNd[4] = vec2[4](vec2(1.0), vec2(1.0), vec2(1.0), vec2(1.0));\n" \
     "vec2 ndir(uint s, vec4 t) {\n" \
@@ -530,7 +620,30 @@ static inline const char *hle_push_glsl(void)
     "  if ((pc.tex[s] & 0x80000000u) != 0u)\n" \
     "    uv += gNd[s] * (1.0 / 256.0) / vec2(textureSize(sampler2D(uTex2D[nonuniformEXT(" ti ")], uSmp[0]), 0));\n"
 #define HLE_UNSNAP_GLSL \
+    "#define HLE_2D 1\n" \
     "layout(location = 22) noperspective in vec4 vSnap;\n" \
+    "layout(location = 23) noperspective in vec4 vKey;\n" \
+    "vec2 gTv[3];\n" \
+    "bool gTri = false;\n" \
+    "bool gQ[4] = bool[4](false, false, false, false);\n" \
+    "vec4 gO[4];\n" \
+    "vec2 gSx[4], gSy[4], gW[4], gEo[4], gEw[4];\n" \
+    "void tri2d() {\n" \
+    "  vec4 kx = dFdx(vKey), ky = dFdy(vKey);\n" \
+    "  vec4 on = vec4(notEqual(abs(vKey) + abs(kx) + abs(ky), vec4(0.0)));\n" \
+    "  if (on.x + on.y + on.z + on.w != 3.0) return;\n" \
+    "  uint m = on.x == 0.0 ? 0u : on.y == 0.0 ? 1u : on.z == 0.0 ? 2u : 3u;\n" \
+    "  uint a = (m + 1u) & 3u, b = (m + 2u) & 3u;\n" \
+    "  vec2 ga = vec2(kx[a], ky[a]), gb = vec2(kx[b], ky[b]);\n" \
+    "  float det = ga.x * gb.y - ga.y * gb.x;\n" \
+    "  if (abs(det) < 1.0e-24) return;\n" \
+    "  mat2 inv = mat2(gb.y, -gb.x, -ga.y, ga.x) / det;\n" \
+    "  float ba = vKey[a], bb = vKey[b];\n" \
+    "  gTv[0] = inv * vec2(1.0 - ba, -bb);\n" \
+    "  gTv[1] = inv * vec2(-ba, 1.0 - bb);\n" \
+    "  gTv[2] = inv * vec2(-ba, -bb);\n" \
+    "  gTri = true;\n" \
+    "}\n" \
     "vec4 unsnap(vec4 t) {\n" \
     "  if ((pc.flags & 12288u) != 8192u || ((pc.flags >> 16) & 255u) <= 1u) return t;\n" \
     "  vec4 dx = dFdx(t), dy = dFdy(t);\n" \
@@ -547,9 +660,40 @@ static inline const char *hle_push_glsl(void)
     "  vec2 u = (pc.flags & (1u << s)) != 0u ? vec2(1.0) :\n" \
     "      vec2(textureSize(sampler2D(uTex2D[nonuniformEXT(pc.tex[s] & 0xFFFFu)], uSmp[0]), 0));\n" \
     "  float r = float(rsc);\n" \
+    "  vec2 d = vec2(length(dx.xy * u), length(dy.xy * u)) * r;\n" \
+    "  if ((pc.tex[s] & 0x10000000u) != 0u) {\n" \
+    "    if (min(d.x, d.y) > 1.25) return t;\n" \
+    "    vec2 c = (pc.tex[s] & 0x80000000u) != 0u ? vec2(1.0) : step(vec2(0.75), d);\n" \
+    "    if (c.x + c.y == 0.0) return t;\n" \
+    "    vec2 f = gl_FragCoord.xy, p = f / r - 0.5, i = floor(p);\n" \
+    "    vec2 own = (floor(f / r) + 0.5) * r, h0 = (i + 0.5) * r, h1 = h0 + r, u0 = h0;\n" \
+    "    if (gTri) {\n" \
+    "      vec2 q0 = f + gTv[0], q1 = f + gTv[1], q2 = f + gTv[2];\n" \
+    "      vec2 e = min(abs(q0 - q1), min(abs(q1 - q2), abs(q0 - q2)));\n" \
+    "      if (e.x <= 0.02 && e.y <= 0.02) {\n" \
+    "        vec2 lo = min(q0, min(q1, q2)), hi = max(q0, max(q1, q2));\n" \
+    "        vec2 a = (floor((ceil(lo - 0.5) + 0.5) / r) + 0.5) * r;\n" \
+    "        vec2 b = max(a, (floor((ceil(hi - 0.5) - 0.5) / r) + 0.5) * r);\n" \
+    "        own = clamp(own, a, b); h0 = clamp(h0, a, b); h1 = clamp(h1, a, b);\n" \
+    "      }\n" \
+    "    }\n" \
+    "    own = mix(f, own, c); h0 = mix(f, h0, c); h1 = mix(f, h1, c);\n" \
+    "    vec2 l = vec2(notEqual(h0, mix(f, u0, c))), g = vec2(notEqual(h1, mix(f, u0 + r, c))) * (1.0 - l);\n" \
+    "    gEo[s] = l * (u0 - own) + g * (u0 + r - own);\n" \
+    "    gEw[s] = (l * (1.0 - (p - i)) + g * (p - i)) * c;\n" \
+    "    vec4 tc = t + dx * (own.x - f.x) + dy * (own.y - f.y);\n" \
+    "    vec2 q = nvproj(tc).xy;\n" \
+    "    gQ[s] = true;\n" \
+    "    gO[s] = vec4(h0 - own, h1 - own);\n" \
+    "    gSx[s] = nvproj(tc + dx).xy - q;\n" \
+    "    gSy[s] = nvproj(tc + dy).xy - q;\n" \
+    "    gW[s] = (p - i) * c;\n" \
+    "    return tc;\n" \
+    "  }\n" \
     "  vec2 o = (floor(gl_FragCoord.xy / r) + 0.5) * r - gl_FragCoord.xy;\n" \
-    "  return t + (length(dx.xy * u) * r >= 0.75 ? dx * o.x : vec4(0.0)) +\n" \
-    "             (length(dy.xy * u) * r >= 0.75 ? dy * o.y : vec4(0.0));\n" \
+    "  if (min(d.x, d.y) > 1.25) return t;\n" \
+    "  o *= step(vec2(0.75), d);\n" \
+    "  return t + dx * o.x + dy * o.y;\n" \
     "}\n"
 
 /* GLSL source into buf (NUL-terminated); returns its length, or 0 if it did

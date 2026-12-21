@@ -38,6 +38,7 @@ static _Thread_local const char *t_devtexts;    /* pipeline_build: the texts the
 static uint64_t g_dc_build_ns;          /* the render thread's pipeline builds since the last swap */
 #endif
 #include "hw/xbox/hle/vk/pcache.h"
+#include "hw/xbox/hle/vk/swapchain.h"
 #include "hw/xbox/hle/vk/pipeasync.h"
 #include "native/core/debugopts.h"
 
@@ -2200,11 +2201,18 @@ static VkSamplerAddressMode addr_mode(uint32_t a)
     }
 }
 
-/* a stage's sampler takes the nearest texel: its texture word's
- * HLE_TEX_NEAREST (shader/ff.h) */
+/* a stage's texture word's filter bits (shader/ff.h): HLE_TEX_NEAREST, its
+ * sampler takes the nearest texel; HLE_TEX_CONV, a convolution filter's
+ * kernel (MIN 7, pb/kelvin.c tss: 1 quincunx, 2 Gaussian, the Gaussian for
+ * any other) */
 static uint32_t tex_nearest(const uint32_t *tss)
 {
-    return (tss[TSS_MAGFILTER] & 7) < 2 || (tss[TSS_MINFILTER] & 7) < 2 ? HLE_TEX_NEAREST : 0;
+    uint32_t conv = 0;
+    if ((tss[TSS_MINFILTER] & 7) == 7) {
+        uint32_t k = (tss[TSS_MINFILTER] >> 4) & 7;
+        conv = (k == 1 ? 1u : 2u) << HLE_TEX_CONV_SHIFT;
+    }
+    return ((tss[TSS_MAGFILTER] & 7) < 2 || (tss[TSS_MINFILTER] & 7) < 2 ? HLE_TEX_NEAREST : 0) | conv;
 }
 
 #define SMP_KEY_ADDR 0x3803Full         /* key's U, V, W */
@@ -6697,11 +6705,11 @@ static void fixed_bind(VkCommandBuffer cb, HleFfPush *pc)
     FixedKey k;
     const FixedImg *img[HLE_FF_STAGES];
     for (unsigned s = 0; s < HLE_FF_STAGES; s++) {
-        uint32_t slot = MIN(pc->tex[s] & 0xFFFFu, HLE_MAX_IMAGES - 1u), smp = (pc->tex[s] >> 16) & 0x7FFFu;
+        uint32_t slot = MIN(pc->tex[s] & 0xFFFFu, HLE_MAX_IMAGES - 1u), smp = (pc->tex[s] >> 16) & 0x0FFFu;
         img[s] = &g_dr.mirror[slot];
         k.id[s] = g_dr.mirror_id[slot];
         k.smp[s] = g_dr.smp[smp < g_dr.nsmp ? smp : 0].s;
-        pc->tex[s] = s | (1u + s) << 16 | (pc->tex[s] & HLE_TEX_NEAREST);
+        pc->tex[s] = s | (1u + s) << 16 | (pc->tex[s] & (HLE_TEX_NEAREST | HLE_TEX_CONV | HLE_TEX_SMOOTH2D));
     }
     VkDescriptorSet set = fixed_set(&k, img);
     if (set && (!g_rec.valid || g_rec.set0 != set)) {
@@ -7891,6 +7899,11 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
     pc.flags |= MIN(rs, 255u) << 16 | MIN(g_hle_rscale, 255u) << 24 |
                 (keep_place ? HLE_TEXEL_EDGE_FLAG : 0u) | (two_d ? HLE_FLAT2D_FLAG : 0u) |
                 (aax > 1.0f ? HLE_AA_X2_FLAG : 0u) | (aay > 1.0f ? HLE_AA_Y2_FLAG : 0u);
+    if (two_d && hle_present_smooth2d()) {
+        for (unsigned st = 0; st < HLE_FF_STAGES; st++) {
+            pc.tex[st] |= HLE_TEX_SMOOTH2D;
+        }
+    }
     if (!g_hvk.caps.bindless) {
         fixed_bind(cb, &pc);            /* the textures a set of the draw's own */
     }

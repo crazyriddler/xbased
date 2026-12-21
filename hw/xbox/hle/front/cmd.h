@@ -224,7 +224,7 @@ typedef struct HleCmdSwap {
                                    (32-bit texels), HLE_SWAP_NO_DUMP = none */
     uint32_t src_w, src_h;      /* the part of surf shown, from its top left (guest
                                    pixels, the antialiasing's included); 0: all */
-    uint32_t pad;
+    uint32_t black;             /* the TV encoder's output blanked: the display black */
 } HleCmdSwap;
 
 #define HLE_SWAP_NO_DUMP 0xFFFFFFFFu

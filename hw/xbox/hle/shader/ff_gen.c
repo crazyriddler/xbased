@@ -138,7 +138,7 @@ size_t hle_ff_vs_glsl(const HleFfVsKey *k, char *buf, size_t cap)
     if (xf) {
         put(&b, "mat4 m4(int i) { return mat4(f[i], f[i + 1], f[i + 2], f[i + 3]); }\n");
     }
-    put(&b, "void main() {\n  vSnap = vec4(0.0);\n");
+    put(&b, "void main() {\n  vSnap = vec4(0.0);\n  vKey = vec4(0.0);\n");
     if (normal && k->cmp_normal) {
         /* CMP: x, y 11 bits, z 10 bits, signed normalized (the dword is
          * often only 2-byte aligned: two 16-bit halves) */
@@ -508,7 +508,22 @@ size_t hle_ff_ps_glsl(const HleFfPsKey *k, char *buf, size_t cap)
     if (k->wbuf) {
         put(&b, HLE_WBUF_IN_GLSL);
     }
-    put(&b, "layout(location = 0) out vec4 oColor;\n" HLE_NVPROJ_GLSL HLE_NEAREST_DIR_GLSL "%s", k->two_d ? HLE_UNSNAP_GLSL : "");
+    put(&b, "layout(location = 0) out vec4 oColor;\n" HLE_NVPROJ_GLSL HLE_NEAREST_DIR_GLSL HLE_CONV_GLSL "%s",
+        k->two_d ? HLE_UNSNAP_GLSL : "");
+    if (k->two_d) {
+        /* a 2D stage's read (its native coordinates: a linear texture's in
+         * texels), four times over with the 2D smoothing (ff.h HLE_SAMP4_GLSL) */
+        put(&b, "vec4 fsamp1(uint s, vec2 uv) {\n"
+                "  uint ti = pc.tex[s] & 0xFFFFu, si = (pc.tex[s] >> 16) & 0x0FFFu;\n"
+                "  if ((pc.flags & (1u << s)) != 0u)\n"
+                "    uv /= vec2(textureSize(sampler2D(uTex2D[nonuniformEXT(ti)], uSmp[0]), 0)) /\n"
+                "          ((pc.flags & (256u << s)) != 0u ? float(pc.flags >> 24) : 1.0);\n"
+                HLE_NEAREST_GLSL("ti")
+                HLE_CONV_CALL_GLSL("ti", "si", "s", "uv")
+                "  return texture(sampler2D(uTex2D[nonuniformEXT(ti)], uSmp[nonuniformEXT(si)]), uv);\n"
+                "}\n"
+                HLE_SAMP4_GLSL("fsamp", "fsamp1"));
+    }
     if (k->sblend == 1 || k->sblend == 2 || (k->fbfetch & ~HLE_FB_ZEQ)) {
         put(&b, "layout(input_attachment_index = 0, set = 2, binding = 0) "
                 "uniform subpassInput uFb;\n");
@@ -520,6 +535,9 @@ size_t hle_ff_ps_glsl(const HleFfPsKey *k, char *buf, size_t cap)
     /* a 2D draw's coordinates where the vertices were, read at the console
      * pixel's centre (ff.h), before any stage can discard; any other draw's
      * as they come */
+    if (k->two_d) {
+        put(&b, "  tri2d();\n");
+    }
     for (unsigned s = 0; s < k->nstages; s++) {
         if (k->st[s].texture && k->two_d) {
             put(&b, "  vec4 vTex%u = snap2d(%uu, unsnap(vTex%ui));\n", s, s, s);
@@ -546,7 +564,9 @@ size_t hle_ff_ps_glsl(const HleFfPsKey *k, char *buf, size_t cap)
             }
         } else if (st->texture) {
             /* Xbox linear (non-swizzled) textures use texel coordinates */
-            if (s == 0 && k->point_sprite) {
+            if (k->two_d && !(s == 0 && k->point_sprite)) {
+                put(&b, "  vec4 t%u = fsamp(%uu, nvproj(vTex%u).xy);\n", s, s, s);
+            } else if (s == 0 && k->point_sprite) {
                 put(&b, "  vec2 uv0 = gl_PointCoord;\n");
             } else {
                 put(&b, "  vec2 uv%u = nvproj(vTex%u).xy;\n"
@@ -559,9 +579,14 @@ size_t hle_ff_ps_glsl(const HleFfPsKey *k, char *buf, size_t cap)
                         "sampler2D(uTex2D[nonuniformEXT(pc.tex[%u] & 0xFFFFu)], uSmp[0]), 0));\n",
                     s, s, s, s);
             }
-            put(&b, "  vec4 t%u = texture(sampler2D(uTex2D[nonuniformEXT(pc.tex[%u] & 0xFFFFu)], "
-                    "uSmp[nonuniformEXT((pc.tex[%u] >> 16) & 0x7FFFu)]), uv%u);\n",
-                s, s, s, s);
+            /* a convolution filter (ff.h HLE_TEX_CONV) or the sampler's own */
+            if (!k->two_d || (s == 0 && k->point_sprite)) {
+                put(&b, "  vec4 t%u = (pc.tex[%u] & 0x60000000u) != 0u ? sconv(pc.tex[%u] & 0xFFFFu, "
+                        "(pc.tex[%u] >> 16) & 0x0FFFu, uv%u, pc.tex[%u] >> 29 & 3u) :\n"
+                        "      texture(sampler2D(uTex2D[nonuniformEXT(pc.tex[%u] & 0xFFFFu)], "
+                        "uSmp[nonuniformEXT((pc.tex[%u] >> 16) & 0x0FFFu)]), uv%u);\n",
+                    s, s, s, s, s, s, s, s, s);
+            }
             if (st->alpha_kill) {               /* D3DTSS_ALPHAKILL */
                 put(&b, "  if (t%u.a == 0.0) discard;\n", s);
             }

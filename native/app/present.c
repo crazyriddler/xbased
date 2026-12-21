@@ -23,7 +23,6 @@ static bool g_ws_patch;     /* a widescreen patch on: auto's SD frames 16:9 (#53
 static int g_overscan;          /* percent: > 0 the edges cut off, < 0 a border */
 static int g_crop_l, g_crop_r, g_crop_t, g_crop_b;  /* console pixels off each edge */
 static bool g_fxaa;
-static bool g_smooth2d = true;
 static int g_upscale = NC_UPSCALE_BILINEAR;
 static int g_down;              /* downsampling: the console's resolution times it (0 off) */
 static bool g_shown;
@@ -48,6 +47,28 @@ int nc_upscale_from_name(const char *v)
                                                             : NC_UPSCALE_BILINEAR;
 }
 
+static pthread_t g_prep;
+static bool g_prep_on;
+
+static void *prep_thread(void *arg)
+{
+    hle_present_prepare(arg);
+    return NULL;
+}
+
+void nc_present_prepare_start(HleWindow *win)
+{
+    g_prep_on = pthread_create(&g_prep, NULL, prep_thread, win) == 0;
+}
+
+void nc_present_prepare_wait(void)
+{
+    if (g_prep_on) {
+        pthread_join(g_prep, NULL);
+        g_prep_on = false;
+    }
+}
+
 bool nc_present_init(void)
 {
     hle_disp_gamma_by_consumer(true); /* before the core starts: frames come without it */
@@ -60,11 +81,6 @@ bool nc_present_init(void)
 void nc_present_set_fxaa(bool on)
 {
     g_fxaa = on;
-}
-
-void nc_present_set_smooth2d(bool on)
-{
-    g_smooth2d = on;
 }
 
 void nc_present_set_upscale(int mode)
@@ -377,6 +393,7 @@ static void wait_next_frame(uint32_t seen)
 
 bool nc_present_frame(HleWindow *win)
 {
+    nc_present_prepare_wait();
     const uint32_t fronts = hle_disp_fronts();     /* before the look: one coming meanwhile ends the wait */
     count_frames();
     debug_poll();
@@ -385,7 +402,7 @@ bool nc_present_frame(HleWindow *win)
     /* what places and filters the frame, beside it and the window (the
      * crops folded over the AV mode's bits: a change of one is a change of
      * the key, and the shape's tween catches any other) */
-    const uint64_t key = ((uint64_t)fxaa | (uint64_t)upscale << 1 | (uint64_t)g_smooth2d << 3 | (uint64_t)g_dbg.average << 4 |
+    const uint64_t key = ((uint64_t)fxaa | (uint64_t)upscale << 1 | (uint64_t)g_dbg.average << 4 |
                           (uint64_t)g_widescreen << 5 | (uint64_t)(g_down == 4 ? 3 : g_down) << 6 |
                           (uint64_t)(uint32_t)g_aspect << 8 | (uint64_t)(uint32_t)(g_overscan + 64) << 16 |
                           (uint64_t)(nc_dev_nv2a_av_mode() >> 16) << 40 | (uint64_t)nc_dev_nv2a_av_title() << 56) ^
@@ -440,7 +457,6 @@ bool nc_present_frame(HleWindow *win)
     }
     const float fps = nc_osd_fps();
     hle_present_set_osd(nc_osd_level() ? (fps > 0 ? fps : 0.01f) : 0);
-    hle_present_set_smooth2d(g_smooth2d);
     hle_present_end(sx, sy, fxaa, upscale, g_dbg.average, g_down, key);
     g_presented_ns = now_ns();
     if (fresh) {
@@ -468,7 +484,6 @@ void nc_present_run_reset(void)
     g_overscan = 0;
     g_crop_l = g_crop_r = g_crop_t = g_crop_b = 0;
     g_fxaa = false;
-    g_smooth2d = true;
     g_upscale = NC_UPSCALE_BILINEAR;
     g_down = 0;
     __atomic_store_n(&g_shown, false, __ATOMIC_RELAXED);

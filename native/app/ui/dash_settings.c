@@ -506,14 +506,6 @@ static void rows_graphics(List *l)
         list_next_off(LIST_OFF, S_H_BY_TUBE);
     }
     opt_choice(l, S_UPSCALE, "upscale", uv, un, 4, "bilinear");
-    /* the 2D smoothing (#582), on unless set: off where the GPU can't keep
-     * up with it at a high render scale (#657); nearest and integer
-     * scaling keep the pixels hard, the tube's preset the console's */
-    const char *up = applied("upscale", "bilinear");
-    if (tube || !strcmp(up, "nearest") || !strcmp(up, "integer")) {
-        list_next_off(LIST_OFF, tube ? S_H_BY_TUBE : S_H_BY_NEAREST);
-    }
-    opt_bool(l, S_SMOOTH2D, "smooth2d", true, false);
     /* the frame at the render scale averaged to the console's resolution
      * (times 2 or 4) before it's scaled to the screen (#427) */
     static const char *dsv[] = {"0", "1", "2", "4"};
@@ -1010,6 +1002,22 @@ void scr_settings(void)
         opt_bool(&l, S_PREBUILD, "prebuild", true, false);
         cache_rows(&l);
         {
+            /* the boot animation before each game (#819, bootanim=, win_main.c):
+             * greyed while the hard disk hasn't one, looked for once a
+             * second while this page is up */
+            static uint64_t next_look;
+            static bool have;
+            if (SDL_GetTicks() >= next_look) {
+                char x[600];
+                have = dash_bootanim_find(NULL, x, sizeof(x));
+                next_look = SDL_GetTicks() + 1000;
+            }
+            if (!have) {
+                list_next_off(LIST_OFF, S_BOOT_ANIM_MISSING);
+            }
+            opt_bool(&l, S_BOOT_ANIM, "bootanim", false, false);
+        }
+        {
             /* the console's own dashboard (#516): its clock, language, video
              * and audio settings, which become the app's (console_cfg.c);
              * greyed while the hard disk hasn't it */
@@ -1231,7 +1239,12 @@ void scr_settings(void)
             const char *tn[] = {T(S_TOUCH_ALL), T(S_TOUCH_GAME), T(S_TOUCH_MENUS), T(S_OFF)};
             opt_choice(&l, S_TOUCH_PAD, "touch", tv, tn, 4, "auto");
             opt_int(&l, S_TOUCH_OPACITY, "touch.opacity", 10, 100, 10, 60, "%");
-            opt_bool(&l, S_TOUCH_VIBRATE, "touch.vibrate", true, false);
+            /* the device's own vibrator with player 1's rumble: while the
+             * touch controller plays, or always (a controller clipped to
+             * the phone with no motors of its own, #836) */
+            static const char *const vv[] = {"0", "1", "always"};
+            const char *vn[] = {T(S_OFF), T(S_VIB_TOUCH), T(S_VIB_ALWAYS)};
+            opt_choice(&l, S_TOUCH_VIBRATE, "touch.vibrate", vv, vn, 3, "1");
         }
 #endif
         {

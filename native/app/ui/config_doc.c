@@ -51,7 +51,6 @@ static const CfgDoc k_docs[] = {
     {"fxaa", "Anti-aliasing (FXAA): 1 on, 0 off"},
     {"aniso", "Anisotropic filtering: 0 off, 2, 4, 8 or 16"},
     {"upscale", "Upscaling to the screen: bilinear, fsr (AMD FSR 1), nearest or integer"},
-    {"smooth2d", "2D smoothing: 1 smooths 2D textures scaled up with the resolution, 0 leaves them"},
     {"downsample", "Downsampling: 0 off, or 1, 2 or 4 times the console's resolution the picture is averaged to first"},
     {"crt", "CRT filter: 0 off, 1 soft scanlines, 2 classic TV, 3 arcade monitor, guest, lottes, geom, beam (the "
             "beam simulator) or file:<name>.slangp"},
@@ -106,7 +105,7 @@ static const CfgDoc k_docs[] = {
                    "Graphics (Adreno GPUs only; xbased.ini only, read as xbased starts; the phone's own when it "
                    "can't start)"},
     {"touch.opacity", "Touch controller opacity: percent 10 to 100"},
-    {"touch.vibrate", "Vibrate the phone with the game's rumble while the touch controller plays: 1 or 0"},
+    {"touch.vibrate", "The device's vibration with player 1's rumble: 1 while the touch controller plays, always (with any controller too), 0 off"},
     {"android.refresh", "Screen refresh rate: auto (the fastest multiple of 60 Hz) or system (as the phone sets it), from the next start"},
     {"android.sustained", "Steady performance: 1 keeps the clocks the phone can hold for long (where it offers it), from the next start"},
     {"touch.layout", "Touch controller layout: the editor's moves and sizes, name:x,y,size;... (Reset in the editor clears it)"},
@@ -135,6 +134,8 @@ static const CfgDoc k_docs[] = {
     {"hdd", "The hard disk's folder"},
     {"loadram", "Load the game into memory: 1 reads the whole game into RAM before it starts"},
     {"cache.clear", "Clear the game cache at each start: 1 empties X, Y and Z so the game copies its files again"},
+    {"bootanim", "Boot animation: 1 plays the hard disk's before each game (Cerbios 3's E:\\Cerbios\\BootAnims\\Xbox, or "
+                 "Cerbios 2's C:\\BootAnims\\Xbox, or the one its cerbios.ini names), 0 games start straight away"},
     {"arcregion", "An arcade game's board region: jp, us or export"},
     {"clock", "Console clock: milliseconds ahead of the computer's time (no line: the computer's)"},
     {"tz", "Console time zone: minutes east of UTC (no line: the computer's)"},

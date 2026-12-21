@@ -73,7 +73,7 @@ static struct {
         uint64_t until;     /* pressed at least till then (ms): a tap shorter than a refresh still counts */
     } s[NCTL];
     bool menu;              /* the menu button pressed (touch_take_menu) */
-    bool vibrate;           /* touch.vibrate */
+    int vibrate;            /* touch.vibrate: 0 off, 1 the touch controller's, 2 always */
     bool no_vib;            /* the phone has no vibrator */
     int vib_strength;       /* the last pulse's (1..255) */
     uint64_t vib_until;     /* its end (ms), 0 still */
@@ -88,7 +88,7 @@ static struct {
     int bar_hit;            /* the editor's bar button under a finger */
 } g_tc = {.opacity = 60, .sel = -1, .bar_hit = -1, .player = -2, .menu_btn = true};
 
-void touch_config(const char *mode, int opacity, const char *layout, bool vibrate)
+void touch_config(const char *mode, int opacity, const char *layout, const char *vibrate)
 {
     g_tc.configured = true;
     g_tc.mode = !mode                    ? TM_ALL
@@ -96,7 +96,7 @@ void touch_config(const char *mode, int opacity, const char *layout, bool vibrat
                 : !strcmp(mode, "menus") ? TM_MENUS
                 : !strcmp(mode, "off")   ? TM_OFF
                                          : TM_ALL;    /* (auto; "on" from a test build too) */
-    g_tc.vibrate = vibrate;
+    g_tc.vibrate = !vibrate || !*vibrate ? 1 : !strcmp(vibrate, "always") ? 2 : atoi(vibrate) != 0;
     g_tc.opacity = opacity < 10 ? 10 : opacity > 100 ? 100 : opacity;
     for (int i = 0; i < NCTL; i++) {
         g_tc.dx[i] = g_tc.dy[i] = 0;
@@ -141,7 +141,7 @@ void touch_in_menus(bool menus, bool menu_button)
 bool touch_shown(void)
 {
     if (!g_tc.configured) {
-        touch_config(NULL, 60, NULL, true);     /* (a run with no settings read: the Xbox dashboard's) */
+        touch_config(NULL, 60, NULL, NULL);     /* (a run with no settings read: the Xbox dashboard's) */
     }
     if (g_tc.editing) {
         return true;
@@ -598,7 +598,8 @@ void touch_rumble(uint16_t l, uint16_t r)
     /* a strength the game leaves as it is ends after a second, as a
      * controller's (SDL_RumbleGamepad's 1000 ms, sent at each change): a
      * pause doesn't keep the phone shaking */
-    if (!m || now - g_tc.vib_changed > 1000 || !g_tc.vibrate || g_tc.editing || !touch_shown() || g_tc.no_vib) {
+    if (!m || now - g_tc.vib_changed > 1000 || !g_tc.vibrate || g_tc.editing ||
+        (g_tc.vibrate == 1 && !touch_shown()) || g_tc.no_vib) {
         if (g_tc.vib_until > now) {
             nc_android_rumble(0, 0);
         }
@@ -617,6 +618,11 @@ void touch_rumble(uint16_t l, uint16_t r)
         g_tc.vib_until = now + 150;
         g_tc.vib_strength = strength;
     }
+}
+
+bool touch_vibrate_always(void)
+{
+    return g_tc.vibrate == 2;
 }
 
 bool touch_take_menu(void)

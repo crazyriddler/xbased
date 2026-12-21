@@ -1,5 +1,39 @@
 # xbased changelog
 
+## 1.4.5 (2026-12)
+
+### New
+- A boot animation can play before each game. Copy the one from Cerbios 3
+  or Cerbios 2 into the emulated hard disk and turn on Boot animation in
+  Settings > System. Without the file, or with it off, games start as
+  before (#819).
+- On Android, Device vibration in Settings > Controls can play player 1's
+  rumble on the device with any controller, for handhelds like the Odin 3
+  whose motors Android sees as the device's own (#836).
+
+### Changes
+- 2D smoothing has no setting anymore. It's always on when the picture is
+  scaled up with bilinear or FSR, costs a fraction of what it did, and
+  small text packed into large textures keeps its strokes apart at high
+  resolutions (#835).
+- The window shows its first picture sooner, closer to 1.3.x. The covers'
+  files are checked in the background, and on Windows the GPU is set up
+  while the rest of the app starts (#831).
+
+### Fixes
+- The Xbox dashboard's menus and other 2D drawn through the console's
+  convolution filters came out sharp and jagged. They're soft now, as on
+  the console (#833).
+- The frame counter showed 0 from the second game started in a session
+  (#823).
+- In Jedi Academy, shards of polygons stuck out of the characters' clothes,
+  faces and hands (#822).
+- Max Payne showed stripes over the screen for a moment as its intro
+  started. A game that turns the TV picture off while it sets its screen
+  up again now shows black, as on the console.
+- The saves list could come up empty after opening a game's saved games
+  page.
+
 ## 1.4.4 (2026-12)
 
 ### New

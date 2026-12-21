@@ -2127,6 +2127,27 @@ static void cmd_swap_present(const HleCmdSwap *c)
     s_written_ns = now;
     HleVkSurf *src = hle_surf_get(c->surf);
     int slot = hle_disp_begin_write(c->swap_id, c->value);
+    if (c->black) {
+        /* the TV encoder's output blanked (AV_OPTION_BLANK_SCREEN): black,
+         * whatever the frame holds */
+        if (slot >= 0) {
+            VkCommandBuffer cb = cb_get();
+            VkImage dst = hle_disp_image(slot);
+            const VkClearColorValue k = { .float32 = { 0.0f, 0.0f, 0.0f, 1.0f } };
+            const VkImageSubresourceRange rr = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            hle_img_barrier(cb, dst, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            T.vkCmdClearColorImage(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &k, 1, &rr);
+            hle_img_barrier(cb, dst, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
+        submit(c->value);
+        if (slot >= 0) {
+            hle_disp_end_write(slot);
+        }
+        g_back.st.swaps++;
+        return;
+    }
     if (src && slot >= 0 && hle_surf_ensure(src) &&
         (src->aspect & VK_IMAGE_ASPECT_COLOR_BIT)) {
         VkCommandBuffer cb = cb_get();

@@ -66,16 +66,11 @@
 
 #define T (g_ps.t)
 #define PS_FRAMES 3             /* the presenter's submits in flight */
-enum { SET_WINDOW, SET_FXAA, SET_EASU, SET_OSD, SET_DOWN, SET_BLOCK, SET_NEAR, SET_RUN, SET_SMOOTH, SET_SMOOTH_V,
-       SET_TILES, SET_TILES2, SET_PICK, PS_SETS };  /* a frame's descriptor sets */
+enum { SET_WINDOW, SET_FXAA, SET_EASU, SET_OSD, SET_DOWN, PS_SETS };  /* a frame's descriptor sets */
 #define PS_RAMP 1024            /* a frame's share of the ramp buffer (768 used) */
-#define PS_TILE 32              /* the 2D smoothing's tiles, pixels a side: past FXAA's reach (31) */
-#define PS_STR_(x) #x
-#define PS_STR(x) PS_STR_(x)    /* PS_TILE in the shaders: a constant divides each pixel's place far faster */
 
 /* the window's pipelines, then those into images of ours (R8G8B8A8) */
-enum { P_BILINEAR, P_AREA, P_RCAS, P_CRT, P_OSD, P_KDOWN, P_KUP, P_FXAA, P_EASU, P_DOWN, P_SLIN, P_BLOCK, P_NEAR,
-       P_RUN, P_SMOOTH, P_TILES, P_TILES2, P_PICK, P_FXAA_PICK, P_COUNT };
+enum { P_BILINEAR, P_AREA, P_RCAS, P_CRT, P_OSD, P_KDOWN, P_KUP, P_FXAA, P_EASU, P_DOWN, P_SLIN, P_COUNT };
 
 /* An image of ours a pass draws into and the window's pass samples. */
 typedef struct PsImg {
@@ -87,7 +82,6 @@ typedef struct PsImg {
     uint64_t serial;            /* the frame it holds (0: none) */
     bool fxaa;                  /* FSR's, downsampling's: made from FXAA's */
     bool down;                  /* FSR's: made from downsampling's */
-    bool smooth;                /* FXAA's, FSR's, downsampling's: made from the 2D smoothing's */
 } PsImg;
 
 typedef struct PsFrame {
@@ -124,10 +118,8 @@ static struct {
     VkBuffer ubo;
     VkDeviceMemory ubo_mem;
     uint8_t *ubo_map;
-    VkShaderModule vs, vs_tile, fs[P_COUNT];
+    VkShaderModule vs, fs[P_COUNT];
     VkPipeline pipe[P_COUNT];
-    VkPipeline blk[9];          /* Block's for each render scale (block_pipe()) */
-    uint32_t blk_tried;         /* the scales it was made for, failed too */
     VkFormat pipe_fmt;          /* the window pipelines' */
     PsFrame fr[PS_FRAMES];
     unsigned cur;
@@ -150,11 +142,8 @@ static struct {
     bool have, using;           /* f held; inside hle_disp_use_begin */
     uint64_t serial;            /* frames taken */
     /* FXAA's image (the frame's size), FSR's (the frame's in the window),
-     * downsampling's (the console's resolution times it), the 2D
-     * smoothing's console pixels (bk, bn, bp: its passes'), frames (sh
-     * across, then Pick's whole picture without FXAA, sm both ways: their
-     * tiles near 2D shapes alone) and tiles (tc, tm: k_fs_tiles') */
-    PsImg fx, up, dn, bk, bn, bp, sh, sm, tc, tm;
+     * downsampling's (the console's resolution times it) */
+    PsImg fx, up, dn;
     /* the display's gamma ramp: the game's (base) through the calibration's
      * curve (cal, the one it was made with; hw/xbox/hle/calib.h) */
     uint8_t ramp[3][256], base[3][256];
@@ -271,209 +260,6 @@ static const char k_fs_slin[] =
     K_BOX_MEAN
     "void main() {\n"
     "  o = ramp(box_mean());\n"
-    "}\n";
-/* The 2D smoothing (#582), outside the emulation, on the frame as it came:
- * at a render scale a 2D draw's console pixel is one colour over all its
- * image pixels (shader/ff.h snap2d), a block of extra.x a side on the
- * scale's grid, and a HUD's letters and bars showed those blocks where the
- * console's picture, scaled up bilinearly, was smooth. Over a 3D picture a
- * blended one's blocks are not of one colour: what marks them is the step
- * at their edges, which the picture under them doesn't have.
- * Block (at the console's resolution): each console pixel's right and
- * bottom edge, the frame's pixels on each side of it along all its length
- * (j: the step across it, g: the larger one inside either block next to
- * it, channels summed): r, g its step stands out on the whole (summed over
- * the edge, j at least 1.5 g and 3/255 a pixel); b, a a 2D draw's edge for
- * sure: j over 2 g + 8/255 at every pixel and the same step all along
- * (each within a quarter of their mean and 2/255; a 3D picture's texels
- * and edges that happen to lie on the grid change along it).
- * Its pipelines for each scale have the block's size as a constant (BN,
- * block_pipe()): with it read at run time its loops ran one fetch after
- * another (0.8 to 1 ms a frame at 6x on a Radeon 890M, 0.6 with it a
- * constant, #715); the general one (BN 0) reads extra.x. */
-#define K_FS_STEP \
-    "int idot(ivec2 a, ivec2 b) { return a.x * b.x + a.y * b.y; }\n" \
-    "float sa(vec3 v) { return abs(v.r) + abs(v.g) + abs(v.b); }\n" \
-    "vec3 px(ivec2 q) { return texelFetch(u_tex, clamp(q, ivec2(0), textureSize(u_tex, 0) - 1), 0).rgb; }\n"
-static const char k_fs_block[] =
-    K_FS_STEP
-    "layout(constant_id = 0) const int BN = 0;\n"
-    "vec2 edge(ivec2 b, int n, ivec2 e) {\n"
-    "  ivec2 s = ivec2(1) - e, q0 = b * n + e * n;\n"
-    "  if (idot(q0, e) + 1 >= idot(textureSize(u_tex, 0), e)) return vec2(0.0);\n"
-    "  float sj = 0.0, sg = 0.0;\n"
-    "  vec3 jv = vec3(0.0);\n"
-    "  bool sure = true;\n"
-    "  for (int i = 0; i < n; i++) {\n"
-    "    ivec2 q = q0 + s * i;\n"
-    "    vec3 a2 = px(q - 2 * e), a1 = px(q - e), b1 = px(q), b2 = px(q + e);\n"
-    "    float j = sa(b1 - a1), g = max(sa(a1 - a2), sa(b2 - b1));\n"
-    "    sj += j;\n"
-    "    sg += g;\n"
-    "    jv += b1 - a1;\n"
-    "    sure = sure && j > 2.0 * g + 8.0 / 255.0;\n"
-    "  }\n"
-    "  jv /= float(n);\n"
-    "  for (int i = 0; i < n && sure; i++) {\n"
-    "    ivec2 q = q0 + s * i;\n"
-    "    sure = sa(px(q) - px(q - e) - jv) <= 0.25 * sa(jv) + 2.0 / 255.0;\n"
-    "  }\n"
-    "  return vec2(sj >= 1.5 * sg && sj >= float(n) * 3.0 / 255.0 ? 1.0 : 0.0, sure ? 1.0 : 0.0);\n"
-    "}\n"
-    "void main() {\n"
-    "  int n = BN > 0 ? BN : int(pc.extra.x + 0.5);\n"
-    "  ivec2 b = ivec2(gl_FragCoord.xy);\n"
-    "  vec2 r = edge(b, n, ivec2(1, 0)), d = edge(b, n, ivec2(0, 1));\n"
-    "  o = vec4(r.x, d.x, r.y, d.y);\n"
-    "}\n";
-/* Near: a console pixel is in a 2D shape's place when edges with a step at
- * every pixel lie both across and down within 4 console pixels of it (a
- * letter's, an icon's corners): a 3D edge on the grid's lines (an upright
- * wall's at a level view, 1 in extra.x of them) is one line alone. Out:
- * r, g as Block's, b that. */
-static const char k_fs_near[] =
-    "void main() {\n"
-    "  ivec2 b = ivec2(gl_FragCoord.xy), top = textureSize(u_tex, 0) - 1;\n"
-    "  bool v = false, h = false;\n"
-    "  for (int y = -4; y <= 4; y++) {\n"
-    "    for (int x = -4; x <= 4; x++) {\n"
-    "      vec4 k = texelFetch(u_tex, clamp(b + ivec2(x, y), ivec2(0), top), 0);\n"
-    "      v = v || k.b > 0.5;\n"
-    "      h = h || k.a > 0.5;\n"
-    "    }\n"
-    "  }\n"
-    "  vec4 k = texelFetch(u_tex, b, 0);\n"
-    "  o = vec4(k.r, k.g, v && h ? 1.0 : 0.0, 1.0);\n"
-    "}\n";
-/* Run: the shape's place goes on along its straight edges (a bar's sides,
- * past 4 console pixels from its corners, a gradient's steps not all at
- * every pixel): an edge whose step stands out followed along its line,
- * each way as far as it goes on, to a console pixel in the place on either
- * side of it (no fixed reach: Halo's menu lines, ~190 console pixels with
- * their corners at the ends, kept their middles square at 64). Out: r, g
- * as Block's, b in the place. */
-static const char k_fs_run[] =
-    "int bits(ivec2 q) { vec4 k = texelFetch(u_tex, q, 0); return (k.r > 0.5 ? 2 : 0) + (k.g > 0.5 ? 1 : 0); }\n"
-    "bool in2d(ivec2 q) { return texelFetch(u_tex, q, 0).b > 0.5; }\n"
-    "void main() {\n"
-    "  ivec2 b = ivec2(gl_FragCoord.xy), top = textureSize(u_tex, 0) - 1;\n"
-    "  vec4 k = texelFetch(u_tex, b, 0);\n"
-    "  bool p = k.b > 0.5;\n"
-    "  for (int m = 0; m < 2 && !p; m++) {\n"
-    "    int bit = m == 0 ? 2 : 1;\n"
-    "    ivec2 across = m == 0 ? ivec2(1, 0) : ivec2(0, 1), along = ivec2(1) - across;\n"
-    "    if ((bits(b) & bit) == 0) continue;\n"
-    "    for (int s = -1; s <= 1 && !p; s += 2) {\n"
-    "      for (int i = 0; i <= top.x * along.x + top.y * along.y; i++) {\n"
-    "        ivec2 q = b + along * (s * i);\n"
-    "        if (any(lessThan(q, ivec2(0))) || any(greaterThan(q, top)) || (bits(q) & bit) == 0) break;\n"
-    "        if (in2d(q) || in2d(min(q + across, top))) {\n"
-    "          p = true;\n"
-    "          break;\n"
-    "        }\n"
-    "      }\n"
-    "    }\n"
-    "  }\n"
-    "  o = vec4(k.r, k.g, p ? 1.0 : 0.0, 1.0);\n"
-    "}\n";
-/* Smooth, along one axis (extra.y: 0 across, 1 down; the first's output
- * the second's input, the two a bilinear mix): a pixel takes the step at
- * its console pixel's nearer edge, when it stands out there and a 2D
- * shape's place is on either side, spread as the bilinear mix of the two
- * console pixels' centres spreads it: the step less what the picture
- * under it changes by across a pixel (its slope inside each block), so a
- * blended block keeps the 3D picture under it and one of one colour comes
- * out the exact mix. Any other pixel stays as it is. */
-static const char k_fs_smooth[] =
-    "layout(set = 0, binding = 2) uniform sampler2D u_blk;\n"
-    K_FS_STEP
-    "void main() {\n"
-    "  int n = int(pc.extra.x + 0.5);\n"
-    "  ivec2 e = pc.extra.y < 0.5 ? ivec2(1, 0) : ivec2(0, 1);\n"
-    "  ivec2 p = ivec2(gl_FragCoord.xy), nb = textureSize(u_blk, 0), b = p / n;\n"
-    "  vec3 c = texelFetch(u_tex, p, 0).rgb;\n"
-    "  o = vec4(c, 1.0);\n"
-    "  float d = (float(idot(p, e)) + 0.5) / float(n) - (float(idot(b, e)) + 0.5);\n"
-    "  if (abs(d) < 1.0e-4) return;\n"
-    "  ivec2 lb = d > 0.0 ? b : b - e;\n"
-    "  if (any(lessThan(lb, ivec2(0))) || any(greaterThanEqual(lb + e, nb))) return;\n"
-    "  vec4 k0 = texelFetch(u_blk, lb, 0), k1 = texelFetch(u_blk, lb + e, 0);\n"
-    "  if ((e.x == 1 ? k0.r : k0.g) < 0.5 || max(k0.b, k1.b) < 0.5) return;\n"
-    "  ivec2 q = p * (ivec2(1) - e) + e * ((idot(lb, e) + 1) * n);\n"
-    "  vec3 a2 = px(q - 2 * e), a1 = px(q - e), b1 = px(q), b2 = px(q + e);\n"
-    "  o = vec4(c + ((b1 - a1) - 0.5 * ((a1 - a2) + (b2 - b1))) * d, 1.0);\n"
-    "}\n";
-/* The 2D smoothing by tiles (PS_TILE pixels a side). Over a 3D picture
- * Smooth changes the few pixels about a 2D shape's edges and copies all
- * the others, and its two passes over the whole frame (at 6x, 4320x2880
- * written twice, then read by FXAA) took a frame over 16.7 ms on smaller
- * GPUs (#715). Smooth now draws the tiles within two of one it may change a
- * pixel in, FXAA reads them in the tiles within one of those and the frame
- * itself elsewhere, the same pixels as far as it reads (31 pixels), and
- * without FXAA a pass picks them so.
- * Tiles: a tile (extra.y pixels a side) in which Smooth may change a pixel:
- * one of its console pixels (extra.x the scale), or the one before it
- * across or down, has a step Smooth spreads (Run's image). */
-static const char k_fs_tiles[] =
-    "void main() {\n"
-    "  int n = int(pc.extra.x + 0.5), ts = int(pc.extra.y + 0.5);\n"
-    "  ivec2 t = ivec2(gl_FragCoord.xy), top = textureSize(u_tex, 0) - 1;\n"
-    "  ivec2 c0 = max(t * ts / n - 1, ivec2(0)), c1 = min(((t + 1) * ts - 1) / n, top);\n"
-    "  bool m = false;\n"
-    "  for (int y = c0.y; y <= c1.y && !m; y++) {\n"
-    "    for (int x = c0.x; x <= c1.x && !m; x++) {\n"
-    "      ivec2 c = ivec2(x, y);\n"
-    "      vec4 k = texelFetch(u_tex, c, 0);\n"
-    "      m = (k.r >= 0.5 && max(k.b, texelFetch(u_tex, min(c + ivec2(1, 0), top), 0).b) >= 0.5) ||\n"
-    "          (k.g >= 0.5 && max(k.b, texelFetch(u_tex, min(c + ivec2(0, 1), top), 0).b) >= 0.5);\n"
-    "    }\n"
-    "  }\n"
-    "  o = vec4(m ? 1.0 : 0.0, 0.0, 0.0, 1.0);\n"
-    "}\n";
-/* Tiles2: r a tile within one of Tiles' (FXAA reads Smooth's picture
- * there), g within two (Smooth draws them). */
-static const char k_fs_tiles2[] =
-    "void main() {\n"
-    "  ivec2 t = ivec2(gl_FragCoord.xy), top = textureSize(u_tex, 0) - 1;\n"
-    "  float r1 = 0.0, r2 = 0.0;\n"
-    "  for (int y = -2; y <= 2; y++) {\n"
-    "    for (int x = -2; x <= 2; x++) {\n"
-    "      if (texelFetch(u_tex, clamp(t + ivec2(x, y), ivec2(0), top), 0).r > 0.5) {\n"
-    "        r2 = 1.0;\n"
-    "        if (abs(x) <= 1 && abs(y) <= 1) r1 = 1.0;\n"
-    "      }\n"
-    "    }\n"
-    "  }\n"
-    "  o = vec4(r1, r2, 0.0, 1.0);\n"
-    "}\n";
-/* Pick: Smooth's picture (binding 2) in the tiles within one of a changed
- * one (binding 3's r, PS_TILE the tile's size), the frame elsewhere. */
-static const char k_fs_pick[] =
-    "layout(set = 0, binding = 2) uniform sampler2D u_sm;\n"
-    "layout(set = 0, binding = 3) uniform sampler2D u_tm;\n"
-    "void main() {\n"
-    "  ivec2 p = ivec2(gl_FragCoord.xy);\n"
-    "  bool sm = texelFetch(u_tm, p / " PS_STR(PS_TILE) ", 0).r > 0.5;\n"
-    "  o = vec4((sm ? texelFetch(u_sm, p, 0) : texelFetch(u_tex, p, 0)).rgb, 1.0);\n"
-    "}\n";
-/* Smooth's vertex shader: instance i the tile (i % columns, i / columns) of
- * the tile image (binding 3), drawn where its channel rect.z (0 r, 1 g) is
- * set and out of sight elsewhere. rect.xy: the image's size, rect.w: the
- * tile's. */
-static const char k_vs_tile[] =
-    "#version 450\n"
-    "layout(push_constant) uniform P { vec4 rect; vec4 extra; } pc;\n"
-    "layout(set = 0, binding = 3) uniform sampler2D u_tm;\n"
-    "layout(location = 0) out vec2 v_uv;\n"
-    "void main() {\n"
-    "  int cols = textureSize(u_tm, 0).x;\n"
-    "  ivec2 t = ivec2(gl_InstanceIndex % cols, gl_InstanceIndex / cols);\n"
-    "  vec4 m = texelFetch(u_tm, t, 0);\n"
-    "  vec2 c = vec2(gl_VertexIndex & 1, gl_VertexIndex >> 1);\n"
-    "  vec2 q = min((vec2(t) + c) * pc.rect.w, pc.rect.xy) / pc.rect.xy;\n"
-    "  v_uv = q;\n"
-    "  bool on = (pc.rect.z < 0.5 ? m.r : m.g) > 0.5;\n"
-    "  gl_Position = on ? vec4(q * 2.0 - 1.0, 0.0, 1.0) : vec4(-2.0, -2.0, 0.0, 1.0);\n"
     "}\n";
 /* A CRT's look (hle_present_set_crt): the frame's lines as scanlines (a
  * gaussian beam across each source line, wider where brighter), a phosphor
@@ -684,21 +470,6 @@ static const char k_fs_fxaa[] =
     K_FS_FXAA_HEAD
     "#define FXT u_tex\n"
     "void main() {\n" K_FS_FXAA_BODY "}\n";
-/* FXAA over the 2D smoothing's picture (k_fs_tiles'): Smooth's tiles
- * (binding 2) in the tiles within one of a changed one (binding 3's r,
- * PS_TILE the tile's size), the frame elsewhere. */
-static const char k_fs_fxaa_pick[] =
-    "layout(set = 0, binding = 2) uniform sampler2D u_sm;\n"
-    "layout(set = 0, binding = 3) uniform sampler2D u_tm;\n"
-    K_FS_FXAA_HEAD
-    "#define FXT u_sm\n"
-    "void fxaa_sm() {\n" K_FS_FXAA_BODY "}\n"
-    "#undef FXT\n"
-    "#define FXT u_tex\n"
-    "void fxaa_frame() {\n" K_FS_FXAA_BODY "}\n"
-    "void main() {\n"
-    "  if (texelFetch(u_tm, ivec2(gl_FragCoord.xy) / " PS_STR(PS_TILE) ", 0).r > 0.5) fxaa_sm(); else fxaa_frame();\n"
-    "}\n";
 /* AMD FidelityFX Super Resolution 1 (ffx_fsr1.h, its 32-bit FsrEasuF and
  * FsrRcasF), MIT: licenses/amd-fsr1.license.txt. EASU draws into an image
  * of the frame's size in the window: extra = the frame's width and height,
@@ -824,9 +595,9 @@ static VkShaderModule module(HleShaderStage stage, const char *head, const char 
     return m;
 }
 
-/* si: the fragment shader's constants (NULL: their defaults) */
-static VkPipeline pipeline_si(VkShaderModule vs, VkShaderModule fs, VkFormat fmt, const VkSpecializationInfo *si)
+static VkPipeline pipeline(VkShaderModule fs, VkFormat fmt)
 {
+    VkShaderModule vs = g_ps.vs;
     if (!vs || !fs) {
         return VK_NULL_HANDLE;
     }
@@ -834,7 +605,7 @@ static VkPipeline pipeline_si(VkShaderModule vs, VkShaderModule fs, VkFormat fmt
         { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
           .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vs, .pName = "main" },
         { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-          .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fs, .pName = "main", .pSpecializationInfo = si } };
+          .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fs, .pName = "main" } };
     VkPipelineVertexInputStateCreateInfo vi = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
     VkPipelineInputAssemblyStateCreateInfo ia = {
@@ -878,33 +649,6 @@ static VkPipeline pipeline_si(VkShaderModule vs, VkShaderModule fs, VkFormat fmt
     return p;
 }
 
-static VkPipeline pipeline_vs(VkShaderModule vs, VkShaderModule fs, VkFormat fmt)
-{
-    return pipeline_si(vs, fs, fmt, NULL);
-}
-
-static VkPipeline pipeline(VkShaderModule fs, VkFormat fmt)
-{
-    return pipeline_vs(g_ps.vs, fs, fmt);
-}
-
-/* Block's pipeline for a block of n pixels a side (the render scale), n a
- * constant in it, made the first time that scale smooths (the general one
- * if it can't be) */
-static VkPipeline block_pipe(uint32_t n)
-{
-    if (n >= ARRAY_SIZE(g_ps.blk)) {
-        return g_ps.pipe[P_BLOCK];
-    }
-    if (!g_ps.blk[n] && !(g_ps.blk_tried & 1u << n)) {
-        const int32_t bn = (int32_t)n;
-        const VkSpecializationMapEntry me = { 0, 0, sizeof(bn) };
-        const VkSpecializationInfo si = { 1, &me, sizeof(bn), &bn };
-        g_ps.blk_tried |= 1u << n;
-        g_ps.blk[n] = pipeline_si(g_ps.vs, g_ps.fs[P_BLOCK], VK_FORMAT_R8G8B8A8_UNORM, &si);
-    }
-    return g_ps.blk[n] ? g_ps.blk[n] : g_ps.pipe[P_BLOCK];
-}
 
 /* ---- setup ---- */
 
@@ -921,17 +665,11 @@ static bool init(void)
         .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
         .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
         .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .maxLod = 0.0f };
-    /* bindings 2 and 3: a second and third image, the 2D smoothing's (only
-     * its sets write them, only its shaders read them, 3 its tiles' vertex
-     * shader too) */
-    VkDescriptorSetLayoutBinding b[4] = {
+    VkDescriptorSetLayoutBinding b[2] = {
         { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL },
-        { 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL },
-        { 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL },
-        { 3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-          NULL } };
+        { 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL } };
     VkDescriptorSetLayoutCreateInfo dci = {
-        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 4, .pBindings = b };
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 2, .pBindings = b };
     if (T.vkCreateSemaphore(g_hvk.dev, &tsi, NULL, &g_ps.tl) != VK_SUCCESS ||
         T.vkCreateSampler(g_hvk.dev, &sci, NULL, &g_ps.smp) != VK_SUCCESS ||
         T.vkCreateSampler(g_hvk.dev, &(VkSamplerCreateInfo){ .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
@@ -949,7 +687,7 @@ static bool init(void)
     VkPipelineLayoutCreateInfo lci = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
         .pSetLayouts = &g_ps.dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pcr };
-    VkDescriptorPoolSize ps[2] = { { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3 * PS_FRAMES * PS_SETS },
+    VkDescriptorPoolSize ps[2] = { { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, PS_FRAMES * PS_SETS },
                                    { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, PS_FRAMES * PS_SETS } };
     VkDescriptorPoolCreateInfo pci = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = PS_FRAMES * PS_SETS,
@@ -1005,11 +743,9 @@ static bool init(void)
         f->ramp_stale = true;
     }
     g_ps.vs = module(HLE_SHADER_VERTEX, k_vs, "");
-    g_ps.vs_tile = module(HLE_SHADER_VERTEX, k_vs_tile, "");
     static const char *const body[P_COUNT] = { k_fs_bilinear, k_fs_area, k_fs_rcas, k_fs_crt, k_fs_osd,
                                                k_fs_kdown, k_fs_kup, k_fs_fxaa, k_fs_easu, k_fs_down,
-                                               k_fs_slin, k_fs_block, k_fs_near, k_fs_run, k_fs_smooth,
-                                               k_fs_tiles, k_fs_tiles2, k_fs_pick, k_fs_fxaa_pick };
+                                               k_fs_slin };
     for (unsigned i = 0; i < P_COUNT; i++) {
         g_ps.fs[i] = module(HLE_SHADER_FRAGMENT, k_fs_head, body[i]);
     }
@@ -1017,20 +753,10 @@ static bool init(void)
     g_ps.pipe[P_EASU] = pipeline(g_ps.fs[P_EASU], VK_FORMAT_R8G8B8A8_UNORM);
     g_ps.pipe[P_DOWN] = pipeline(g_ps.fs[P_DOWN], VK_FORMAT_R8G8B8A8_UNORM);
     g_ps.pipe[P_SLIN] = pipeline(g_ps.fs[P_SLIN], VK_FORMAT_R8G8B8A8_UNORM);
-    g_ps.pipe[P_BLOCK] = pipeline(g_ps.fs[P_BLOCK], VK_FORMAT_R8G8B8A8_UNORM);
-    g_ps.pipe[P_NEAR] = pipeline(g_ps.fs[P_NEAR], VK_FORMAT_R8G8B8A8_UNORM);
-    g_ps.pipe[P_RUN] = pipeline(g_ps.fs[P_RUN], VK_FORMAT_R8G8B8A8_UNORM);
-    g_ps.pipe[P_SMOOTH] = pipeline_vs(g_ps.vs_tile, g_ps.fs[P_SMOOTH], VK_FORMAT_R8G8B8A8_UNORM);
-    g_ps.pipe[P_TILES] = pipeline(g_ps.fs[P_TILES], VK_FORMAT_R8G8B8A8_UNORM);
-    g_ps.pipe[P_TILES2] = pipeline(g_ps.fs[P_TILES2], VK_FORMAT_R8G8B8A8_UNORM);
-    g_ps.pipe[P_PICK] = pipeline(g_ps.fs[P_PICK], VK_FORMAT_R8G8B8A8_UNORM);
-    g_ps.pipe[P_FXAA_PICK] = pipeline(g_ps.fs[P_FXAA_PICK], VK_FORMAT_R8G8B8A8_UNORM);
-    hle_log("xbased-hle-back", "present: ready (shaders: bilinear %d, averaging %d, FSR %d, FXAA %d, 2D smoothing %d)",
+    hle_log("xbased-hle-back", "present: ready (shaders: bilinear %d, averaging %d, FSR %d, FXAA %d)",
             g_ps.fs[P_BILINEAR] != VK_NULL_HANDLE, g_ps.fs[P_AREA] != VK_NULL_HANDLE,
             g_ps.fs[P_RCAS] != VK_NULL_HANDLE && g_ps.pipe[P_EASU] != VK_NULL_HANDLE,
-            g_ps.pipe[P_FXAA] != VK_NULL_HANDLE,
-            g_ps.pipe[P_BLOCK] && g_ps.pipe[P_NEAR] && g_ps.pipe[P_RUN] && g_ps.pipe[P_SMOOTH] &&
-                g_ps.pipe[P_TILES] && g_ps.pipe[P_TILES2] && g_ps.pipe[P_PICK]);
+            g_ps.pipe[P_FXAA] != VK_NULL_HANDLE);
     return g_ps.fs[P_BILINEAR] != VK_NULL_HANDLE;
 }
 
@@ -2113,7 +1839,9 @@ bool hle_present_front_new(void)
     return front && (gen != g_ps.f.gen || swap_id != g_ps.f.swap_id);
 }
 
-bool hle_present_begin(HleWindow *win, uint32_t *w, uint32_t *h)
+/* The presenter set up, the window's surface and its swapchain made: what a
+ * frame needs before its picture */
+static bool ready_for(HleWindow *win)
 {
     if (g_ps.failed || !hle_vk_ready() || hle_vk_lost()) {
         return false;
@@ -2160,8 +1888,18 @@ bool hle_present_begin(HleWindow *win, uint32_t *w, uint32_t *h)
         return false;
     }
     const uint32_t ww = (uint32_t)win->width, wh = (uint32_t)win->height;
-    if ((!g_ps.sc || g_ps.stale || g_ps.vmode != vsync_now() || ww != g_ps.wsize.width || wh != g_ps.wsize.height) &&
-        !make_swapchain(ww, wh)) {
+    return (g_ps.sc && !g_ps.stale && g_ps.vmode == vsync_now() && ww == g_ps.wsize.width &&
+            wh == g_ps.wsize.height) || make_swapchain(ww, wh);
+}
+
+bool hle_present_prepare(HleWindow *win)
+{
+    return ready_for(win);
+}
+
+bool hle_present_begin(HleWindow *win, uint32_t *w, uint32_t *h)
+{
+    if (!ready_for(win)) {
         return false;
     }
     PsFrame *f = &g_ps.fr[g_ps.cur];
@@ -2477,46 +2215,6 @@ static void img_pass(VkCommandBuffer cb, PsFrame *f, unsigned set, PsImg *t, VkP
                      const float extra[4])
 {
     img_pass_ds(cb, f, f->set[set], t, p, src, extra);
-}
-
-/* Binding b (2 or 3, the 2D smoothing's) of ds to sample v (before the
- * window's pass: g_smp_near is off) */
-static void set_img(VkDescriptorSet ds, uint32_t b, VkImageView v)
-{
-    VkDescriptorImageInfo ii = { g_ps.smp, v, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-    VkWriteDescriptorSet wr = { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .dstBinding = b,
-                                .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                                .pImageInfo = &ii };
-    T.vkUpdateDescriptorSets(g_hvk.dev, 1, &wr, 0, NULL);
-}
-
-/* Smooth's pass (k_vs_tile's) over image t's tiles set in channel ch of the
- * tile image (g_ps.tm, binding 3 of the set), from src; t's other pixels
- * are left undefined (nothing reads them). */
-static void img_pass_tiles(VkCommandBuffer cb, PsFrame *f, unsigned set, PsImg *t, VkPipeline p, VkImageView src,
-                           float ch, const float extra[4])
-{
-    barrier(cb, t->img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-    rendering(cb, t->view, t->w, t->h, false);
-    if (p) {
-        const float pc[8] = { (float)t->w, (float)t->h, ch, (float)PS_TILE, extra[0], extra[1], extra[2], extra[3] };
-        VkDescriptorSet ds = f->set[set];
-        set_src(f, ds, src);
-        VkViewport vp = { 0, 0, (float)t->w, (float)t->h, 0.0f, 1.0f };
-        VkRect2D sc = { { 0, 0 }, { t->w, t->h } };
-        T.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
-        T.vkCmdSetViewport(cb, 0, 1, &vp);
-        T.vkCmdSetScissor(cb, 0, 1, &sc);
-        T.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ps.pl, 0, 1, &ds, 0, NULL);
-        T.vkCmdPushConstants(cb, g_ps.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, pc);
-        T.vkCmdDraw(cb, 4, g_ps.tm.w * g_ps.tm.h, 0, 0);
-    }
-    T.vkCmdEndRendering(cb);
-    barrier(cb, t->img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 }
 
 /* How the frame meets the window, logged when that changes. */
@@ -3424,11 +3122,11 @@ static void ov_cmds(VkCommandBuffer cb, PsFrame *f, uint32_t from, uint32_t to, 
     }
 }
 
-static bool g_smooth2d = true;
+static bool g_smooth2d_draw;            /* the frame's 2D draws read smoothly (hle_present_end) */
 
-void hle_present_set_smooth2d(bool on)
+bool hle_present_smooth2d(void)
 {
-    g_smooth2d = on;
+    return __atomic_load_n(&g_smooth2d_draw, __ATOMIC_RELAXED);
 }
 
 void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, int down, uint64_t key)
@@ -3507,78 +3205,18 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, i
      * into SHADER_READ_ONLY over all later commands of the queue, ours too
      * (a second queue: the CPU saw the frame complete before it was
      * presented). A barrier of our own drained the GPU at every refresh. */
-    /* The 2D smoothing (#582, k_fs_block's): the steps at the edges of the
-     * frame's 2D console pixels spread as a bilinear mix, into the tiles of
-     * an image of ours near them (k_fs_tiles'), which go on as the frame
-     * there, before FXAA (whose edges would break the blocks up): FXAA reads
-     * them, or without it Pick puts them in a picture of the whole frame.
-     * With the picture scaled up bilinearly or by FSR at a
-     * render scale; nearest and integer scaling keep the console's pixels
-     * square, the presets and the CRT filter take the console's lines,
-     * downsampling to 1x too. */
-    bool smooth_done = false, fxaa_pick = false;
-    const uint32_t rs = MAX(g_hle_rscale, 1u);
-    if (g_ps.have && g_smooth2d && rs > 1 && (upscale == HLE_UPSCALE_BILINEAR || upscale == HLE_UPSCALE_FSR) && !presets && !crt &&
-        down != 1 && g_ps.pipe[P_BLOCK] && g_ps.pipe[P_NEAR] && g_ps.pipe[P_RUN] && g_ps.pipe[P_SMOOTH] &&
-        g_ps.pipe[P_TILES] && g_ps.pipe[P_TILES2] && g_ps.pipe[P_PICK]) {
-        const uint32_t bw = (g_ps.f.w + rs - 1) / rs, bh = (g_ps.f.h + rs - 1) / rs;
-        const uint32_t tw = (g_ps.f.w + PS_TILE - 1) / PS_TILE, th = (g_ps.f.h + PS_TILE - 1) / PS_TILE;
-        static const char what[] = "2D smoothing";
-        const VkFormat u8 = VK_FORMAT_R8G8B8A8_UNORM;
-        const float tile[4] = { (float)PS_TILE, 0.0f, 0.0f, 0.0f };
-        if (img_target(&g_ps.bk, bw, bh, u8, what) && img_target(&g_ps.bn, bw, bh, u8, what) &&
-            img_target(&g_ps.bp, bw, bh, u8, what) && img_target(&g_ps.sh, g_ps.f.w, g_ps.f.h, u8, what) &&
-            img_target(&g_ps.sm, g_ps.f.w, g_ps.f.h, u8, what) && img_target(&g_ps.tc, tw, th, u8, what) &&
-            img_target(&g_ps.tm, tw, th, u8, what)) {
-            if (g_ps.sm.serial != g_ps.serial) {
-                const float across[4] = { (float)rs, 0.0f, 0.0f, 0.0f }, downw[4] = { (float)rs, 1.0f, 0.0f, 0.0f };
-                const float tiles[4] = { (float)rs, (float)PS_TILE, 0.0f, 0.0f };
-                static const float full[4] = { -1.0f, -1.0f, 1.0f, 1.0f };
-                img_pass(cb, f, SET_BLOCK, &g_ps.bk, block_pipe(rs), g_ps.f.view, across);
-                img_pass(cb, f, SET_NEAR, &g_ps.bn, g_ps.pipe[P_NEAR], g_ps.bk.view, across);
-                img_pass(cb, f, SET_RUN, &g_ps.bp, g_ps.pipe[P_RUN], g_ps.bn.view, across);
-                img_pass(cb, f, SET_TILES, &g_ps.tc, g_ps.pipe[P_TILES], g_ps.bp.view, tiles);
-                /* read by Smooth's vertex shader too: a barrier over all later commands */
-                img_pass_rect(cb, f, f->set[SET_TILES2], &g_ps.tm, g_ps.pipe[P_TILES2], g_ps.tc.view, full, tile);
-                for (unsigned i = 0; i < 2; i++) {
-                    set_img(f->set[i ? SET_SMOOTH_V : SET_SMOOTH], 2, g_ps.bp.view);
-                    set_img(f->set[i ? SET_SMOOTH_V : SET_SMOOTH], 3, g_ps.tm.view);
-                }
-                img_pass_tiles(cb, f, SET_SMOOTH, &g_ps.sh, g_ps.pipe[P_SMOOTH], g_ps.f.view, 1.0f, across);
-                img_pass_tiles(cb, f, SET_SMOOTH_V, &g_ps.sm, g_ps.pipe[P_SMOOTH], g_ps.sh.view, 1.0f, downw);
-                g_ps.sm.serial = g_ps.serial;
-                g_ps.sh.serial = 0;         /* Smooth's tiles across in it, not Pick's frame */
-            }
-            /* FXAA picks the pixels itself; without it Pick makes the whole
-             * picture, into sh (done with) */
-            fxaa_pick = fxaa && g_ps.pipe[P_FXAA] && g_ps.pipe[P_FXAA_PICK] &&
-                        img_target(&g_ps.fx, g_ps.f.w, g_ps.f.h, VK_FORMAT_R8G8B8A8_UNORM, "FXAA");
-            if (!fxaa_pick && g_ps.sh.serial != g_ps.serial) {
-                set_img(f->set[SET_PICK], 2, g_ps.sm.view);
-                set_img(f->set[SET_PICK], 3, g_ps.tm.view);
-                img_pass(cb, f, SET_PICK, &g_ps.sh, g_ps.pipe[P_PICK], g_ps.f.view, tile);
-                g_ps.sh.serial = g_ps.serial;
-            }
-            src = fxaa_pick ? g_ps.f.view : g_ps.sh.view;
-            smooth_done = true;
-        } else {
-            g_ps.pipe[P_BLOCK] = VK_NULL_HANDLE;    /* no images for it: off */
-        }
-    }
+    /* The 2D smoothing (#582) is the draws' own (shader/ff.h snap2d): with
+     * the picture scaled up bilinearly or by FSR; nearest and integer
+     * scaling keep the console's pixels square, the presets and the CRT
+     * filter take the console's lines, downsampling to 1x too. */
+    __atomic_store_n(&g_smooth2d_draw, (upscale == HLE_UPSCALE_BILINEAR || upscale == HLE_UPSCALE_FSR) &&
+                     !presets && !crt && down != 1, __ATOMIC_RELAXED);
     if (g_ps.have && fxaa && g_ps.pipe[P_FXAA]) {
         if (img_target(&g_ps.fx, g_ps.f.w, g_ps.f.h, VK_FORMAT_R8G8B8A8_UNORM, "FXAA")) {
-            if (g_ps.fx.serial != g_ps.serial || g_ps.fx.smooth != smooth_done) {
+            if (g_ps.fx.serial != g_ps.serial) {
                 static const float none[4];
-                if (fxaa_pick) {
-                    const float tile[4] = { (float)PS_TILE, 0.0f, 0.0f, 0.0f };
-                    set_img(f->set[SET_FXAA], 2, g_ps.sm.view);
-                    set_img(f->set[SET_FXAA], 3, g_ps.tm.view);
-                    img_pass(cb, f, SET_FXAA, &g_ps.fx, g_ps.pipe[P_FXAA_PICK], g_ps.f.view, tile);
-                } else {
-                    img_pass(cb, f, SET_FXAA, &g_ps.fx, g_ps.pipe[P_FXAA], src, none);
-                }
+                img_pass(cb, f, SET_FXAA, &g_ps.fx, g_ps.pipe[P_FXAA], src, none);
                 g_ps.fx.serial = g_ps.serial;
-                g_ps.fx.smooth = smooth_done;
             }
             src = g_ps.fx.view;
             fxaa_done = true;
@@ -3615,12 +3253,11 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, i
         }
     }
     if (dw) {
-        if (g_ps.dn.serial != g_ps.serial || g_ps.dn.fxaa != fxaa_done || g_ps.dn.smooth != smooth_done) {
+        if (g_ps.dn.serial != g_ps.serial || g_ps.dn.fxaa != fxaa_done) {
             const float extra[4] = { (float)g_ps.f.w / (float)dw, (float)g_ps.f.h / (float)dh, 0.0f, 0.0f };
             img_pass(cb, f, SET_DOWN, &g_ps.dn, g_ps.pipe[P_DOWN], src, extra);
             g_ps.dn.serial = g_ps.serial;
             g_ps.dn.fxaa = fxaa_done;
-            g_ps.dn.smooth = smooth_done;
         }
         src = g_ps.dn.view;
         fw = dw;
@@ -3679,14 +3316,12 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, i
         g_ps.pipe[P_EASU] = VK_NULL_HANDLE;         /* no image for it: bilinear */
         fsr = false;
     }
-    if (fsr && (g_ps.up.serial != g_ps.serial || g_ps.up.fxaa != fxaa_done || g_ps.up.down != (dw != 0) ||
-                g_ps.up.smooth != smooth_done)) {
+    if (fsr && (g_ps.up.serial != g_ps.serial || g_ps.up.fxaa != fxaa_done || g_ps.up.down != (dw != 0))) {
         const float extra[4] = { (float)fw, (float)fh, (float)g_ps.up.w, (float)g_ps.up.h };
         img_pass(cb, f, SET_EASU, &g_ps.up, g_ps.pipe[P_EASU], src, extra);
         g_ps.up.serial = g_ps.serial;
         g_ps.up.fxaa = fxaa_done;
         g_ps.up.down = dw != 0;
-        g_ps.up.smooth = smooth_done;
     }
     /* where the whole frame went: the presets' pass shows the part in sight
      * alone, the rest past the window's edges */

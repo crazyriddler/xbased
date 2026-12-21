@@ -227,7 +227,7 @@ static void head(Buf *bp, const HleVshKey *k)
         put(&b, "layout(location = 9) out float vW;\n");
     }
     put(&b, "%s", k_lib);
-    put(&b, "void main() {\n  vSnap = vec4(0.0);\n");
+    put(&b, "void main() {\n  vSnap = vec4(0.0);\n  vKey = vec4(0.0);\n");
     for (unsigned i = 0; i < 16; i++) {
         if (k->in_mask & (1u << i) && (k->cmp_mask >> i) & 1) {
             /* fetched as two 16-bit halves: the dword is often only 2-byte aligned */

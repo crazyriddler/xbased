@@ -1811,6 +1811,11 @@ void nc_dev_nv2a_display_mode(uint32_t pitch, uint32_t xfmt, unsigned hz, uint32
 }
 
 
+void nc_dev_nv2a_display_blank(bool on)
+{
+    hle_pb_display_blank(on);
+}
+
 void nc_dev_nv2a_av_mode_set(uint32_t mode)
 {
     __atomic_store_n(&g_av_mode, mode, __ATOMIC_RELAXED);

@@ -22,6 +22,9 @@ void dash_game_over(uint64_t paused_ms, bool closing);
 /* SDL's quit came while the dashboard or the in-game menu read the input:
  * xbased closes (not just the window: the system's stop) */
 bool dash_app_quit(void);
+/* The boot animation before a game (#819, bootanim=1): the one on the hard
+ * disk hdd (NULL: the settings' own), its Xbox path in xpath; false if none */
+bool dash_bootanim_find(const char *hdd, char *xpath, size_t n);
 /* the window to the front, restored if minimized */
 void window_raise(SDL_Window *win);
 

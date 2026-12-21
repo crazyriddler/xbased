@@ -185,6 +185,12 @@ static bool build_native()
     a.op(ZYDIS_MNEMONIC_MOV, {R(ZYDIS_REGISTER_DS), R(ZYDIS_REGISTER_AX)});
     a.op(ZYDIS_MNEMONIC_MOV, {R(ZYDIS_REGISTER_ES), R(ZYDIS_REGISTER_AX)});
 #endif
+    /* SS reloaded from its own selector: on AMD processors a return from
+     * the kernel (SYSRET) can leave SS's selector right and its hidden
+     * attributes unusable, which 64-bit mode ignores and compatibility mode
+     * doesn't: the test's first push faulted, one run of cputest in ten
+     * or so on a Ryzen 7 5800X3D, in the x87 fuzz tests most often */
+    a.bytes({0x8C, 0xD0, 0x8E, 0xD0});  /* mov eax, ss; mov ss, eax */
     a.op(ZYDIS_MNEMONIC_PUSH, {M(ZYDIS_REGISTER_R8, offsetof(State, eflags), 8)});
     a.op(ZYDIS_MNEMONIC_POPFQ, {});
     for (int i = 0; i < 8; i++) {

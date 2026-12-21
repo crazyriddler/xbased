@@ -25,6 +25,11 @@ void nc_present_run_end(void);
  * into win, waiting for the panel; false when nothing could be presented
  * (the HLE GPU not up yet, no window). */
 bool nc_present_frame(HleWindow *win);
+/* The presenter set up for win and its swapchain made on a thread of its
+ * own, ahead of the first frame, which waits for it (the driver took 190
+ * ms for the swapchain, #831); _wait: done (the process ending) */
+void nc_present_prepare_start(HleWindow *win);
+void nc_present_prepare_wait(void);
 /* The picture's shape on screen: the frame's own (auto: 4:3 for 640x480),
  * 4:3, 16:9 (a widescreen title's anamorphic 640x480), or the whole window. */
 enum { NC_ASPECT_AUTO, NC_ASPECT_4_3, NC_ASPECT_16_9, NC_ASPECT_STRETCH };
@@ -45,7 +50,6 @@ void nc_present_set_crop(int l, int r, int t, int b);
 /* FXAA over each frame before it's scaled to the window. */
 void nc_present_set_fxaa(bool on);
 /* the 2D smoothing of the picture at a render scale (#582, #657) */
-void nc_present_set_smooth2d(bool on);
 /* The frame rate's counter (osd.c, #690 #699), the window's thread's: its
  * level (0 off; 1 the number in the window's corner, the presenter's; 2 the
  * frame times too; 3 their graph; 4 everything, the lows and the CPU's,

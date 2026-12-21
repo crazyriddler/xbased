@@ -24,6 +24,8 @@ void nc_dev_nv2a_pal60_vblank(bool on);
  * push-buffer decoder's display size; fb, the frame buffer it shows (a title
  * drawing it with the CPU). */
 void nc_dev_nv2a_display_mode(uint32_t pitch, uint32_t xfmt, unsigned hz, uint32_t fb);
+/* AV_OPTION_BLANK_SCREEN: the output black while on (the decoder's display) */
+void nc_dev_nv2a_display_blank(bool on);
 /* The AV mode AvSetDisplayMode last set (0 none): its output kind, the WSS
  * flag and the register table index (the picture's shape: app/present.c) */
 void nc_dev_nv2a_av_mode_set(uint32_t mode);
