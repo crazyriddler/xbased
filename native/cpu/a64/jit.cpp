@@ -21,6 +21,7 @@
  */
 #include "native/cpu/a64/jit.h"
 #include "native/cpu/interp/interp.h"
+#include "native/core/devenv.h"
 #include "native/core/fault_a64.h"
 #include "native/cpu/rcp_p3.h"
 #include "native/cpu/rsqrt_p3.h"
@@ -1157,7 +1158,7 @@ extern "C" NcCpu *nc_cpu_create(const NcCpuConfig *cfg, uint32_t fs_base)
 #endif
 #ifdef NC_CPU_DIAG
     /* XBASED_A64_FEAT=-afp,-flagm,-flagm2,-frint: the code for cores without them */
-    if (const char *e = getenv("XBASED_A64_FEAT")) {
+    if (const char *e = nc_devenv("XBASED_A64_FEAT")) {
         char list[128];
         snprintf(list, sizeof(list), "%s", e);
         for (char *save = nullptr, *t = strtok_r(list, ",", &save); t; t = strtok_r(nullptr, ",", &save)) {
@@ -1314,7 +1315,7 @@ extern "C" void nc_cpu_run(NcCpu *cpu, const NcCpuContext *c)
     cpu->has_thread = true;
 #ifdef NC_CPU_DIAG
     unsigned ps = 0, pn = 0;
-    if (const char *pe = getenv("XBASED_A64_PROF")) {
+    if (const char *pe = nc_devenv("XBASED_A64_PROF")) {
         if (sscanf(pe, "%u,%u", &ps, &pn) == 2) {
             prof_begin(cpu, ps, pn);
         }

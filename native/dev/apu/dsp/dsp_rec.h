@@ -1,6 +1,7 @@
 /*
  * xbased native core — the GP's DSP56300 program compiled to x86-64
- * (dsp_rec.cpp), word for word what the interpreter (dsp_cpu.c) does.
+ * (dsp_rec.cpp) or AArch64 (dsp_rec_a64.cpp), word for word what the
+ * interpreter (dsp_cpu.c) does.
  */
 #ifndef DSP_REC_H
 #define DSP_REC_H

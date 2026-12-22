@@ -108,6 +108,11 @@ void hle_barrier_set_flush(void (*flush)(uint64_t value));
  * pushed before the store. */
 void hle_barrier_arm_copied(uint32_t pa, uint32_t len);
 void hle_barrier_set_catch_up(void (*catch_up)(void));
+/* The guest waits for the decoder at each of its pushes meanwhile, every
+ * store after what it copied: hle_barrier_arm_copied has nothing to arm. */
+void hle_barrier_set_synced(bool on);
+/* The copies that would have been armed since the run began. */
+uint32_t hle_barrier_synced_copies(void);
 /* Push-buffer mode's visibility-test reports. The console's GPU writes one
  * soon after the guest pushes its GET_REPORT; ours once the GPU ran the
  * test, often after the title has read it. The scout (the guest's thread,

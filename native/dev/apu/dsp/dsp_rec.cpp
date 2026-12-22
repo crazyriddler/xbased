@@ -12,6 +12,7 @@
  * DMA starting) go back to the interpreter word by word.
  */
 #include <cstddef>
+#include "native/core/devenv.h"
 #ifdef XBASED_UWP
 #include "native/core/jit_mem.h"
 #endif
@@ -112,7 +113,6 @@ struct Rec;
 /* what the compiled code and the dispatcher share (r15) */
 struct Ctx {
     Rec *rec;
-    uint8_t *patch_site;   /* a jmp's rel32 waiting for its target's code */
     int native_irq;        /* a native stack op raised an interrupt */
     /* emu_ccr_update_e_u_n_z's E, U and N for each scaling mode, by the
      * result's bits 55..45 (v >> 53) */
@@ -2667,7 +2667,6 @@ bool Rec::init()
 #endif
     end = buf + size;
     ctx.rec = this;
-    ctx.patch_site = nullptr;
     ctx.native_irq = 0;
     eun_tables(&ctx);
     /* the trampoline: enter(core, code, budget, ctx) -> budget left */
@@ -2746,7 +2745,7 @@ int64_t g_compile_cap = -1;     /* read at a run's first compile (-1) */
 static uint64_t compile_cap_ns()
 {
     if (g_compile_cap < 0) {
-        const char *e = getenv("XBASED_DSP_COMPILE_CAP_US");
+        const char *e = nc_devenv("XBASED_DSP_COMPILE_CAP_US");
         g_compile_cap = (e && *e ? strtoll(e, nullptr, 10) : 250) * 1000;
         if (g_compile_cap < 0) g_compile_cap = 0;
     }
@@ -2916,7 +2915,6 @@ extern "C" bool dsp_rec_run(DSPState *dsp, int cycles)
                 /* a block's worth past the cycles: the last one runs here,
                  * not word by word on the interpreter */
                 const int64_t budget = dsp->save_cycles / 2 + ((g_step_mode || g_exact_budget) ? 1 : 64);
-                r->ctx.patch_site = nullptr;
                 r->ctx.native_irq = 0;
                 const int64_t left = r->enter(c, code, budget, &r->ctx);
                 int64_t ran = budget - left;

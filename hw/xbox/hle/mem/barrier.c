@@ -27,6 +27,8 @@ static void (*g_stale_fill)(uint32_t pa, uint32_t len);
  * (hle_barrier_arm_copied): first | end << 16, 0 = none (atomic) */
 static uint32_t *g_cspan;
 static void (*g_catch_up)(void);
+static bool g_synced;               /* hle_barrier_set_synced (atomic) */
+static uint32_t g_synced_n;         /* the copies left unarmed for it (atomic) */
 static uint8_t *g_hot;              /* per page: hot beside guards (hle_mem_stale_neighbour; stale lock) */
 static uint16_t *g_nbr_n;           /* ... per page: accesses served since g_nbr_t (ms; stale lock) */
 static uint32_t *g_nbr_t;
@@ -108,8 +110,22 @@ void hle_barrier_set_catch_up(void (*catch_up)(void))
     __atomic_store_n(&g_catch_up, catch_up, __ATOMIC_RELEASE);
 }
 
+void hle_barrier_set_synced(bool on)
+{
+    __atomic_store_n(&g_synced, on, __ATOMIC_RELEASE);
+}
+
+uint32_t hle_barrier_synced_copies(void)
+{
+    return __atomic_load_n(&g_synced_n, __ATOMIC_RELAXED);
+}
+
 void hle_barrier_arm_copied(uint32_t pa, uint32_t len)
 {
+    if (__atomic_load_n(&g_synced, __ATOMIC_ACQUIRE)) {
+        __atomic_fetch_add(&g_synced_n, 1, __ATOMIC_RELAXED);
+        return;
+    }
     if (!g_cspan || !__atomic_load_n(&g_catch_up, __ATOMIC_ACQUIRE) || !len ||
         (uint64_t)pa + len > g_ram) {
         return;
@@ -1046,6 +1062,7 @@ void hle_barrier_end(void)
     g_ram = g_ram_cap = 0;
     __atomic_store_n(&g_flush, NULL, __ATOMIC_RELEASE);
     __atomic_store_n(&g_catch_up, NULL, __ATOMIC_RELEASE);
+    g_synced = false;
     memset(&g_st, 0, sizeof(g_st));
     memset(g_wpages, 0, sizeof(g_wpages));
     g_nwpages = 0;

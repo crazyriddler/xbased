@@ -12,6 +12,8 @@
 #ifndef NATIVE_KERNEL_KERNEL_H
 #define NATIVE_KERNEL_KERNEL_H
 
+#include <pthread.h>
+
 #include "native/core/irq.h"
 #include "native/core/vm.h"
 #include "native/cpu/cpu.h"
@@ -340,7 +342,7 @@ bool nc_kernel_init(NcKernel *k, NcVm *vm);
  * stopped before (the GPU's flips, interrupts, DMA fences, keep callbacks).
  * nc_kernel_stop: the kernel's own threads (the clock, the drives' readers,
  * the closer, the partitions' scan) finish what they were given and are
- * joined, and the title's files are let go of (nc_io_release): after it no
+ * joined, and the title's files are let go of (nc_io_stop): after it no
  * kernel code runs on any thread. Guest memory must still be there (a read
  * in flight lands in it).
  * nc_kernel_end: everything the run made is freed and every static of the
@@ -633,6 +635,20 @@ void nc_timer_forget(NcKernel *k, uint32_t timer);
 #define NC_FO_EVENT 0x38u
 
 uint64_t nc_ke_now_ns(void);
+/* Which thread runs this, to compare: the kernel asks at every entry. On
+ * Windows its TEB's address, one instruction (winpthreads' pthread_self goes
+ * through four functions: 5 of the 47 % of a core Far Cry Instincts' guest
+ * CPU took on a Ryzen Z2). */
+static inline uintptr_t nc_thread_token(void)
+{
+#if defined(_WIN32) && defined(__x86_64__)
+    uintptr_t teb;
+    __asm__("movq %%gs:0x30, %0" : "=r"(teb));
+    return teb;
+#else
+    return (uintptr_t)pthread_self();
+#endif
+}
 /* nc_kernel_sysop, on the guest's thread: an entry begins and ends; within
  * it nc_ke_now_ns reads the clock once (nc_ke_now_ns in ke.c). Stale: a wait
  * blocked, the next read is fresh. */
@@ -761,9 +777,6 @@ bool nc_xc_security_sector(NcKernel *k, uint8_t *d, uint32_t n);
 /* Where the hard disk's partitions live on the host (PartitionN under it). */
 void nc_io_set_hdd_root(const char *path);
 const char *nc_io_hdd_root(void);
-/* The run goes, the next one in its place: every file of the title's
- * closed now (written, synced), so the next run can overwrite or delete them */
-void nc_io_release(void);
 #ifdef XBASED_UWP
 /* the raw sectors' files (<hdd>/raw-partitionN.bin), kept open for the run,
  * closed: before something else rewrites or removes them (a state's) */

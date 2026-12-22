@@ -174,6 +174,10 @@ int nc_dir_each(const char *dir, void (*fn)(void *ud, const char *name, const Nc
  * reads the time at every call: winpthreads' clock_gettime through QPC was
  * a tenth of the guest CPU's thread. */
 int nc_clock_gettime(clockid_t clk, struct timespec *ts);
+/* CLOCK_MONOTONIC and CLOCK_MONOTONIC_COARSE as nanoseconds, for the
+ * readers at every kernel entry (kernel/ke.c) */
+uint64_t nc_monotonic_ns(void);
+uint64_t nc_coarse_ns(void);
 #undef clock_gettime
 #define clock_gettime nc_clock_gettime
 
@@ -218,13 +222,9 @@ typedef struct nc_siginfo {
 typedef unsigned long nc_sigset_t;
 #define sigset_t nc_sigset_t
 static inline int nc_sigemptyset(sigset_t *s) { *s = 0; return 0; }
-static inline int nc_sigfillset(sigset_t *s) { *s = ~0ul; return 0; }
 static inline int nc_sigaddset(sigset_t *s, int n) { *s |= 1ul << (n & 31); return 0; }
-static inline int nc_sigdelset(sigset_t *s, int n) { *s &= ~(1ul << (n & 31)); return 0; }
 #define sigemptyset nc_sigemptyset
-#define sigfillset nc_sigfillset
 #define sigaddset nc_sigaddset
-#define sigdelset nc_sigdelset
 #ifndef SIG_BLOCK
 #define SIG_BLOCK 0
 #define SIG_UNBLOCK 1

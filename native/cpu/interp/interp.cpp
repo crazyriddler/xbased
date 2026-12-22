@@ -469,11 +469,6 @@ extern "C" enum NcInterpStatus nc_interp_step(NcInterp *ip, NcFrame *f)
     return run(ip, f, true, nullptr);
 }
 
-extern "C" enum NcInterpStatus nc_interp_run_block(NcInterp *ip, NcFrame *f)
-{
-    return run(ip, f, false, nullptr);
-}
-
 extern "C" enum NcInterpStatus nc_interp_run(NcInterp *ip, NcFrame *f, const uint32_t *poll)
 {
     return run(ip, f, false, poll);

@@ -10,6 +10,7 @@
 #include "hw/xbox/hle/vk/idhint.h"
 #include "hw/xbox/hle/vk/quirks.h"
 #include "hw/xbox/hle/vk/retire.h"
+#include "native/core/devenv.h"
 
 #define T (g_hvk.t)
 /* The decoder's objects (pb/pbdraw.c: MAX_OBJS targets, and the cubes' and
@@ -92,7 +93,7 @@ static uint32_t surf_scale(const HleSurfDesc *d, VkImageAspectFlags aspect)
      * mips_of_targets: its levels are copies of those targets, at their scale.
      * Scaled, each of Fable's 128 x 128 ripple map's texels took a 4 x 4 block
      * of the image, its pond a grid of squares) */
-    bool small = !d->role && !d->pitch && !d->parent && d->faces <= 1 &&
+    bool small = !d->pitch && !d->parent && d->faces <= 1 &&
                  MAX(d->w, d->h) <= SURF_UNSCALED_MAX;
     if (small || d->native) {
         return 1;
@@ -107,11 +108,10 @@ static uint32_t surf_scale(const HleSurfDesc *d, VkImageAspectFlags aspect)
      * XBASED_HLE_HALFSCALE=0, scaled as before (A/B). */
     HLE_RUN_STATIC(int, half, -1)
     if (half < 0) {
-        const char *e = getenv("XBASED_HLE_HALFSCALE");
+        const char *e = nc_devenv("XBASED_HLE_HALFSCALE");
         half = !e || strcmp(e, "0");
     }
-    if (half && d->pitch && !d->role && !d->parent && d->w <= 360 &&
-        d->h <= 288) {
+    if (half && d->pitch && !d->parent && d->w <= 360 && d->h <= 288) {
         return 1;
     }
     /* The largest whole scale the device's images take: at 7x and 8x a
@@ -273,13 +273,8 @@ HleVkSurf *hle_surf_define(const HleSurfDesc *d)
         s->d.parent == d->parent && s->d.levels == d->levels && s->d.faces == d->faces &&
         s->d.level == d->level && s->d.face == d->face && s->d.native == d->native) {
         /* Same image identity. pa/pitch are READBACK metadata (Swap's Data
-         * rotation and header re-resolution change them every frame), and the
-         * role set by DEVICE_CREATE survives an OBJ_CREATE with role 0. */
-        uint32_t role = s->d.role;
+         * rotation and header re-resolution change them every frame). */
         s->d = *d;
-        if (!d->role) {
-            s->d.role = role;
-        }
         return s;
     }
     if (s) {

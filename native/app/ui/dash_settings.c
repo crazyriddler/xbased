@@ -395,7 +395,7 @@ static void opt_vsync(List *l)
 /* The GPU driver (gpu_driver.h): the phone's or one installed, for every
  * game or a game's own, from the game's next start; X takes the installed one
  * chosen away (the global settings), the row after installs one from its
- * .zip. Only where the GPU takes them (an Adreno). */
+ * .zip. Only where the GPU takes them (an Adreno, a Mali). */
 static GpuDriver g_drv[24];
 static int g_ndrv = -1;                 /* -1: to be listed again */
 static char g_drv_gone[96], g_drv_ask[400];
@@ -1071,11 +1071,15 @@ void scr_settings(void)
             i18n_set(now);
         }
         opt_bool(&l, S_COVERS_ONLINE, "covers", true, false);
-        opt_bool(&l, S_ANIMATED_BG, "ui.anim", true, false);
+        {
+            static const char *const bv[] = {"1", "0", "2"};
+            const char *bn[] = {T(S_BG_ANIMATED), T(S_BG_STILL), T(S_BG_DARK)};
+            opt_choice(&l, S_BACKGROUND, "ui.anim", bv, bn, 3, "1");
+        }
         opt_bool(&l, S_TRANSITIONS, "ui.fx", true, false);
         opt_bool(&l, S_UI_43, "ui.43", false, false);   /* menus in a centered 4:3 area (ui_set_frame43) */
         opt_bool(&l, S_UI_SOUNDS, "ui.sounds", true, false);
-#if !defined(XBASED_UWP) && !defined(__ANDROID__)
+#ifndef XBASED_UWP
         {
             /* the game menu's last option: back to the dashboard, xbased
              * closed (a launcher like LaunchBox started the game, #502; the
@@ -1239,6 +1243,11 @@ void scr_settings(void)
             const char *tn[] = {T(S_TOUCH_ALL), T(S_TOUCH_GAME), T(S_TOUCH_MENUS), T(S_OFF)};
             opt_choice(&l, S_TOUCH_PAD, "touch", tv, tn, 4, "auto");
             opt_int(&l, S_TOUCH_OPACITY, "touch.opacity", 10, 100, 10, 60, "%");
+            /* the sticks' clicks: the stick tapped twice, or L3 and R3 on
+             * the screen, the editor's to move (#854) */
+            static const char *const cv[] = {"tap", "buttons"};
+            const char *cn[] = {T(S_TOUCH_STICKS_TAP), T(S_TOUCH_STICKS_BTN)};
+            opt_choice(&l, S_TOUCH_STICKS, "touch.sticks", cv, cn, 2, "tap");
             /* the device's own vibrator with player 1's rumble: while the
              * touch controller plays, or always (a controller clipped to
              * the phone with no motors of its own, #836) */

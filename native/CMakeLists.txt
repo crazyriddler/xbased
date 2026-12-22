@@ -134,6 +134,12 @@ target_include_directories(nc_slirp BEFORE PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/
 target_include_directories(nc_slirp PUBLIC "${CMAKE_BINARY_DIR}/slirp")
 target_link_libraries(nc_slirp PRIVATE nc_glib)
 target_compile_options(nc_slirp PRIVATE -w)
+if(APPLE)
+  # macOS gives a ping's answer with its IP header on (ip_icmp.c takes it off
+  # with this; libslirp's own build no longer sets it): the console got 20
+  # bytes of header before each answer
+  target_compile_definitions(nc_slirp PRIVATE CONFIG_BSD)
+endif()
 if(NC_LINUX OR NC_MACOS)
   target_compile_options(nc_slirp PRIVATE "SHELL:-include signal.h")   # misc.c's
 endif()
@@ -373,6 +379,19 @@ if(NC_A64)
   endif()
   target_compile_definitions(a64diff PRIVATE NC_CPU_DIAG=1)
 endif()
+#   dsptest: the sound DSP's recompiler against the interpreter
+#   (tests/native/dsp/dsp_rec_test.c)
+add_executable(dsptest EXCLUDE_FROM_ALL "${NC_REPO}/tests/native/dsp/dsp_rec_test.c")
+target_include_directories(dsptest PRIVATE "${NC_REPO}")
+target_link_libraries(dsptest PRIVATE xbased_native)
+
+#   nettest: the NAT backend from the console's side (tests/native/net/nettest.c)
+add_executable(nettest EXCLUDE_FROM_ALL "${NC_REPO}/tests/native/net/nettest.c")
+target_include_directories(nettest PRIVATE "${NC_REPO}")
+target_link_libraries(nettest PRIVATE xbased_native)
+if(WIN32)
+  target_link_libraries(nettest PRIVATE ws2_32)
+endif()
 # The translator's diagnostics in the app itself (NC_SMC_CHECK): off, and
 # never in a release; -DXBASED_CPU_DIAG=ON for a build to investigate a title.
 option(XBASED_CPU_DIAG "the translator's diagnostics in the app (not for releases)" OFF)
@@ -393,12 +412,12 @@ else()
 endif()
 
 if(WIN32)
-  nc_win_compat(xbased_native xbased_hle xbased_apu nc_glib nc_slirp)
+  nc_win_compat(xbased_native xbased_hle xbased_apu nc_glib nc_slirp nettest dsptest)
   if(TARGET xbased)
     nc_win_compat(xbased)
   endif()
 elseif(NC_LINUX)
-  nc_linux_compat(xbased_native xbased_hle xbased_apu nc_glib nc_slirp xbased)
+  nc_linux_compat(xbased_native xbased_hle xbased_apu nc_glib nc_slirp xbased nettest dsptest)
 elseif(NC_MACOS)
-  nc_macos_compat(xbased_native xbased_hle xbased_apu nc_glib nc_slirp xbased a64diff)
+  nc_macos_compat(xbased_native xbased_hle xbased_apu nc_glib nc_slirp xbased a64diff nettest dsptest)
 endif()

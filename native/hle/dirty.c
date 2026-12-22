@@ -17,6 +17,7 @@
 #include "hw/xbox/hle/host.h"
 #include "hw/xbox/hle/mem/barrier.h"
 #include "hw/xbox/hle/vk/back.h"
+#include "native/core/devenv.h"
 #include "native/core/mmio.h"
 #include "native/core/irq.h"
 
@@ -229,7 +230,7 @@ static uint32_t g_watch_lo, g_watch_hi;
 static bool dev_watch_on(void)
 {
     if (g_watch_on < 0) {
-        const char *s = getenv("NC_DEVWATCH");
+        const char *s = nc_devenv("NC_DEVWATCH");
         g_watch_on = s && sscanf(s, "%x:%x", &g_watch_lo, &g_watch_hi) == 2 && g_watch_hi;
         g_watch_hi += g_watch_lo;
     }
@@ -332,7 +333,7 @@ static bool watch_on(void)
 {
     int on = g_wwatch_on;
     if (on < 0) {
-        const char *s = getenv("NC_WATCHPA");
+        const char *s = nc_devenv("NC_WATCHPA");
         on = s && sscanf(s, "%x:%x:%u", &g_wlo, &g_whi, &g_wdelay) >= 2 && g_whi;
         g_whi += g_wlo;
         if (on) {
@@ -540,7 +541,7 @@ bool nc_hle_dirty_fault(const siginfo_t *info, void *ucontext)
     dirty_sample(pa);
     nc_core_code_written(pa);           /* code over which a store came: translated again */
     if (g_all_views < 0) {              /* NC_WP_ALL_VIEWS: every view opened, as before (A/B) */
-        g_all_views = getenv("NC_WP_ALL_VIEWS") != NULL;
+        g_all_views = nc_devenv("NC_WP_ALL_VIEWS") != NULL;
     }
     if (g_all_views) {
         first_write(pa, 4);

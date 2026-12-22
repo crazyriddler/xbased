@@ -5,6 +5,7 @@
  * length first so that a longer one still reads), the section table (tag,
  * version, offset, length, CRC-32 per section), then the sections.
  */
+#include "native/core/devenv.h"
 #include "native/state/state.h"
 
 #include <errno.h>
@@ -35,7 +36,7 @@ static int g_trace = -1;
 bool nc_state_trace(void)
 {
     if (g_trace < 0) {
-        const char *e = getenv("NC_STATE_TRACE");
+        const char *e = nc_devenv("NC_STATE_TRACE");
         g_trace = e && atoi(e) != 0;
     }
     return g_trace;
@@ -380,14 +381,6 @@ const char *nc_state_image_write(NcStateImage *img, const char *path)
     free(body);
     free(img);
     return err;
-}
-
-const char *nc_state_write(const char *path, const NcStateInfo *info, const NcStateSection *secs,
-                           unsigned nsecs)
-{
-    const char *err = NULL;
-    NcStateImage *img = nc_state_build(info, secs, nsecs, &err);
-    return img ? nc_state_image_write(img, path) : err;
 }
 
 /* The file mapped whole (NULL: can't). */

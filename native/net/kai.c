@@ -58,7 +58,6 @@ static struct {
     bool connected;
     uint64_t asked;                     /* the last connect sent (ms, 0: none) */
     uint64_t heard;                     /* the engine's last datagram (ms) */
-    uint64_t frames_out, frames_in;
     unsigned send_logged, name_logged, gone_logged;     /* the logs' counts (a few each) */
 } g_kai = { .fd = -1 };
 
@@ -186,7 +185,6 @@ static void kai_input(const uint8_t *frame, size_t len)
     memcpy(buf, "e;e;", 4);
     memcpy(buf + 4, frame, len);
     send_raw(buf, len + 4);
-    g_kai.frames_out++;
 }
 
 static int kai_fill(struct pollfd *fds, int max, int *timeout_ms)
@@ -248,7 +246,6 @@ static void kai_poll(struct pollfd *fds, int n)
         if (len > 4 && buf[2] == 'e' && buf[3] == ';') {
             if (len - 4 <= NC_NET_FRAME_MAX) {
                 nc_net_deliver(buf + 4, len - 4);
-                g_kai.frames_in++;
             }
         } else if (starts(buf, len, "keepalive")) {
             send_raw(buf, len);
@@ -284,7 +281,6 @@ static void kai_poll(struct pollfd *fds, int n)
             nc_log("xbased-native-net", "kai: %s", (const char *)buf);
         } else if (len >= 14 && len <= NC_NET_FRAME_MAX) {
             nc_net_deliver(buf, len);       /* a bare frame */
-            g_kai.frames_in++;
         }
     }
 }

@@ -10,7 +10,7 @@
 #include "native/hle/hle_native.h"
 
 #ifdef __aarch64__
-#include <adrenotools/driver.h>   /* (arm64 only: Adreno GPUs are; x86-64 is the Android emulator's) */
+#include <adrenotools/driver.h>   /* (arm64 only: those phones are; x86-64 is the Android emulator's) */
 #endif
 #include <dirent.h>
 #include <dlfcn.h>
@@ -39,7 +39,7 @@ static bool plain(const char *s)
 bool gpu_driver_supported(void)
 {
 #ifdef __aarch64__
-    return access("/dev/kgsl-3d0", F_OK) == 0;
+    return access("/dev/kgsl-3d0", F_OK) == 0 || access("/dev/mali0", F_OK) == 0;
 #else
     return false;
 #endif
@@ -192,7 +192,7 @@ void gpu_driver_use(const char *folder)
     }
     GpuDriver d;
     if (!gpu_driver_supported()) {
-        nc_log("xbased-app", "GPU driver %s: not an Adreno GPU, the phone's own", folder);
+        nc_log("xbased-app", "GPU driver %s: not an Adreno or Mali GPU, the phone's own", folder);
         return;
     }
     if (!gpu_driver_get(folder, &d)) {

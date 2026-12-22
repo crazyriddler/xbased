@@ -218,7 +218,7 @@ struct Runtime {
     bool afp;               /* FEAT_AFP: FPCR.AH, FIZ, NEP */
     bool flagm, flagm2;     /* FEAT_FlagM (CFINV, RMIF), FEAT_FlagM2 (AXFLAG) */
     bool frint;             /* FEAT_FRINTTS (FRINT32/64) */
-    unsigned diag;          /* DIAG_* (NC_A64_DIAG, builds with NC_CPU_DIAG) */
+    unsigned diag;          /* DIAG_* (builds with NC_CPU_DIAG) */
     unsigned max_insns;
 };
 

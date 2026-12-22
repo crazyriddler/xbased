@@ -14,6 +14,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.util.Log;
+import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -23,7 +24,8 @@ import java.io.OutputStream;
 
 /** The app's start: the access to all files asked once (the games and the
  *  data folder by their paths), the APK's files copied out after an install
- *  or an update (on a thread of its own: some 1800 files), then xbased. */
+ *  or an update (on a thread of its own: some 1800 files), then xbased, with
+ *  the game another app asked for (a front end: XbasedGame). */
 public class XbasedSetup extends Activity {
     private static final String TAG = "xbased";
     private static final int ASK_FILES = 1;
@@ -83,8 +85,13 @@ public class XbasedSetup extends Activity {
     private void go() {
         new Thread(() -> {
             copyAssets(this);
+            final String game = XbasedGame.from(this, getIntent());
             runOnUiThread(() -> {
-                startActivity(new Intent(this, XbasedActivity.class));
+                if (game == null && XbasedGame.asked(getIntent())) {
+                    Toast.makeText(this, XbasedPaths.allFiles(this) ? "xbased can't open that game's file"
+                        : "xbased can't open that game's file without the access to all files", Toast.LENGTH_LONG).show();
+                }
+                startActivity(new Intent(this, XbasedActivity.class).putExtra(XbasedActivity.GAME, game));
                 finish();
             });
         }, "xbased-setup").start();

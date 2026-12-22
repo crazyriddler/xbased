@@ -5,6 +5,7 @@
  * loads and stores, and the fault address is the access address, so only
  * the transfer (size, direction, extension, register) needs decoding.
  */
+#include "native/core/devenv.h"
 #include "native/core/mmio.h"
 #include <stdlib.h>
 #include <string.h>
@@ -116,7 +117,6 @@ typedef struct Access {
     unsigned rt, rt2, rn;
     int wb;        /* 0 none, 1 post-index, 2 pre-index */
     int64_t imm;   /* writeback amount; for pairs also the offset of the first element */
-    bool pair_offset; /* pair: the first element is at Rn + imm (signed-offset form) */
     bool multi;       /* LD1/ST1: count registers from rt on, post-index by Rm (31: imm) */
     unsigned rm;
 } Access;
@@ -214,7 +214,6 @@ static bool decode_pair(uint32_t insn, Access *a)
     }
     a->imm = sext((insn >> 15) & 0x7f, 7) * (int64_t)a->bytes;
     a->wb = idx == 1 ? 1 : idx == 3 ? 2 : 0;
-    a->pair_offset = idx == 0 || idx == 2;
     return true;
 }
 
@@ -1046,7 +1045,7 @@ void nc_mmio_dump_stats(int fd)
                      "busiest sites:\n", (unsigned long long)g_total, (unsigned long long)g_other);
     nc_dump_line(fd, line, (size_t)n);
     bool shown[MAX_SITES] = {0};
-    const char *top = getenv("NC_MMIO_TOP");
+    const char *top = nc_devenv("NC_MMIO_TOP");
     const int limit = top ? atoi(top) : 16;
     for (int k = 0; k < limit; k++) {
         int best = -1;

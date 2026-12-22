@@ -49,10 +49,6 @@ static inline void hle_mutex_init(HleMutex *m)
 {
     pthread_mutex_init(&m->m, NULL);
 }
-static inline void hle_mutex_destroy(HleMutex *m)
-{
-    pthread_mutex_destroy(&m->m);
-}
 static inline void hle_mutex_lock(HleMutex *m)
 {
     pthread_mutex_lock(&m->m);

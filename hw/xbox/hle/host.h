@@ -123,8 +123,6 @@ int64_t hle_host_flip_slot(int64_t want, int64_t every);
  * With a display whose refreshes a frame is a whole number of, the vblank
  * keeps to them, placed so a frame's present falls midway between two. */
 void hle_host_display_sync(uint64_t vsync_ns, uint64_t period_ns, uint64_t lead_ns);
-/* True while the vblank keeps to them so. */
-bool hle_host_vblank_timed(void);
 /* A vsync of the display, as the presenter saw a picture of its go on screen
  * (CLOCK_MONOTONIC ns; Linux: the presents' completions, vk/swapchain.c).
  * The vblank keeps to them as to the compositor's on Windows (app/vsync.c). */

@@ -3,7 +3,9 @@
  * nobody has enabled (no interrupt connected to it) can be asserted by its
  * device but is not pending for the CPU and doesn't wake an idle wait.
  */
+#include "native/core/devenv.h"
 #include "native/core/irq.h"
+#include "native/core/waitline.h"
 
 #include <fcntl.h>
 #include <pthread.h>
@@ -98,7 +100,7 @@ static int g_sched_on = -1;     /* NC_IRQ_SCHED, read at a run's first look (-1:
 static bool sched_on(void)
 {
     if (g_sched_on < 0) {
-        const char *e = getenv("NC_IRQ_SCHED");
+        const char *e = nc_devenv("NC_IRQ_SCHED");
         g_sched_on = e && atoi(e) != 0;
     }
     return g_sched_on;
@@ -171,7 +173,8 @@ bool nc_irq_cpu_thread(void)
     return tid && tid == (int)gettid();
 }
 
-volatile int g_nc_idle_waiting;
+volatile int g_nc_idle_waiting;         /* 1 asleep, 2 watching (idle_wait) */
+static uint32_t g_wakes;                /* wakes while it watches (atomic) */
 
 /* The guest's CPU woken from its idle wait (nc_irq_idle_wait, the only one
  * waiting on g_cv) for a line or work just set; not woken, nothing to do.
@@ -181,7 +184,10 @@ volatile int g_nc_idle_waiting;
 static void wake_idle(void)
 {
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
-    if (__atomic_load_n(&g_nc_idle_waiting, __ATOMIC_RELAXED)) {
+    const int st = __atomic_load_n(&g_nc_idle_waiting, __ATOMIC_RELAXED);
+    if (st == 2) {
+        __atomic_fetch_add(&g_wakes, 1, __ATOMIC_RELEASE);
+    } else if (st) {
         pthread_mutex_lock(&g_mu);
         pthread_cond_broadcast(&g_cv);
         pthread_mutex_unlock(&g_mu);
@@ -198,7 +204,7 @@ void nc_irq_set(unsigned line, bool level)
         return;
     }
     if (g_trace_line == -2) {
-        const char *t = getenv("NC_TRACE_IRQ");
+        const char *t = nc_devenv("NC_TRACE_IRQ");
         g_trace_line = t ? atoi(t) : -1;
         const char *n = t ? strchr(t, ':') : NULL;
         if (n) {
@@ -319,6 +325,10 @@ void nc_irq_post_work(void)
  * guest's CPU stops at its next kernel entry
  * (nc_kernel_pause_point), the devices that run on their own hold off. */
 static bool g_paused;
+/* What makes it: the front end's pause, and a savestate's load (its own, so
+ * that a resume while it goes on lets nothing run on half the state, and a
+ * pause then stays after it). */
+static bool g_front_paused, g_load_paused;
 /* g_pause_cv (above, on CLOCK_MONOTONIC: init_cv): nc_pause_quiesce's deadline is that clock's */
 
 /* The device threads that wait in nc_pause_wait (savestates: all of them
@@ -432,16 +442,27 @@ void nc_irq_state_set(uint32_t enabled, uint32_t lines)
     __atomic_store_n(&g_lines, lines & 0xFFFF, __ATOMIC_RELEASE);
 }
 
-void nc_pause_set(bool on)
+static void pause_by(bool *who, bool on)
 {
     pthread_once(&g_once, init_cv);
     pthread_mutex_lock(&g_mu);
-    __atomic_store_n(&g_paused, on, __ATOMIC_RELEASE);
+    *who = on;
+    __atomic_store_n(&g_paused, g_front_paused || g_load_paused, __ATOMIC_RELEASE);
     pthread_cond_broadcast(&g_pause_cv);
     pthread_mutex_unlock(&g_mu);
     if (on) {
         nc_irq_post_work();     /* the guest's CPU into the kernel, an idle wait woken */
     }
+}
+
+void nc_pause_set(bool on)
+{
+    pause_by(&g_front_paused, on);
+}
+
+void nc_pause_load(bool on)
+{
+    pause_by(&g_load_paused, on);
 }
 
 bool nc_paused(void)
@@ -528,30 +549,57 @@ uint32_t nc_irq_idle_wait(uint64_t deadline_ns, uint64_t max_ns)
     return idle_wait(deadline_ns, max_ns, NULL);
 }
 
+static inline bool idle_over(const uint32_t *writes)
+{
+    return nc_irq_lines() || __atomic_load_n(&g_work, __ATOMIC_ACQUIRE) ||
+           (writes && __atomic_load_n(&g_ram_writes, __ATOMIC_ACQUIRE) != *writes);
+}
+
+/* An idle wait after one that ended this soon watches as long before it
+ * sleeps: interrupts come in bursts, the next as near (ESPN NBA 2Night: ~290
+ * software traps a frame, the GPU stopped at each until its ISR ran, and the
+ * CPU idle in most; the thread's wake was over half of each round trip on
+ * fast computers and most of the frame on slow ones, 30 fps, #681). */
+#define IDLE_WATCH_NS 50000
+static bool g_idle_short;               /* (the guest CPU's thread) */
+
 /* (writes: a spin-wait's, which a device's write to RAM ends too) */
 static uint32_t idle_wait(uint64_t deadline_ns, uint64_t max_ns, const uint32_t *writes)
 {
     pthread_once(&g_once, init_cv);
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    const uint64_t now_ns = (uint64_t)now.tv_sec * 1000000000ull + (uint64_t)now.tv_nsec;
+    const uint64_t now_ns = mono_ns();
     uint64_t until = now_ns + max_ns;
     if (deadline_ns && deadline_ns < until) {
         until = deadline_ns;
     }
-    const struct timespec ts = {(time_t)(until / 1000000000ull), (long)(until % 1000000000ull)};
-    __atomic_store_n(&g_nc_idle_waiting, 1, __ATOMIC_RELAXED);
-    __atomic_thread_fence(__ATOMIC_SEQ_CST);    /* against wake_idle's */
-    pthread_mutex_lock(&g_mu);
-    while (!nc_irq_lines() && !__atomic_load_n(&g_work, __ATOMIC_ACQUIRE) &&
-           (!writes || __atomic_load_n(&g_ram_writes, __ATOMIC_ACQUIRE) == *writes)) {
-        if (pthread_cond_timedwait(&g_cv, &g_mu, &ts) != 0) {
-            break;
-        }
+    if (g_idle_short) {
+        const uint64_t watch = now_ns + IDLE_WATCH_NS < until ? now_ns + IDLE_WATCH_NS : until;
+        __atomic_store_n(&g_nc_idle_waiting, 2, __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);    /* against wake_idle's */
+        do {
+            const uint32_t seen = __atomic_load_n(&g_wakes, __ATOMIC_ACQUIRE);
+            if (idle_over(writes)) {
+                break;
+            }
+            nc_wait_line(&g_wakes, seen);
+        } while (mono_ns() < watch);
     }
-    pthread_mutex_unlock(&g_mu);
+    const struct timespec ts = {(time_t)(until / 1000000000ull), (long)(until % 1000000000ull)};
+    if (!idle_over(writes)) {
+        __atomic_store_n(&g_nc_idle_waiting, 1, __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);    /* against wake_idle's */
+        pthread_mutex_lock(&g_mu);
+        while (!idle_over(writes)) {
+            if (pthread_cond_timedwait(&g_cv, &g_mu, &ts) != 0) {
+                break;
+            }
+        }
+        pthread_mutex_unlock(&g_mu);
+    }
     __atomic_store_n(&g_nc_idle_waiting, 0, __ATOMIC_RELAXED);
-    return nc_irq_lines();
+    const uint32_t lines = nc_irq_lines();
+    g_idle_short = lines && mono_ns() - now_ns < IDLE_WATCH_NS;
+    return lines;
 }
 
 void nc_irq_end(void)
@@ -577,11 +625,13 @@ void nc_irq_end(void)
     g_trace_line = -2;
     g_trace_left = 2000;
     __atomic_store_n(&g_paused, false, __ATOMIC_RELEASE);
+    g_front_paused = g_load_paused = false;
     memset(g_pt, 0, sizeof(g_pt));
     g_npt = 0;
     g_cpu_work = false;
     g_released = false;
     __atomic_store_n(&g_nc_idle_waiting, 0, __ATOMIC_RELAXED);
+    g_idle_short = false;
     __atomic_store_n(&g_spin_waiting, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&g_spin_n, 0, __ATOMIC_RELAXED);
     memset(g_spin_pa, 0, sizeof(g_spin_pa));

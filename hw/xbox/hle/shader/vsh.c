@@ -727,11 +727,14 @@ static void tail(Buf *bp, const HleVshKey *k, bool fogw, bool carry, bool points
      * must not clip the primitive (Forza's sky dome past the far plane, its
      * minimap at z far below 0), so the clip z only keeps w >= 0. */
     if (!k->wbuf && !k->zfree) {
-        put(&b, HLE_ZNORM_GLSL("oPos.z", "zN") HLE_ZCLIP_GLSL("zN", "w", "zC"));
+        put(&b, HLE_ZNORM_GLSL("oPos.z", "zN") HLE_ZRANGE_GLSL("zN") HLE_ZCLIP_GLSL("zN", "w", "zC"));
     }
     put(&b, "  gl_Position = vec4(ndc * w, %s, w);\n", k->wbuf || k->zfree ? "0.0" : "zC");
     if (k->zclamp && g_hle_glsl_zclamp) {
         put(&b, HLE_ZCLAMP_GLSL);
+    }
+    if (g_hle_glsl_fognan) {
+        put(&b, HLE_FOGNAN_VS_GLSL);
     }
     if (g_hle_glsl_zw) {
         put(&b, HLE_ZW_NUDGE_GLSL);

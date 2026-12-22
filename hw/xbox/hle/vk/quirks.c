@@ -6,6 +6,7 @@
 
 #include "hw/xbox/hle/hle.h"
 
+#include "native/core/devenv.h"
 #include "native/core/props.h"
 #include "native/core/debugopts.h"
 #include "hw/xbox/hle/prop.h"
@@ -66,17 +67,18 @@ static bool mali_g57(const HleDriver *d)
     return mali(d) && strstr(d->props.deviceName, "Mali-G57") != NULL;
 }
 
-/* AMD hardware (vendor 0x1002) but RADV with VK_EXT_legacy_vertex_attributes,
- * which fetches an attribute at any address itself */
+/* AMD hardware (vendor 0x1002, and Samsung's Xclipse, 0x144D, its RDNA in
+ * the Exynos) but RADV with VK_EXT_legacy_vertex_attributes, which fetches an
+ * attribute at any address itself */
 static bool amd_vb(const HleDriver *d)
 {
-    return d->props.vendorID == 0x1002 &&
+    return (d->props.vendorID == 0x1002 || d->props.vendorID == 0x144D) &&
            !(d->drv.driverID == VK_DRIVER_ID_MESA_RADV && d->legacy_vattr);
 }
 
 static bool vb_align_on(const HleDriver *d)
 {
-    return mali_g57(d) || amd_vb(d);
+    return mali(d) || amd_vb(d);
 }
 
 /* malisx2 reports Arm's vendor and driver IDs; "malisx2" in driverInfo tells
@@ -131,17 +133,6 @@ static bool mali_g52_arm(const HleDriver *d)
     return arm_blob(d) && strstr(d->props.deviceName, "Mali-G52") != NULL;
 }
 
-/* The present CPU wait works around Qualcomm's driver, whose present holds
- * the queue's lock for 3-6 ms while it waits; the Mali-G52's (Arm's r34p0,
- * Vulkan 1.1, 2026-10-30) returns at once, so the wait only cost there: the
- * presenter spent 620-730 ms/s waiting for its passes, without it 0.3 ms/s,
- * the picture the same (Sega GT 2002, Beyond Good & Evil). Arm's other GPUs
- * and releases are untested, so they keep it. */
-static bool not_turnip_not_g52_arm(const HleDriver *d)
-{
-    return !mesa_turnip(d) && !mali_g52_arm(d);
-}
-
 /* Timestamp queries that never resolve: ARMSX2's Mali-G615, and the G52's
  * r34p0 measured the same way (a 60 s profile armed both query pools, the
  * pass histogram logged every second, and not one pass or whole-buffer GPU
@@ -165,6 +156,37 @@ static bool dozen(const HleDriver *d)
 }
 #endif
 
+/* The present CPU wait works around Qualcomm's driver, whose present holds
+ * the queue's lock for 3-6 ms while it waits. Everywhere it was measured
+ * without it, it only cost. The Mali-G52 (Arm's r34p0, Vulkan 1.1,
+ * 2026-10-30): the presenter spent 620-730 ms/s waiting for its passes,
+ * without it 0.3 ms/s, the picture the same (Sega GT 2002, Beyond Good &
+ * Evil). A GeForce RTX 4080 and a Radeon 890M under Windows (2026-12-22,
+ * Dead or Alive 2 Ultimate and 007 Everything or Nothing, on time or at the
+ * GPU's limit): 75-470 ms/s, then 1; the queue held no longer. On the Radeon
+ * one run in four put its pictures on screen 5 ms off their beat on average
+ * with it, 0.6 without: a present made once the pass is done queues behind
+ * what the game submitted meanwhile, and waited for the next frame. Arm's
+ * other GPUs, the other Android drivers and MoltenVK are untested, so they
+ * keep it. */
+static bool present_waits_on(const HleDriver *d)
+{
+#ifdef __ANDROID__
+    return !mesa_turnip(d) && !mali_g52_arm(d);
+#else
+    return qualcomm_proprietary(d) || d->drv.driverID == VK_DRIVER_ID_MOLTENVK
+#ifdef XBASED_DOZEN
+           || dozen(d)
+#endif
+        ;
+#endif
+}
+
+static bool moltenvk(const HleDriver *d)
+{
+    return d->drv.driverID == VK_DRIVER_ID_MOLTENVK;
+}
+
 /* Dozen and MoltenVK, whose GPUs draw no fans */
 static bool no_fans(const HleDriver *d)
 {
@@ -173,7 +195,7 @@ static bool no_fans(const HleDriver *d)
         return true;
     }
 #endif
-    return d->drv.driverID == VK_DRIVER_ID_MOLTENVK;
+    return moltenvk(d);
 }
 
 /* Seen on (driver, version, what showed it). */
@@ -181,15 +203,16 @@ static const HleQuirk k_quirks[] = {
     { HLE_QUIRK_STATE_AFTER_PIPELINE, "state_after_pipeline", NULL },
     /* Qualcomm's driver: a present waiting on the pass's semaphore waited
      * 3-6 ms a refresh in the driver, the queue's lock held (Halo 2).
-     * Turnip's makes a sync file and returns (Mesa vk_android.c), and the
-     * Mali-G52's under Arm's driver returns too (not_turnip_not_g52_arm,
-     * measured); the other drivers are untested, so they keep the wait. */
-    { HLE_QUIRK_PRESENT_CPU_WAIT, "present_cpu_wait", not_turnip_not_g52_arm },
+     * Turnip's makes a sync file and returns (Mesa vk_android.c). */
+    { HLE_QUIRK_PRESENT_CPU_WAIT, "present_cpu_wait", present_waits_on },
     /* Mali-G57 MC2, Arm's r54p1 (an Infinix X6858 user's diag log,
      * 2026-10-26): Mortal Kombat Shaolin Monks' meshes exploded; its vertices
      * are 18 bytes, two floats at offset 10, and the diag build counted 7.8
      * million misaligned attribute fetches in 230 s, nothing else wrong.
-     * The driver has no VK_EXT_legacy_vertex_attributes. AMD's proprietary
+     * The driver has no VK_EXT_legacy_vertex_attributes. A Mali-G77 MC9
+     * (r32p1, a Retroid Pocket 4 Pro, #824): Sonic Heroes' hint ring drawn as
+     * a band across the screen; its vertices are 14 and 18 bytes, three
+     * floats first. On for every Mali since. AMD's proprietary
      * driver (Radeon 890M, 26.10.1, an ROG Xbox Ally X, 2026-11-04): Grand
      * Theft Auto San Andreas' and Vice City's characters stretched into
      * spikes; their vertices are 9 bytes, three 16-bit integers at offset 3,
@@ -278,6 +301,12 @@ static const HleQuirk k_quirks[] = {
      * releases between are untested, so on for Arm's driver before r40;
      * XBASED_HLE_QUIRKS=+no_sem_wait tries it elsewhere. */
     { HLE_QUIRK_NO_SEM_WAIT, "no_sem_wait", arm_before_r40 },
+    /* From Apple's tables, not seen on a Mac */
+    { HLE_QUIRK_FOG_NAN, "fog_nan", moltenvk },
+    /* Arm's driver (Mali-G77 MC9, r32p1, #824's log, 2026-12-20): with
+     * several builders each build took as long as those before it (30, 40,
+     * 53, 66, 81 ms, and up to 634). */
+    { HLE_QUIRK_NO_INTERP, "no_interp", arm_proprietary },
 };
 
 static uint32_t g_defaults;
@@ -357,7 +386,7 @@ void hle_quirks_init(VkPhysicalDevice phys, bool legacy_vattr)
  * for the process: the driver's) */
 void hle_quirks_title(void)
 {
-    const char *e = getenv("XBASED_HLE_QUIRKS");
+    const char *e = nc_devenv("XBASED_HLE_QUIRKS");
     const char *why = "XBASED_HLE_QUIRKS";
     if (!e && (e = nc_debug_get("quirks"))) {
         why = "the ini's debug.quirks";     /* (#794) */

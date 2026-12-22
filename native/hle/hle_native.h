@@ -35,6 +35,11 @@ void nc_hle_end(void);
  * HLE GPU needs, or it was lost): why (n bytes) says so, for the app's
  * fallback to its own renderer. */
 bool nc_hle_gpu_init(char *why, size_t n);
+/* The app's first screen up, no run: the shaders every title draws by while
+ * its own are built, made in the background (their first build takes a driver
+ * seconds; later starts have them from their cache). Any thread, more than
+ * once is fine. */
+void nc_hle_warm(void);
 /* The device lost in this process (it stays lost): why, else NULL. */
 const char *nc_hle_gpu_lost_why(void);
 

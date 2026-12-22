@@ -51,6 +51,11 @@ controller is connected. **Games only**, **Menus only** and Off are the
 others. The same tab has its opacity, and **Vibrate the phone** for the
 game's rumble while you play by touch.
 
+Tap a stick twice and hold it to press it (L3 and R3). If that happens by
+accident in your game, set **Stick clicks (L3 and R3)** to **Separate
+buttons**. L3 and R3 then have buttons of their own, which you move like the
+rest, and the sticks don't click anymore.
+
 Touch is a controller like the others. With players set to automatic, a
 controller you connect takes player 1 and the touch controller goes away.
 To play by touch next to a friend with a controller, set player 1 to **Touch
@@ -61,6 +66,27 @@ behind it.
 
 In the dashboard you tap to choose, drag to scroll, and the back gesture works
 as B. Text fields open the phone's keyboard.
+
+## Starting games from a front end
+
+A front end, or any other app, can start a game directly. Point it at the
+package `com.crazyriddler.xbased` and its activity
+`com.crazyriddler.xbased.XbasedSetup`, and give it the game in one of these
+two ways.
+
+- As the data of the intent, with the action `android.intent.action.VIEW`.
+  Both `content://` and `file://` work.
+- As a text extra with the full path of the game's file. The extra can have
+  any name.
+
+Open xbased on its own once before that and give it the access to all files,
+since it opens the game by its path. With another game still open, the new
+one takes its place, so save first.
+
+Quitting a game takes you to the dashboard. To go back to the front end
+instead, set **Quit from a game** to Close xbased in **Settings > Interface**.
+
+File managers also offer xbased for ISO, XISO, CCI and CHD files.
 
 ## Settings only on Android
 
@@ -75,10 +101,12 @@ These are in **Settings > Display** and work from the next start.
 
 ## Your own GPU driver
 
-On a phone with an Adreno GPU (Snapdragon), xbased can use a Vulkan driver
-other than the phone's. Turnip is the one to use there, since with Qualcomm's
-own driver many games draw wrong. Drivers come as a .zip with a `meta.json`
-inside, the same packages other emulators use.
+On a phone with an Adreno or a Mali GPU, xbased can use a Vulkan driver other
+than the phone's. On Adreno (Snapdragon) use Turnip, since with Qualcomm's own
+driver many games draw wrong. On Mali there are packages with newer drivers
+from Arm, worth a try if a game draws wrong or runs slow with yours. They have
+to be made for your GPU. Drivers come as a .zip with a `meta.json` inside, the
+same packages other emulators use.
 
 1. Copy the driver's .zip to the phone.
 2. In **Settings > Graphics**, choose **Install a GPU driver** and pick the

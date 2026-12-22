@@ -31,6 +31,7 @@
 #include "dsp_rec.h"
 #include "debug.h"
 #include "native/core/debugopts.h"
+#include "native/core/devenv.h"
 #include "native/core/nc.h"
 
 /* Defines */
@@ -156,7 +157,7 @@ void dsp_end_run(void)
 static bool dsp_rec_on(void)
 {
     if (dsp_rec_mode < 0) {
-        const char *e = getenv("XBASED_DSP_REC");
+        const char *e = nc_devenv("XBASED_DSP_REC");
         if (!e) {
             e = nc_debug_get("dsprec");     /* the ini's debug.dsprec (#794) */
         }

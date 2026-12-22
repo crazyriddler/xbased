@@ -75,12 +75,12 @@ feel like a console. You don't need a BIOS, an MCPX ROM or a hard disk image.
 
 | Platform | File | |
 |---|---|---|
-| **Windows** 10/11 (x64) | `xbased-1.4.5-windows-x64.zip` | Unzip it into any folder and run `xbased.exe`. There's nothing to install, and everything stays in that folder. |
-| **Linux** (x86-64) | `xbased-1.4.5-x86_64.AppImage` | Make it executable with `chmod +x` and run it. It needs Ubuntu 22.04 or newer, or any distribution of the same age. |
-| **Linux** (ARM64), experimental | `xbased-1.4.5-aarch64.AppImage` | The same as on x86-64, for ARM computers. |
-| **Mac** (Apple Silicon), experimental | `xbased-1.4.5-macos-arm64.zip` | Unzip it and move `xbased.app` to Applications. It needs macOS 13 or newer, and the [Mac guide](docs/MAC.md) shows how to open it the first time. |
-| **Android** (ARM64), experimental | `xbased-1.4.5-android-arm64.apk` | Open it on the phone or tablet to install it. It needs Android 10 or newer, and the [Android guide](docs/ANDROID.md) has the steps. On Snapdragon phones the Turnip driver is highly recommended, since with Qualcomm's own many games draw wrong. |
-| **Xbox** Series X\|S (Developer Mode) | `xbased-1.4.5-xbox-x64.appx` | Install it from your PC through the console's Device Portal. The [Xbox guide](docs/XBOX.md) has the steps. |
+| **Windows** 10/11 (x64) | `xbased-1.4.6-windows-x64.zip` | Unzip it into any folder and run `xbased.exe`. There's nothing to install, and everything stays in that folder. |
+| **Linux** (x86-64) | `xbased-1.4.6-x86_64.AppImage` | Make it executable with `chmod +x` and run it. It needs Ubuntu 22.04 or newer, or any distribution of the same age. |
+| **Linux** (ARM64), experimental | `xbased-1.4.6-aarch64.AppImage` | The same as on x86-64, for ARM computers. |
+| **Mac** (Apple Silicon), experimental | `xbased-1.4.6-macos-arm64.zip` | Unzip it and move `xbased.app` to Applications. It needs macOS 13 or newer, and the [Mac guide](docs/MAC.md) shows how to open it the first time. |
+| **Android** (ARM64), experimental | `xbased-1.4.6-android-arm64.apk` | Open it on the phone or tablet to install it. It needs Android 10 or newer, and the [Android guide](docs/ANDROID.md) has the steps. On Snapdragon phones the Turnip driver is highly recommended, since with Qualcomm's own many games draw wrong. |
+| **Xbox** Series X\|S (Developer Mode) | `xbased-1.4.6-xbox-x64.appx` | Install it from your PC through the console's Device Portal. The [Xbox guide](docs/XBOX.md) has the steps. |
 
 You can get them all from **[Releases](https://github.com/crazyriddler/xbased/releases/latest)**.
 
@@ -466,6 +466,9 @@ here thanks to them.
   Mac and Android versions run on (pull request
   [#735](https://github.com/crazyriddler/xbased/pull/735)), along with the
   Pentium III reciprocal tables that the PC versions use too.
+- **[sharkusk](https://github.com/sharkusk)** (Marcus Kellerman), who wrote the
+  recompiler for ARM64 that runs the audio chip's DSP programs on the Android,
+  Mac and Linux ARM64 versions.
 - **[P1Login](https://github.com/P1Login)**, for testing on AMD hardware, for
   the logs and workarounds shared with other users, and for the help across
   many issues.

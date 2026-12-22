@@ -8,7 +8,11 @@
 #include <glslang/Include/glslang_c_interface.h>
 #define GLSL_LOG(...) fprintf(stderr, __VA_ARGS__)
 
+#ifdef XBASED_DOZEN
+bool g_hle_glsl_vk11 = true;            /* (until the device says: Dozen's is 1.2) */
+#else
 bool g_hle_glsl_vk11;
+#endif
 
 /* Resource limits: glslang's defaults, as xemu's renderer passes them
  * (hw/xbox/nv2a/pgraph/vk/glsl.c resource_limits). */
@@ -121,6 +125,18 @@ static const glslang_resource_t k_hle_glsl_limits = {
 void hle_glsl_init(void)
 {
     glslang_initialize_process();
+}
+
+/* glslang builds its built-in tables of a stage at its first shader, 60 ms the
+ * two here, with a lock of its own that any other one waits for */
+void hle_glsl_warm(void)
+{
+    static const char k_vs[] = "#version 450\nvoid main() { gl_Position = vec4(0.0); }\n";
+    static const char k_fs[] = "#version 450\nlayout(location = 0) out vec4 o;\nvoid main() { o = vec4(1.0); }\n";
+    size_t n;
+    hle_glsl_init();
+    g_free(hle_glsl_compile(HLE_SHADER_VERTEX, k_vs, &n));
+    g_free(hle_glsl_compile(HLE_SHADER_FRAGMENT, k_fs, &n));
 }
 
 static void log_failure(const char *phase, const char *info,

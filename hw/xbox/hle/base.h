@@ -79,11 +79,6 @@ extern uint32_t g_hle_run;
         memset(name, 0, sizeof(name));                                                             \
     }
 
-/* Guest pages: 4 KiB (the Xbox's small pages). */
-#define HLE_PAGE_BITS 12
-#define HLE_PAGE_SIZE (1u << HLE_PAGE_BITS)
-#define HLE_PAGE_MASK (~(HLE_PAGE_SIZE - 1))
-
 /* Atomics and barriers between the HLE's threads (the guest CPU, the
  * render thread, the pipeline builders). */
 #define hle_atomic_read(p) __atomic_load_n(p, __ATOMIC_RELAXED)
@@ -140,11 +135,6 @@ static inline void *hle_memalign(size_t alignment, size_t size)
         abort();
     }
     return p;
-}
-
-static inline size_t hle_host_page_size(void)
-{
-    return (size_t)sysconf(_SC_PAGESIZE);
 }
 
 #include "hw/xbox/hle/host.h"

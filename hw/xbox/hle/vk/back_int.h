@@ -171,6 +171,8 @@ int hle_draw_init(void);
 /* Before the render thread starts (hle_back_start): the title's recorded
  * pipelines built (the "Build cached shaders before starting" setting). */
 void hle_draw_prebuild(void);
+/* No run, the app's first screen up: the interpreters built before a game. */
+void hle_draw_warm(void);
 /* A run's title, before its prebuild (hle_back_start): the interpreters and
  * pipeline options decided again, the title's caches opened. */
 void hle_draw_title(void);
@@ -201,6 +203,9 @@ void hle_draw_slot(unsigned slot);
 /* The command buffer's pipeline / dynamic state is no longer what the draws
  * recorded: a new command buffer, or another pipeline bound into it. */
 void hle_draw_state_lost(void);
+/* A clear inside a pass (vkCmdClearAttachments): set 0 bound again for the
+ * next draw. MoltenVK 1.4.1 and 1.4.2 lose it there (their issue 2872). */
+void hle_draw_set0_lost(void);
 void hle_draw_ff_diag(void);
 /* Retired textures: destroyed once the timeline reaches their last use;
  * parked ones get the value of the submit that closes the recording. */

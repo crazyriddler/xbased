@@ -27,7 +27,7 @@ extern "C" {
 struct NcCpu;
 struct NcKernel;
 
-/* The manifest's path (app_main.c), read at boot. */
+/* The manifest's path, read at boot. */
 void nc_mods_set_manifest(const char *path);
 /* After the disc opens: its overlay (files, patches) and the cheats. */
 void nc_mods_install(NcDisc *disc);

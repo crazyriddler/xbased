@@ -18,7 +18,7 @@
  *
  * Keys: F11 or Alt+Enter full screen, F2 pause, F5 save the state, F8 load
  * it (slot 1; Shift: slot 2), Esc leaves full screen. Player 1 plays on the
- * keyboard while no controller is plugged in (win_keys below).
+ * keyboard while no controller is plugged in.
  *
  * Loading a state, a title's relaunch (XLaunchNewImage) and its reboot
  * start the core again: the process runs itself again with the option for
@@ -64,6 +64,7 @@
 #include "native/dev/dev.h"
 #include "native/core/cheats.h"
 #include "native/core/debugopts.h"
+#include "native/core/devenv.h"
 #include "native/core/core.h"
 #include "native/core/mods.h"
 #include "native/core/vm.h"   /* nc_vm_reserve_early */
@@ -110,7 +111,7 @@
 static void touch_reload(const Config *global)
 {
     touch_config(cfg_get(global, "touch"), cfg_int(global, "touch.opacity", 60), cfg_get(global, "touch.layout"),
-                 cfg_get(global, "touch.vibrate"));
+                 cfg_get(global, "touch.vibrate"), cfg_get(global, "touch.sticks"));
 }
 #endif
 void nc_audio_set_paused(bool on);
@@ -1797,6 +1798,9 @@ static void screenshot_end(void)
  * if there were none. */
 static bool g_fx = true;        /* ui.fx: the transitions */
 static UiTex *g_hold;           /* the picture the run before this one left (run_end) */
+/* where the window had it, and the part of it in sight (hle_present_frame_rect,
+ * _clip): over the whole window a 4:3 game's came out stretched for a moment (#860) */
+static float g_hold_at[4], g_hold_clip[2], g_hold_next_at[4], g_hold_next_clip[2];
 static int g_boot;              /* 0 before the first frame, 1 coming in, 2 done */
 static double g_boot_t0;
 static bool g_ov_up;            /* an overlay of the window loop's is set */
@@ -2033,7 +2037,7 @@ static void overlay_tick(void)
         if (!shown && (g_hold || g_fx)) {
             ui_begin();
             if (g_hold) {
-                ui_fill(g_hold, UI_WHITE);
+                ui_fill_at(g_hold, g_hold_at, g_hold_clip[0], g_hold_clip[1], UI_WHITE);
                 /* a while on: darker, and the console's ring turning */
                 const float d = (float)(now - 0.8);
                 if (d > 0) {
@@ -2061,7 +2065,7 @@ static void overlay_tick(void)
             ui_begin();
             if (g_hold) {
                 ui_fill(ui_scene(false), UI_WHITE);
-                ui_fill(g_hold, ui_alpha(UI_WHITE, 1 - k));
+                ui_fill_at(g_hold, g_hold_at, g_hold_clip[0], g_hold_clip[1], ui_alpha(UI_WHITE, 1 - k));
             } else {
                 ui_fx_flash_in(ui_scene(false), k, (UiColor){255, 255, 255, 230});
             }
@@ -2724,6 +2728,7 @@ static void ingame_menu(SDL_Window *win, bool *paused, bool minimized)
     live_reload(&global, &game);
 }
 
+#if NC_DEV_BUILD
 /* debug.xbased.state ("save:<slot>", "load:<slot>"), as the app's menu would */
 static void state_request_poll(void)
 {
@@ -2747,6 +2752,7 @@ static void state_request_poll(void)
         load_state(atoi(v + 5));
     }
 }
+#endif
 
 /* ------------------------------------------------------------- main */
 
@@ -3286,6 +3292,8 @@ static void run_reset(void)
     memset(g_gun.at, 0, sizeof(g_gun.at));
     ui_texture_free(g_hold);    /* (a run that ended before its core started kept it) */
     g_hold = g_hold_next;   /* the run before's last picture (run_end), under this one's start */
+    memcpy(g_hold_at, g_hold_next_at, sizeof(g_hold_at));
+    memcpy(g_hold_clip, g_hold_next_clip, sizeof(g_hold_clip));
     g_hold_next = NULL;
     nc_present_run_reset();     /* the picture's settings: each game's own */
     hle_present_set_vsync(1);
@@ -3349,6 +3357,8 @@ static void run_end(void)
     const bool relaunch = g_next.kind == NEXT_AGAIN && !strcmp(g_next.extra, "relaunch");
     if (g_next.kind == NEXT_AGAIN && ui_is_overlay()) {
         g_hold_next = ui_texture_screen();  /* (NULL: none) */
+        hle_present_frame_rect(g_hold_next_at);
+        hle_present_frame_clip(&g_hold_next_clip[0], &g_hold_next_clip[1]);
     }
     if (g_hold) {
         ui_texture_free(g_hold);
@@ -4063,7 +4073,25 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
             }
         }
         update_pads(focused);
+#if NC_DEV_BUILD
         state_request_poll();
+#endif
+#ifdef __ANDROID__
+        {
+            /* a front end's game with this one still here (#843): the same
+             * one goes on; another, this one's session is over and the
+             * dashboard plays it (it takes it, dash_run) */
+            char g[1024];
+            if (nc_android_game_asked(g, sizeof(g), false)) {
+                if (!strcmp(g, g_disc) || (disc && !strcmp(g, disc))) {
+                    nc_android_game_asked(g, sizeof(g), true);
+                } else {
+                    nc_log("xbased-app", "another game asked for: this one over");
+                    quit_to_dash();
+                }
+            }
+        }
+#endif
 #ifndef XBASED_SOLE_APP
         if (SDL_GetTicks() >= raise_at) {
             /* another xbased of this data folder started (win_session.h):
@@ -4224,6 +4252,17 @@ static void gpu_base(void)
     shader_cache_by_version(base);
 }
 
+/* The user's gamepad mappings, beside the program */
+static void pad_mappings(void)
+{
+    char db[MAX_PATH + 32];
+    snprintf(db, sizeof(db), "%sgamecontrollerdb.txt", g_exe_dir);
+    const int n = SDL_AddGamepadMappingsFromFile(db);
+    if (n > 0) {
+        nc_log("xbased-app", "%d gamepad mappings from %s", n, db);
+    }
+}
+
 /* The one window, the dashboard's and every game's, and its presenter:
  * the game's pictures and, over them, the interface (the dashboard, the
  * in-game menu, the transitions, the notices) as its overlay. */
@@ -4260,6 +4299,14 @@ static SDL_Window *window_up(bool game)
     }
 #endif
     SDL_ShowWindow(win);
+#if defined(_WIN32) && !defined(XBASED_UWP)
+    /* the gamepads looked for behind the window, while the GPU's device is
+     * made: 130 ms here, which the window waited for (#831) */
+    if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
+        nc_log("xbased-app", "no gamepads: %s", SDL_GetError());
+    }
+    pad_mappings();
+#endif
     ptr_install(win);   /* xbased's pointer (pointer.h) */
     g_play_win = win;
     SDL_PropertiesID props = SDL_GetWindowProperties(win);
@@ -4493,7 +4540,12 @@ int main(int argc, char *argv[])
      * on phones, and each click counted twice */
     SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
 #endif
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
+#if defined(_WIN32) && !defined(XBASED_UWP)
+    const SDL_InitFlags sdl = SDL_INIT_VIDEO;   /* the gamepads once the window is up (window_up) */
+#else
+    const SDL_InitFlags sdl = SDL_INIT_VIDEO | SDL_INIT_GAMEPAD;
+#endif
+    if (!SDL_Init(sdl)) {
         fatal_box("xbased", SDL_GetError());
 #if defined(_WIN32) && !defined(XBASED_UWP)
         gpu_early_wait();
@@ -4521,14 +4573,9 @@ int main(int argc, char *argv[])
         SDL_Delay(5);
     }
 #endif
-    {
-        char db[MAX_PATH + 32];
-        snprintf(db, sizeof(db), "%sgamecontrollerdb.txt", g_exe_dir);
-        const int n = SDL_AddGamepadMappingsFromFile(db);
-        if (n > 0) {
-            nc_log("xbased-app", "%d gamepad mappings from %s", n, db);
-        }
-    }
+#if !defined(_WIN32) || defined(XBASED_UWP)
+    pad_mappings();
+#endif
     bool app_type = false;
 #ifdef XBASED_UWP
     if (uwp_mem_limit() && uwp_mem_limit() < (2048ull << 20)) {

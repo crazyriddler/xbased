@@ -23,6 +23,7 @@
 #endif
 #include "native/app/win_session.h"
 #include "native/core/nc.h"
+#include "native/hle/hle_native.h"
 #include "native/arcade/card.h"
 #include "native/arcade/chihiro.h"
 #include "native/arcade/jvs.h"
@@ -44,6 +45,7 @@
 #include "xbased_version.h"         /* XBASED_VERSION (cmake/app_win.cmake) */
 #if defined(XBASED_UWP) || defined(__ANDROID__)
 #include "native/compat/uwp/uwp.h"     /* (XBASED_SOLE_APP: the Xbox's and Android's app) */
+#include "native/compat/android/android_app.h"
 #endif
 
 Dash D;
@@ -88,7 +90,7 @@ static void pads_sync(void)
     int n = 0;
     SDL_JoystickID *ids = SDL_GetGamepads(&n);
     for (int k = 0; ids && k < n; k++) {
-        bool open = wh_is_wheel(ids[k]);    /* (a wheel: wheel.c's, #556) */
+        bool open = wh_is_wheel(ids[k]) || !wh_may_open(ids[k]);    /* (a wheel: wheel.c's, #556) */
         for (int i = 0; i < 8 && !open; i++) {
             open = g_pads[i] && SDL_GetGamepadID(g_pads[i]) == ids[k];
         }
@@ -96,6 +98,9 @@ static void pads_sync(void)
             if (!g_pads[i]) {
                 im_digital_triggers(ids[k]);
                 g_pads[i] = SDL_OpenGamepad(ids[k]);
+                if (!g_pads[i]) {
+                    wh_not_opened(ids[k], false);
+                }
                 open = true;
             }
         }
@@ -323,7 +328,10 @@ int dash_wrap_lines(const char *s, float size, int font, float max_w, char lines
 }
 
 /* The toast: a line, or lines wrapped to the screen's width (from the
- * bottom up), in a rounded box. */
+ * bottom up), in a rounded box; with a bar under them, filled to
+ * g_toast_bar (0..1), for a download's (#863). */
+static float g_toast_bar = -1, g_toast_bar_w;
+
 static void draw_toast(void)
 {
     const float W = ui_w();
@@ -334,11 +342,22 @@ static void draw_toast(void)
         const float w = ui_text_width(lines[i], 22, UI_FONT_REGULAR);
         widest = w > widest ? w : widest;
     }
-    const float tw = widest + 40, th = 14 + 30.0f * (float)nl, y = ui_h() - 76 - th;
+    const bool bar = g_toast_bar >= 0;
+    if (bar) {          /* (its width doesn't follow the digits') */
+        widest = g_toast_bar_w = widest > g_toast_bar_w ? widest : g_toast_bar_w;
+    }
+    const float tw = widest + 40, th = 14 + 30.0f * (float)nl + (bar ? 14 : 0), y = ui_h() - 76 - th;
     ui_round((W - tw) / 2, y, tw, th, 22, (UiColor){0x10, 0x30, 0x08, 0xF0});
     ui_round_outline((W - tw) / 2, y, tw, th, 22, 1.5f, UI_GREEN);
     for (int i = 0; i < nl; i++) {
         ui_text(W / 2, y + 10 + 30.0f * (float)i, lines[i], 22, UI_FONT_REGULAR, UI_WHITE, UI_ALIGN_CENTER);
+    }
+    if (bar) {
+        const float bx = (W - widest) / 2, by = y + th - 16, k = g_toast_bar < 1 ? g_toast_bar : 1;
+        ui_round(bx, by, widest, 6, 3, (UiColor){0x04, 0x14, 0x03, 0xFF});
+        if (widest * k >= 6) {
+            ui_round(bx, by, widest * k, 6, 3, UI_GREEN);
+        }
     }
 }
 
@@ -676,6 +695,17 @@ void dash_pad_hint(bool pad)
     g_pad_hint = pad ? 1 : 0;
 }
 
+/* the frame's input taken: nothing pressed, the pointer nowhere, the hints
+ * still the controller's or the keyboard's (the in-game menu closed by a
+ * controller showed the keyboard's keys as it faded, #839) */
+static void in_clear(void)
+{
+    const bool pad = D.in.pad;
+    memset(&D.in, 0, sizeof(D.in));
+    D.in.mx = D.in.my = -1;
+    D.in.pad = pad;
+}
+
 /* the controllers another program's while this window is behind it, when
  * asked (pad.bgignore, #592; the Xbox has no such setting) */
 static bool pads_away(void)
@@ -741,7 +771,8 @@ static void touch_menus_sync(void)
 {
     const Config *game = g_game_running ? &D.game : NULL;
     touch_config(cfg_get(&D.global, "touch"), cfg_int(&D.global, "touch.opacity", 60),
-                 cfg_get(&D.global, "touch.layout"), cfg_get(&D.global, "touch.vibrate"));
+                 cfg_get(&D.global, "touch.layout"), cfg_get(&D.global, "touch.vibrate"),
+                 cfg_get(&D.global, "touch.sticks"));
     touch_set_player(im_touch_player(&D.global, game));
     touch_in_menus(true, g_game_running);
 }
@@ -851,6 +882,12 @@ static void poll_input(void)
             if ((e.type == SDL_EVENT_FINGER_DOWN || e.type == SDL_EVENT_FINGER_MOTION ||
                  e.type == SDL_EVENT_FINGER_UP || e.type == SDL_EVENT_FINGER_CANCELED) &&
                 touch_event(&e)) {
+                if (touch_take_tap()) {
+                    g_touch.last = true;
+                    cursor(true);
+                    in->moved = in->click = true;   /* (as a tap beside it, below) */
+                    in->clicks = 1;
+                }
                 continue;
             }
             const float dpi = SDL_GetWindowPixelDensity(g_win);
@@ -1429,6 +1466,10 @@ static void auto_poll(void)
             static char typed[256];
             snprintf(typed, sizeof(typed), "%s", line + 5);
             in->text = typed;
+        } else if (!strncmp(line, "CTRL ", 5) || !strncmp(line, "CTRL+SHIFT ", 11)) {
+            /* a key with Ctrl (and Shift) held, for a text field (a real press reads them from the keyboard) */
+            in->mod = SDL_KMOD_LCTRL | (line[4] == '+' ? SDL_KMOD_LSHIFT : 0);
+            in->key = SDL_GetKeyFromName(strchr(line, ' ') + 1);
         } else if (!strncmp(line, "KEY ", 4)) {
             /* a key as the keyboard sends it (its SDL name: Return, Backspace, Down, X) */
             SDL_Event e = {0};
@@ -1712,12 +1753,6 @@ void draw_header(const char *title, const char *sub)
     const float W = ui_w();
     ui_rect_hgrad(0, 34, W * 0.7f, 2, ui_alpha(UI_GREEN, 0.0f), ui_alpha(UI_GREEN, 0.0f));
     ui_glow(110, 62, 120, ui_alpha(UI_GREEN, 0.25f));
-    ui_text(60, 30, title, 46, UI_FONT_BOLD, UI_GREEN_HI, UI_ALIGN_LEFT);
-    if (sub) {
-        ui_text(62, 82, sub, 20, UI_FONT_REGULAR, UI_GREY, UI_ALIGN_LEFT);
-    }
-    ui_rect_hgrad(60, 110, W - 120, 2, ui_alpha(UI_GREEN, 0.9f), ui_alpha(UI_GREEN, 0.0f));
-    /* the clock */
     time_t now = time(NULL);
     struct tm tmv;
 #ifdef _WIN32
@@ -1725,7 +1760,18 @@ void draw_header(const char *title, const char *sub)
 #else
     localtime_r(&now, &tmv);
 #endif
-    /* the time, its colon breathing with the seconds, the day under it */
+    char day[96];
+    date_text(&tmv, day, sizeof(day));
+    /* the title up to the day at the right: a long one smaller, then cut */
+    const float room = W - 120 - ui_text_width(day, 19, UI_FONT_REGULAR) - 24;
+    const float tw = ui_text_width(title, 46, UI_FONT_BOLD);
+    const float fs = tw > room ? fmaxf(28, 46 * room / tw) : 46;
+    ui_text_fit(60, 30 + (46 - fs) * 0.6f, title, fs, UI_FONT_BOLD, UI_GREEN_HI, UI_ALIGN_LEFT, room);
+    if (sub) {
+        ui_text(62, 82, sub, 20, UI_FONT_REGULAR, UI_GREY, UI_ALIGN_LEFT);
+    }
+    ui_rect_hgrad(60, 110, W - 120, 2, ui_alpha(UI_GREEN, 0.9f), ui_alpha(UI_GREEN, 0.0f));
+    /* the clock: the time, its colon breathing with the seconds, the day under it */
     char hm[16];
     snprintf(hm, sizeof(hm), "%s", dash_hm(tmv.tm_hour, tmv.tm_min));
     g_clock_left = W - 60 - ui_text_width(hm, 30, UI_FONT_BOLD);
@@ -1742,8 +1788,6 @@ void draw_header(const char *title, const char *sub)
     } else {
         ui_text(W - 60, 26, hm, 30, UI_FONT_BOLD, UI_GREEN_HI, UI_ALIGN_RIGHT);
     }
-    char day[96];
-    date_text(&tmv, day, sizeof(day));
     ui_text(W - 60, 66, day, 19, UI_FONT_REGULAR, UI_GREY, UI_ALIGN_RIGHT);
 }
 
@@ -2187,7 +2231,7 @@ static const struct {
     {S_LOAD_RAM, S_H_LOAD_RAM, HELP_NEXT_START}, {S_BOOT_ANIM, S_H_BOOT_ANIM, HELP_NEXT_START},
     {S_SHADERS_MODE, S_H_SHADERS, HELP_ON_RESUME}, {S_PREBUILD, S_H_PREBUILD, HELP_NEXT_START},
     {S_UI_LANG, S_H_UI_LANG, HELP_NOW}, {S_COVERS_ONLINE, S_H_COVERS, HELP_NOW},
-    {S_ANIMATED_BG, S_H_ANIM_BG, HELP_NOW}, {S_TRANSITIONS, S_H_TRANSITIONS, HELP_NOW},
+    {S_BACKGROUND, S_H_BACKGROUND, HELP_NOW}, {S_TRANSITIONS, S_H_TRANSITIONS, HELP_NOW},
     {S_UI_43, S_H_UI43, HELP_NOW}, {S_CHECK_UPDATES, S_H_CHECK_UPDATES, HELP_NOW},
     {S_SHOW_HIDDEN, S_H_SHOW_HIDDEN, HELP_NOW}, {S_CLOCK_12H, S_H_CLOCK12, HELP_NOW},
     {S_FAV_FIRST, S_H_FAV_FIRST, HELP_NOW}, {S_LAST_FIRST, S_H_LAST_FIRST, HELP_NOW},
@@ -2202,6 +2246,7 @@ static const struct {
     {S_COMMUNICATOR, S_H_COMMUNICATOR, HELP_NEXT_START}, {S_MEMORY_UNIT, S_H_MEMORY_UNIT, HELP_NEXT_START},
 #ifdef __ANDROID__
     {S_TOUCH_PAD, S_H_TOUCH_PAD, HELP_ON_RESUME}, {S_TOUCH_OPACITY, S_H_TOUCH_OPACITY, HELP_ON_RESUME},
+    {S_TOUCH_STICKS, S_H_TOUCH_STICKS, HELP_ON_RESUME},
     {S_TOUCH_VIBRATE, S_H_TOUCH_VIBRATE, HELP_ON_RESUME}, {S_PHONE_REFRESH, S_H_PHONE_REFRESH, HELP_NEXT_START},
     {S_PHONE_SUSTAINED, S_H_PHONE_SUSTAINED, HELP_NEXT_START},
     {S_GPU_DRIVER, S_H_GPU_DRIVER, HELP_NEXT_START},
@@ -3139,7 +3184,8 @@ static void draw_arcade_band(float x, float y, float w, float alpha)
                 w - 16);
 }
 
-static void draw_card(LibGame *g, float x, float y, float w, float h, bool sel, float alpha)
+/* pic_h: the height its cover is made for (the largest it's drawn at) */
+static void draw_card(LibGame *g, float x, float y, float w, float h, float pic_h, bool sel, float alpha)
 {
     if (g->hidden) {
         alpha *= 0.45f;     /* a hidden game, shown (Show hidden games) */
@@ -3155,20 +3201,24 @@ static void draw_card(LibGame *g, float x, float y, float w, float h, bool sel, 
     ui_round(x, y, w, h, 10, ui_alpha((UiColor){0x0E, 0x26, 0x07, 0xFF}, alpha));
     const float lock_x = x + w / 2;
     float lock_y = y + h / 2, lock_s = fminf(34, fmaxf(12, w * 0.16f));
-    UiTex *cv = lib_cover(g);
+    UiTex *cv = lib_cover_fit(g, pic_h - 8);
     if (cv) {
         ui_image(cv, x + 4, y + 4, w - 8, h - 8, alpha);
     } else {
         /* no box art: the disc's own icon on a green card (a Chihiro's
-         * orange, its stick), its title under */
+         * orange, its stick), its title under; its box art still being
+         * read, the card and title alone (not its icon for a moment, #838) */
         ui_rect_grad(x + 4, y + 4, w - 8, h - 8,
                      ui_alpha(arcade ? (UiColor){0x5A, 0x2E, 0x08, 0xFF} : (UiColor){0x1E, 0x52, 0x0A, 0xFF}, alpha),
                      ui_alpha(arcade ? (UiColor){0x16, 0x0A, 0x02, 0xFF} : (UiColor){0x06, 0x14, 0x03, 0xFF}, alpha));
-        UiTex *ic = lib_icon(g);
+        const bool wait = lib_cover_wait(g);
+        UiTex *ic = wait ? NULL : lib_icon(g);
         /* sized to the card: the small covers' view has them a third as big */
         const float fs = fminf(17, fmaxf(10, w * 0.13f)), is = fminf(w * 0.62f, h - fs * 4.2f);
         if (ic) {
             ui_image(ic, x + (w - is) / 2, y + h * 0.12f, is, is, alpha);
+        } else if (wait) {
+            /* (nothing yet) */
         } else if (locked) {
             lock_y = y + h * 0.12f + is / 2;    /* the lock where its stick goes */
             lock_s = is * 0.3f;
@@ -3772,6 +3822,26 @@ static void scr_games(void)
     ui_clip(0, clip_y, W, vrows * (ch + gy) - gy + 20 + (view == 2 ? 6 : 16));
     float hx = 0, hy = 0, hk = 1;     /* the game held: drawn last, over the rest */
     bool hdraw = false, drop = false;
+    /* The rows past the screen's, three each way, read ahead: scrolled to,
+     * their pictures are there already (#838). Asked first, the farthest
+     * first: the newest asked are read first, the screen's own (asked as
+     * they're drawn, below) before these. */
+    for (int d = 3; d >= 1; d--) {
+        for (int side = 0; side < 2; side++) {
+            const int row = side ? first + vrows + d : first - d;
+            for (int c = 0; row >= 0 && c < cols; c++) {
+                const int i = row * cols + c;
+                if (i >= n) {
+                    break;
+                }
+                if (view == 2) {
+                    lib_icon(vis[i]);
+                } else {
+                    lib_cover_fit(vis[i], ch * 1.16f - 8);
+                }
+            }
+        }
+    }
     for (int r = 0; r <= vrows; r++) {
         for (int c = 0; c < cols; c++) {
             const int i = (first + r) * cols + c;
@@ -3827,7 +3897,7 @@ static void scr_games(void)
                     draw_last_mark(x, y, cw, ch, 8, a);
                 }
             } else {
-                draw_card(g, x, y, cw * k, ch * k, s, a);
+                draw_card(g, x, y, cw * k, ch * k, ch * 1.16f, s, a);
                 if (dash_disc_is(g)) {
                     draw_disc_mark(x, y, cw * k, ch * k, a);
                 } else {
@@ -3850,7 +3920,7 @@ static void scr_games(void)
         if (view == 2) {
             draw_tile(R.held, hx, hy, cw * hk, ch * hk, true, 1);
         } else {
-            draw_card(R.held, hx, hy, cw * hk, ch * hk, true, 1);
+            draw_card(R.held, hx, hy, cw * hk, ch * hk, ch * 1.16f, true, 1);
         }
     }
     ui_unclip();
@@ -3996,11 +4066,73 @@ static void SDLCALL cover_file_cb(void *ud, const char *const *files, int filter
 
 /* ------------------------------------------------------------ text fields */
 
+/* The field's text as it was before each change, for Ctrl+Z, and the ones
+ * undone after it, for Ctrl+Shift+Z and Ctrl+Y (#837). Letters typed one after
+ * another, or rubbed out, are one change. at: the one shown. */
+enum { EDIT_UNDO = 32 };
+static struct {
+    struct { char s[sizeof(D.edit_tmp)]; size_t cur; } t[EDIT_UNDO];
+    int at, n;
+    int run;                /* the last change: +1 letters typed, -1 rubbed out, 0 neither */
+    double when;
+} g_undo;
+
+static void undo_keep(void)
+{
+    snprintf(g_undo.t[g_undo.at].s, sizeof(g_undo.t[0].s), "%s", D.edit_tmp);
+    g_undo.t[g_undo.at].cur = D.edit_cur;
+    g_undo.n = g_undo.at + 1;
+}
+
+static void undo_begin(void)
+{
+    g_undo.at = 0;
+    g_undo.run = 0;
+    undo_keep();
+}
+
+/* the text's change since the last look, if any, taken down */
+static void undo_note(void)
+{
+    const char *was = g_undo.t[g_undo.at].s;
+    if (!strcmp(was, D.edit_tmp)) {
+        g_undo.t[g_undo.at].cur = D.edit_cur;       /* only the caret moved */
+        return;
+    }
+    const int d = (int)strlen(D.edit_tmp) - (int)strlen(was);
+    const int run = d >= 1 && d <= 4 ? 1 : d <= -1 && d >= -4 ? -1 : 0;     /* (a letter's bytes) */
+    const double now = ui_time();
+    if (!run || run != g_undo.run || now - g_undo.when > 1.0 || g_undo.at == 0) {
+        if (++g_undo.at == EDIT_UNDO) {
+            memmove(&g_undo.t[0], &g_undo.t[1], sizeof(g_undo.t[0]) * (EDIT_UNDO - 1));
+            g_undo.at--;
+        }
+    }
+    g_undo.run = run;
+    g_undo.when = now;
+    undo_keep();
+}
+
+/* the change before (step -1) or the one undone (+1) */
+static void undo_go(int step)
+{
+    undo_note();
+    g_undo.run = 0;
+    if (g_undo.at + step < 0 || g_undo.at + step >= g_undo.n) {
+        return;
+    }
+    g_undo.at += step;
+    snprintf(D.edit_tmp, sizeof(D.edit_tmp), "%s", g_undo.t[g_undo.at].s);
+    D.edit_cur = D.edit_anc = g_undo.t[g_undo.at].cur;
+    D.edit_t = ui_time();
+}
+
 void dash_edit_begin(const char *key, const char *text)
 {
     D.edit_key = key;
     snprintf(D.edit_tmp, sizeof(D.edit_tmp), "%s", text);
     D.edit_cur = D.edit_anc = strlen(D.edit_tmp);
+    undo_begin();
     D.edit_drag = false;
     D.edit_sx = 0;
     D.edit_t = ui_time();
@@ -4160,7 +4292,7 @@ void dash_edit_right(void)
     D.edit_cur = D.edit_anc = a != b ? b : u8_next(D.edit_tmp, D.edit_cur);
 }
 
-void dash_edit_keys(void)
+static void edit_keys(void)
 {
     char *b = D.edit_tmp;
     if (D.in.text) {
@@ -4235,6 +4367,17 @@ void dash_edit_keys(void)
     if (!shift) {
         D.edit_anc = D.edit_cur;    /* moved without Shift: nothing selected */
     }
+}
+
+void dash_edit_keys(void)
+{
+    if ((D.in.mod & SDL_KMOD_CTRL) && (D.in.key == SDLK_Z || D.in.key == SDLK_Y)) {
+        undo_go(D.in.key == SDLK_Y || (D.in.mod & SDL_KMOD_SHIFT) ? 1 : -1);
+        return;
+    }
+    undo_note();    /* (the on-screen keyboard's) */
+    edit_keys();
+    undo_note();
 }
 
 /* the width of D.edit_tmp's first n bytes */
@@ -4399,7 +4542,7 @@ static void scr_game(void)
     if (disc && !dash_disc_ready()) {
         /* a drive with no game read (#606): what to do, and nothing else */
         const float ch = H - 300, cw = ch * 0.7f;
-        draw_card(g, 70, 150, cw, ch, false, ease(D.anim * 4));
+        draw_card(g, 70, 150, cw, ch, ch, false, ease(D.anim * 4));
         draw_disc_mark(70, 150, cw, ch, ease(D.anim * 4));
         List l;
         list_begin(&l, 110 + cw, 150, W - 180 - cw, ch, 60);
@@ -4420,7 +4563,7 @@ static void scr_game(void)
         dash_text_take(&osk);
     }
     const float ch = H - 300, cw = ch * 0.7f;
-    draw_card(g, 70, 150, cw, ch, false, ease(D.anim * 4));
+    draw_card(g, 70, 150, cw, ch, ch, false, ease(D.anim * 4));
     if (disc) {
         draw_disc_mark(70, 150, cw, ch, ease(D.anim * 4));
         dash_disc_message(110 + cw, 160 + ch, W - 180 - cw);   /* (experimental), under the actions */
@@ -4792,6 +4935,9 @@ static void update_poll(void)
 {
     static bool failed;
     char msg[256];
+    if (upd_state() != UPD_INSTALLING) {
+        g_toast_bar = -1;
+    }
     switch (upd_state()) {
     case UPD_AVAILABLE:
         if (!g_upd_asked && !D.ask && dash_top() == SCR_MAIN) {
@@ -4799,10 +4945,14 @@ static void update_poll(void)
         }
         break;
     case UPD_INSTALLING:
-        snprintf(msg, sizeof(msg), T(S_UPDATING), upd_version());
-        snprintf(D.toast, sizeof(D.toast), "%s", msg);
-        D.toast_until = ui_time() + 0.5;
-        D.toast_row.on = false;
+        {
+            const int pc = upd_progress();
+            snprintf(msg, sizeof(msg), T(S_UPDATING), upd_version());
+            g_toast_bar = pc < 0 ? -1 : (float)pc / 100.0f;
+            snprintf(D.toast, sizeof(D.toast), pc < 0 ? "%s" : "%s  %d%%", msg, pc);
+            D.toast_until = ui_time() + 0.5;
+            D.toast_row.on = false;
+        }
         break;
     case UPD_INSTALLED:
         if (upd_relaunch()) {
@@ -4993,9 +5143,18 @@ int dash_run(SDL_Window *win, const char *exe)
     }
     bool was_scanning = !back || lib_scanning();
     double pads_at = 0;
+    double warm_at = ui_time() + 0.7;   /* (after the first pictures: they come up faster alone) */
     const char **fv;
     int fn;
     while (!D.quit) {
+        if (warm_at > 0 && ui_time() >= warm_at) {
+            /* the shaders new ones are drawn by meanwhile, ready before a game asks (shaders=hybrid) */
+            warm_at = 0;
+            const char *sh = cfg_get(&D.global, "shaders");
+            if (!sh || !*sh || !strcmp(sh, "hybrid")) {
+                nc_hle_warm();
+            }
+        }
         /* the disc in a drive (#606): looked for while no game has the drive */
         dash_disc_poll(g_go.on);
         if (ui_time() >= pads_at) {
@@ -5030,6 +5189,13 @@ int dash_run(SDL_Window *win, const char *exe)
             lib_fetch_all_covers();
         }
         was_scanning = scanning;
+        if (!g_go.on && (SDL_GetWindowFlags(win) & SDL_WINDOW_MINIMIZED)) {
+            /* minimized: no picture to draw and nothing pressed is for it
+             * (the library, the covers and the updates above go on); the
+             * window's return, or anything else, ends the wait at once */
+            SDL_WaitEventTimeout(NULL, 100);
+            continue;
+        }
         const In saved = D.in;
         const bool asked = D.ask != NULL;  /* a question asked this frame answers from the next */
         if (D.ask) {
@@ -5079,7 +5245,10 @@ int dash_run(SDL_Window *win, const char *exe)
         if (go_pic || go_back) {
             g_go.pic = ui_layer_begin(g_go.pic);
         }
-        ui_backdrop(cfg_bool(&D.global, "ui.anim", true) ? 1.0f : 0.0f);
+        {
+            const char *bg = cfg_get(&D.global, "ui.anim");
+            ui_backdrop(bg && !strcmp(bg, "2") ? UI_BG_DARK : cfg_bool(&D.global, "ui.anim", true) ? UI_BG_MOVING : UI_BG_STILL);
+        }
         /* the screen's foreground in a layer: the transitions turn it in 3D */
         g_layer = ui_layer_begin(g_layer);
         lib_show_hidden(true);     /* the Games screen leaves hidden games out while it draws */
@@ -5194,6 +5363,16 @@ int dash_run(SDL_Window *win, const char *exe)
             lib_scan(fv, fn);
         }
         last_sig = sig;
+#ifdef __ANDROID__
+        /* a front end's game, asked for with xbased open (#843) */
+        if (!D.quit && !g_go.on) {
+            char disc[1024];
+            if (nc_android_game_asked(disc, sizeof(disc), true)) {
+                nc_log("xbased-dash", "a game from another app: %s", disc);
+                launch_path(disc, "");
+            }
+        }
+#endif
 #ifndef XBASED_SOLE_APP
         /* another xbased of this data folder started (win_session.h), a
          * few times a second: this one to the front, the game it was
@@ -5220,6 +5399,7 @@ int dash_run(SDL_Window *win, const char *exe)
         snd_shutdown();
         pad_forget();
         lib_set_busy(true);     /* the scan goes on while the game plays, gently */
+        lib_pictures_trim();    /* the covers on the screen kept, the rest's memory the game's */
         g_kept = D;
         g_kept_on = true;
         return 0;
@@ -5495,18 +5675,26 @@ int dash_ingame(SDL_Window *win, const char *key, const char *title, int *slot,
         const float ek = ease(k);
         poll_input();
         auto_poll();
+#ifdef __ANDROID__
+        {
+            /* a front end's game (#843): the menu goes, the game's loop takes it */
+            char g[1024];
+            if (!t_close && nc_android_game_asked(g, sizeof(g), false)) {
+                g_ig_result = DASH_INGAME_RESUME;
+                g_ig_done = true;
+            }
+        }
+#endif
         if (D.in.menu && dash_top() != SCR_REMAP && !t_close) {
             /* its own shortcut again (Guide, F1): closed as Resume does (#404); not
              * while a shortcut or a button is being set */
             dash_save_cfg();
             g_ig_result = DASH_INGAME_RESUME;
             g_ig_done = true;
-            memset(&D.in, 0, sizeof(D.in));
-            D.in.mx = D.in.my = -1;
+            in_clear();
         }
         if (t_close) {
-            memset(&D.in, 0, sizeof(D.in));     /* closing: nothing more chosen */
-            D.in.mx = D.in.my = -1;
+            in_clear();     /* closing: nothing more chosen */
         }
         const In saved = D.in;
         const bool asked = D.ask != NULL;  /* a question asked this frame answers from the next */

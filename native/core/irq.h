@@ -76,6 +76,9 @@ bool nc_irq_take_work(void);
  * device thread that runs on its own checks nc_paused and waits in
  * nc_pause_wait (until resumed). */
 void nc_pause_set(bool on);
+/* A savestate's load holds the machine while it replaces it, whatever the
+ * front end asks meanwhile. */
+void nc_pause_load(bool on);
 bool nc_paused(void);
 void nc_pause_wait(void);
 /* Savestates: a device thread that waits in nc_pause_wait registers once

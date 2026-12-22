@@ -261,6 +261,24 @@ bool nc_android_fetch(const char *url, const char *to, int max_s, const char *ac
                          accept, max_s);
 }
 
+bool nc_android_game_asked(char *buf, size_t n, bool take)
+{
+    static char got[1024];
+    static uint64_t next;
+    if (SDL_GetTicks() >= next) {
+        next = SDL_GetTicks() + 250;
+        char g[1024];
+        if (nc_android_string("takeGame", g, sizeof(g))) {
+            snprintf(got, sizeof(got), "%s", g);
+        }
+    }
+    snprintf(buf, n, "%s", got);
+    if (take) {
+        got[0] = 0;
+    }
+    return buf[0] != 0;
+}
+
 bool nc_android_install_apk(const char *path)
 {
     return activity_bool("installApk", "(Ljava/lang/String;)Z", path, NULL, NULL, 0);

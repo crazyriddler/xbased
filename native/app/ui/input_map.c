@@ -222,16 +222,6 @@ static void pad_names(int p, int p2, char *out, size_t n)
     }
 }
 
-void im_binding_name(const Config *c, int player, int input, char *out, size_t n)
-{
-    SDL_Keycode k;
-    int p, p2;
-    parse2(c, player, input, &k, &p, &p2);
-    char pn[100];
-    pad_names(p, p2, pn, sizeof(pn));
-    snprintf(out, n, "%s  /  %s", k ? key_name(k) : "-", pn);
-}
-
 void im_binding_parts(const Config *c, int player, int input, char *key, size_t kn, char *pad, size_t pn)
 {
     SDL_Keycode k;
@@ -348,26 +338,6 @@ void im_clear_map(Config *c, int player)
         if (i < IM_MODES) {
             mode_key(player, i, k, sizeof(k));
             cfg_unset(c, k);
-        }
-    }
-}
-
-void im_copy_map(Config *to, const Config *from, int player)
-{
-    for (int i = 0; i < IM_INPUTS; i++) {
-        SDL_Keycode k;
-        int p, p2;
-        parse2(from, player, i, &k, &p, &p2);
-        store2(to, player, i, k, p, p2);
-        if (i < IM_MODES) {
-            char mk[48];
-            mode_key(player, i, mk, sizeof(mk));
-            const int m = im_mode(from, player, i);
-            if (m == IM_MODE_NORMAL) {
-                cfg_unset(to, mk);
-            } else {
-                cfg_set(to, mk, k_mode_name[m]);
-            }
         }
     }
 }

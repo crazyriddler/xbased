@@ -30,6 +30,7 @@
 #include "hw/xbox/hle/pb/kelvin.h"
 #include "hw/xbox/hle/pb/pbdraw.h"
 #include "hw/xbox/hle/pb/pbmode.h"
+#include "native/core/devenv.h"
 #include "native/core/irq.h"
 #include "native/core/mmio.h"
 #include "native/dev/usb.h"
@@ -144,6 +145,9 @@ static uint64_t g_disp_vsync_ns, g_disp_period_ns;
  * the vblank followed its own presents, and the game ran at 57 or 62 fps:
  * it runs free instead. */
 static uint64_t g_disp_nominal_ns;
+/* The display's refreshes follow the presents, by where its vsyncs come
+ * (variable_refresh): its period alone doesn't tell. */
+static bool g_disp_vrr;
 /* The display's refreshes as its vsyncs counted them (a late one's
  * interval spans whole periods; two wakes in a refresh count one), for the
  * limit's cap (cap_refresh_slot). */
@@ -167,6 +171,7 @@ static int64_t g_pick_off_ns = -1;    /* pickups after a vsync (smoothed, 0..per
  * stays where it was; a presenter's jitter, back and forth, adds up to
  * less. */
 #define PICK_TURN_N 64
+#define PICK_TURN_MIN 3000000ll
 static int64_t g_pick_step[PICK_TURN_N], g_pick_turn, g_pick_last = -1;
 static unsigned g_pick_n;
 #define VSYNC_LEAD   3000000ll
@@ -709,6 +714,67 @@ static void nv2a_write(void *opaque, uint32_t off, uint64_t value, unsigned size
     memcpy(g_regs + off, &value, size);
 }
 
+#ifndef XBASED_UWP
+/* A vsync d after the one before, the mode's period p: whether the display
+ * refreshes as frames come. A fixed one's vsyncs are whole periods apart,
+ * by a thread's wake (a 240 Hz panel: at most 2 in 64 more than 0.5 ms or a
+ * tenth of a period off), a variable one's are as far apart as the presents
+ * (a 120 Hz handheld at 60 fps: 12 to 40 in 64). The period can't tell them
+ * apart there: 60 fps is two refreshes of 120 Hz, the average the mode's to
+ * the hundredth, and the vblank locked to vsyncs that were its own presents'
+ * echo. Each chased the other: Dead or Alive 2 Ultimate showed 160 to 230
+ * pictures of 600 out of time in 10 s, some on for 28 ms and the next for 8,
+ * where the vblank running free has 2 to 16.
+ * Free, a light game's presents may come as evenly as a fixed display's
+ * vsyncs: locked to them again only after a calm spell, a longer one each
+ * time it was wrong. Not the Xbox, whose compositor's vsyncs are something
+ * else (LOCK_PART). */
+#define VRR_WINDOW 64
+static void variable_refresh(uint64_t d, uint64_t p)
+{
+    /* (the display's, kept for the process) */
+    static uint64_t s_mode;
+    static unsigned s_n, s_apart, s_calm, s_need, s_seen;
+    if (p != s_mode) {                  /* another mode, another display: seen anew */
+        s_mode = p;
+        s_n = s_apart = s_calm = s_seen = 0;
+        s_need = 4;
+        __atomic_store_n(&g_disp_vrr, false, __ATOMIC_RELAXED);
+    }
+    if (!p || d < p / 2 || d > 50000000ull) {
+        return;                         /* two wakes in a refresh, a pause */
+    }
+    const uint64_t tol = p / 10 > 500000 ? p / 10 : 500000;
+    s_apart += (uint64_t)llabs((int64_t)d - (int64_t)((d + p / 2) / p * p)) > tol;
+    if (++s_n < VRR_WINDOW) {
+        return;
+    }
+    const unsigned apart = s_apart;
+    s_n = s_apart = 0;
+    bool vrr = __atomic_load_n(&g_disp_vrr, __ATOMIC_RELAXED);
+    if (apart > 3) {
+        s_calm = 0;
+        s_seen = apart < 10 ? 0 : s_seen + 1;
+        if (vrr || s_seen < 2) {
+            return;                     /* (twice in a row: a busy moment's late wakes are no such display) */
+        }
+        vrr = true;
+        s_need = s_need < 1u << 20 ? s_need * 4 : s_need;
+    } else {
+        s_seen = 0;
+        if (!vrr || ++s_calm < s_need) {
+            return;
+        }
+        vrr = false;
+        s_calm = 0;
+    }
+    __atomic_store_n(&g_disp_vrr, vrr, __ATOMIC_RELAXED);
+    nc_log("xbased-native", "nv2a: the display %s (%u of %u vsyncs off its %.2f ms)",
+           vrr ? "refreshes as frames come (variable refresh): the vblank runs free of it" :
+                 "keeps to its own refreshes again", apart, VRR_WINDOW, p / 1e6);
+}
+#endif
+
 void nc_dev_nv2a_display_vsync(uint64_t ns)
 {
     uint64_t last = __atomic_load_n(&g_disp_vsync_ns, __ATOMIC_ACQUIRE);
@@ -736,6 +802,9 @@ void nc_dev_nv2a_display_vsync(uint64_t ns)
 #endif
     if (last && ns > last) {
         const uint64_t d = ns - last;
+#ifndef XBASED_UWP
+        variable_refresh(d, __atomic_load_n(&g_disp_nominal_ns, __ATOMIC_RELAXED));
+#endif
         /* the estimate (0: being measured; the published one stays meanwhile);
          * the display's, kept for the process */
         static uint64_t s_p, s_first[9];
@@ -885,11 +954,6 @@ void hle_host_display_sync(uint64_t vsync_ns, uint64_t period_ns, uint64_t lead_
     __atomic_store_n(&g_sync_fed_ns, now_ns(), __ATOMIC_RELEASE);
 }
 
-bool hle_host_vblank_timed(void)
-{
-    return nc_dev_nv2a_vblank_timed();
-}
-
 void hle_host_display_vsync(uint64_t vsync_ns)
 {
     nc_dev_nv2a_display_vsync(vsync_ns);
@@ -953,7 +1017,10 @@ void nc_dev_nv2a_display_pickup(uint64_t ns)
     g_pick_last = off;
     g_pick_turn += step - g_pick_step[g_pick_n % PICK_TURN_N];
     g_pick_step[g_pick_n++ % PICK_TURN_N] = step;
-    const bool turning = g_pick_n >= PICK_TURN_N && llabs(g_pick_turn) > pd / 4;
+    /* (a quarter of a refresh, at 120 Hz and more what the pickups wander by
+     * anyway: PICK_TURN_MIN; half of it to stop) */
+    const int64_t lim = MAX(pd / 4, PICK_TURN_MIN);
+    const bool turning = g_pick_n >= PICK_TURN_N && llabs(g_pick_turn) > (g_pick_turning ? lim / 2 : lim);
     if (turning != g_pick_turning) {
         g_pick_turning = turning;
         nc_log("xbased-native", "nv2a: the presenter's pickups %s (%.1f ms over the last %u)",
@@ -1009,6 +1076,9 @@ static bool display_grid(uint64_t *vs_out, uint64_t *pd_out, int64_t *at_out, bo
     }
     if (!vs || !pd || (!exact && now - vs > VSYNC_STALE)) {
         return false;
+    }
+    if (__atomic_load_n(&g_disp_vrr, __ATOMIC_RELAXED)) {
+        return false;                       /* its vsyncs are the presents' */
     }
     const uint64_t nominal = __atomic_load_n(&g_disp_nominal_ns, __ATOMIC_RELAXED);
     if (nominal && llabs((int64_t)pd - (int64_t)nominal) > (int64_t)(nominal / 50)) {
@@ -1752,7 +1822,7 @@ void nc_dev_nv2a_init(void)
     nc_wr32(g_regs + NV_PRAMDAC_NVPLL_COEFF, 0x00011C01u);  /* P 1, N 28, M 1 */
     char v[NC_PROP_VALUE_MAX] = "";
     hle_prop_get("debug.xbased.nvcensus", v);
-    const char *e = getenv("NC_NV2A_CENSUS");
+    const char *e = nc_devenv("NC_NV2A_CENSUS");
     g_census.on = !strcmp(v, "1") || (e && !strcmp(e, "1"));
     const NcMmioDev dev = {"nv2a", NV2A_BASE, NV2A_SIZE, nv2a_read, nv2a_write, NULL};
     nc_mmio_register(&dev);

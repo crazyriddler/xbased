@@ -50,9 +50,8 @@ const char *im_input_label(int i);
 enum UiStr im_hotkey_label(int h);
 
 /* dashboard: names and edits */
-void im_binding_name(const Config *c, int player, int input, char *out, size_t n);
-/* The same apart: the key's name ("-" none) and the controller's element's
- * ("-" none); and the element itself (0 none, 1 + button, 1000 + axis * 2 +
+/* An input's key's name ("-" none) and its controller's element's ("-"
+ * none); and the element itself (0 none, 1 + button, 1000 + axis * 2 +
  * negative), the Duke's picture's (dash_pad.c, #455) */
 void im_binding_parts(const Config *c, int player, int input, char *key, size_t kn, char *pad, size_t pn);
 int im_binding_pad(const Config *c, int player, int input);
@@ -70,7 +69,6 @@ void im_unbind(Config *c, int player, int input);
 int im_mode(const Config *c, int player, int input);
 void im_cycle_mode(Config *c, const Config *shown, int player, int input, int delta);
 void im_clear_map(Config *c, int player);
-void im_copy_map(Config *to, const Config *from, int player);
 void im_device_name(const Config *c, int player, char *out, size_t n);
 void im_cycle_device(Config *c, int player, int delta);
 /* A player's device as the settings have it: IM_DEV_NONE, IM_DEV_KEYBOARD,

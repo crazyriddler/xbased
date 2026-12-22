@@ -49,11 +49,6 @@ static inline int ctz64(uint64_t v)
     return v ? __builtin_ctzll(v) : 64;
 }
 
-static inline int clz32(uint32_t v)
-{
-    return v ? __builtin_clz(v) : 32;
-}
-
 /* ---- atomics: plain loads / stores relaxed, read-modify-writes ordered */
 #define apu_ld(p) __atomic_load_n(p, __ATOMIC_RELAXED)
 #define apu_ld_acq(p) __atomic_load_n(p, __ATOMIC_ACQUIRE)

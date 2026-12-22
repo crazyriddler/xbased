@@ -14,6 +14,7 @@
 #include "hw/xbox/hle/host.h"
 #include "hw/xbox/hle/pb/pbdraw.h"
 #include "hw/xbox/hle/vk/back.h"
+#include "native/core/devenv.h"
 
 HleHitchThr g_hitch_thr[HLE_HT_N];
 __thread int8_t t_hitch = -1;
@@ -76,7 +77,6 @@ static struct {
     /* the open window */
     bool have_win, paused;
     Snap win;
-    uint64_t win_id;
     Eip eip;                            /* samples of the open window */
     /* live hang (watchdog) */
     bool live;
@@ -350,11 +350,11 @@ static void init_once(void)
     }
     g_h.init = true;
     hle_mutex_init(&g_h.mx);
-    const char *e = getenv("XBASED_HLE_HITCH_MS");
+    const char *e = nc_devenv("XBASED_HLE_HITCH_MS");
     g_h.stutter_ms_env = e ? atof(e) : 0.0f;
-    e = getenv("XBASED_HLE_HANG_MS");
+    e = nc_devenv("XBASED_HLE_HANG_MS");
     g_h.hang_ms = e && atof(e) > 0 ? atof(e) : 500.0f;
-    e = getenv("XBASED_HLE_HITCH_GTRACE");
+    e = nc_devenv("XBASED_HLE_HITCH_GTRACE");
     g_h.gtrace_left = e ? (unsigned)atoi(e) : 0;
 }
 
@@ -400,7 +400,7 @@ static void hang_snapshot(void)
     hle_log(TAG, "hang code @%08x: %s", eip - 16, hx);
     hle_log(TAG, "hang stack @%08x: %s", esp, sk);
     /* debug: XBASED_HLE_HITCH_PEEK=<hex va>:<len>[,...], guest memory at the hang */
-    const char *pk = getenv("XBASED_HLE_HITCH_PEEK");
+    const char *pk = nc_devenv("XBASED_HLE_HITCH_PEEK");
     while (pk && *pk) {
         char *end;
         uint32_t va = (uint32_t)strtoul(pk, &end, 16), len = 64;
@@ -514,7 +514,7 @@ static bool start(void)
     if (g_h.started) {
         return false;
     }
-    const char *e = getenv("XBASED_HLE_HITCH");
+    const char *e = nc_devenv("XBASED_HLE_HITCH");
     g_h.started = true;
     if (!XBASED_DIAG || (e && atoi(e) == 0)) {
         return false;                       /* (a build made to investigate only) */
@@ -564,7 +564,6 @@ void hle_hitch_end(void)
     run_clocks_end();
     g_h.have_win = g_h.paused = g_h.live = false;
     memset(&g_h.win, 0, sizeof(g_h.win));
-    g_h.win_id = 0;
     memset(&g_h.eip, 0, sizeof(g_h.eip));
     g_h.live_logged_us = 0;
     g_h.live_reason[0] = 0;
@@ -584,11 +583,11 @@ void hle_hitch_end(void)
     memset(g_h.cad, 0, sizeof(g_h.cad));
     g_h.ncad = 0;
     g_h.last_fint = 0;
-    const char *e = getenv("XBASED_HLE_HITCH_MS");
+    const char *e = nc_devenv("XBASED_HLE_HITCH_MS");
     g_h.stutter_ms_env = e ? atof(e) : 0.0f;
-    e = getenv("XBASED_HLE_HANG_MS");
+    e = nc_devenv("XBASED_HLE_HANG_MS");
     g_h.hang_ms = e && atof(e) > 0 ? atof(e) : 500.0f;
-    e = getenv("XBASED_HLE_HITCH_GTRACE");
+    e = nc_devenv("XBASED_HLE_HITCH_GTRACE");
     g_h.gtrace_left = e ? (unsigned)atoi(e) : 0;
     hle_mutex_unlock(&g_h.mx);
 }
@@ -623,7 +622,6 @@ static void window(uint32_t id)
     g_h.have_win = true;
     g_h.paused = false;
     g_h.live = false;
-    g_h.win_id++;
     memset(&g_h.eip, 0, sizeof(g_h.eip));
     double ms = t2ms(now.t - prev.t);
     if (measured && ms < 1000.0) {

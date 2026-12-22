@@ -62,6 +62,27 @@ typedef struct Contig {
 
 static Contig g_contig[MAX_CONTIG];
 static unsigned g_ncontig;
+
+/* The protection MmSetAddressProtect gave a page of a contiguous block, by
+ * its physical page (0: none, the block's own). Each page has its own on the
+ * console: Fireblade takes its levels' memory from one 50 MB block, makes
+ * the GPU's parts write-combined and asks the next free page's protection
+ * before each piece, to start another page where the kind changes. With one
+ * for the whole block every small piece took a page of its own, and the
+ * first mission ran out of it (a null pointer written, #221). Not in the
+ * savestates: after one is loaded the block's own again. */
+#define PROT_PAGES 0x10000u
+static uint16_t g_page_prot[PROT_PAGES];
+
+/* the pages [va, va + size) of the window: this protection (0: their block's) */
+static void page_prot_set(uint32_t va, uint32_t size, uint32_t protect)
+{
+    const uint32_t p0 = (va & ~NC_CONTIG_WINDOW) / NC_PAGE;
+    const uint64_t end = ((uint64_t)(va & ~NC_CONTIG_WINDOW) + size + NC_PAGE - 1) / NC_PAGE;
+    for (uint64_t p = p0; p < end && p < PROT_PAGES; p++) {
+        g_page_prot[p] = (uint16_t)protect;
+    }
+}
 static uint32_t g_gpu_instance_end;
 
 /* The counts behind the logs a run makes only a few of (each run logs as a
@@ -1024,6 +1045,7 @@ static uint32_t contig_alloc(NcKernel *k, uint32_t size, uint32_t lo, uint32_t h
     }
     const uint32_t va = NC_CONTIG_WINDOW | pa;
     g_contig[g_ncontig++] = (Contig){va, size, ra, slack, protect};
+    page_prot_set(va, size + slack, 0);
     return va;
 }
 
@@ -1450,18 +1472,20 @@ static uint64_t MmQueryAddressProtect(NcKernel *k, NcFrame *f, const uint32_t *a
     }
     const Contig *c = contig_holding(a[0]);
     const Region *r = c ? NULL : region_at(a[0]);
-    const uint32_t p = c ? c->protect : r ? r->protect : 0;
+    const uint32_t page = (a[0] & ~NC_CONTIG_WINDOW) / NC_PAGE;
+    const uint32_t p = c ? (page < PROT_PAGES && g_page_prot[page] ? g_page_prot[page] : c->protect) : r ? r->protect : 0;
     return p ? p : PAGE_READWRITE;
 }
 
 /* MmSetAddressProtect(BaseAddress, NumberOfBytes, NewProtect): recorded for
- * MmQueryAddressProtect, for the contiguous block it falls in (memory is flat
- * here: no access checks) */
+ * MmQueryAddressProtect, for the pages it covers of the contiguous block it
+ * falls in (memory is flat here: no access checks) */
 static uint64_t MmSetAddressProtect(NcKernel *k, NcFrame *f, const uint32_t *a)
 {
-    Contig *c = contig_holding(a[0]);
-    if (c) {
-        c->protect = a[2];
+    const Contig *c = contig_holding(a[0]);
+    if (c && a[1]) {
+        const uint32_t left = c->va + c->size - a[0];
+        page_prot_set(a[0], a[1] < left ? a[1] : left, a[2]);
     }
     return 0;
 }
@@ -1588,6 +1612,7 @@ void nc_mm_end(bool relaunch)
     g_nregions = 0;
     memset(g_contig, 0, sizeof(g_contig));
     g_ncontig = 0;
+    memset(g_page_prot, 0, sizeof(g_page_prot));
     g_gpu_instance_end = 0;
     memset(g_kept, 0, sizeof(g_kept));
     g_nkept = 0;
@@ -1699,6 +1724,7 @@ bool nc_mm_state_load(NcRd *r, unsigned v)
     memset(g_regions, 0, sizeof(g_regions));
     memset(g_contig, 0, sizeof(g_contig));
     memset(g_kept, 0, sizeof(g_kept));
+    memset(g_page_prot, 0, sizeof(g_page_prot));
     nc_recs_get(r, &nc_rec_Region, g_regions, sizeof(g_regions[0]), st.nregions, v);
     nc_recs_get(r, &nc_rec_Contig, g_contig, sizeof(g_contig[0]), st.ncontig, v);
     nc_recs_get(r, &nc_rec_KeptRange, g_kept, sizeof(g_kept[0]), st.nkept, v);

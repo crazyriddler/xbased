@@ -2,7 +2,7 @@
  * xbased native core — the guest CPU (cpu.h) on x86-64 hosts (Windows,
  * Linux): a dynamic translator from the title's x86-32 code to x86-64.
  *
- * The guest's 4 GiB live at host address 0 (core/vm_win.c), so a guest
+ * The guest's 4 GiB live at host address 0 (core/vm_win.cpp), so a guest
  * address is a host address: translated instructions keep their guest
  * encoding, re-encoded for 64-bit mode with a 32-bit address size (0x67),
  * which wraps the effective address at 4 GiB as the guest's does. Guest
@@ -28,6 +28,7 @@
 #include "native/cpu/rcp_p3.h"
 #include "native/cpu/rsqrt_p3.h"
 #include "native/cpu/spin.h"
+#include "native/core/devenv.h"
 #ifdef XBASED_UWP
 #include "native/core/jit_mem.h"
 #endif
@@ -273,7 +274,6 @@ static const ZydisRegister k_r16[8] = {ZYDIS_REGISTER_AX, ZYDIS_REGISTER_CX, ZYD
                                        ZYDIS_REGISTER_BX, ZYDIS_REGISTER_R12W, ZYDIS_REGISTER_BP,
                                        ZYDIS_REGISTER_SI, ZYDIS_REGISTER_DI};
 
-#define FR(field) M(ZYDIS_REGISTER_R15, (int64_t)offsetof(NcFrame, field), 0)
 #define FR8(field, add) M(ZYDIS_REGISTER_R15, (int64_t)offsetof(NcFrame, field) + (add), 8)
 #define FR4(field, add) M(ZYDIS_REGISTER_R15, (int64_t)offsetof(NcFrame, field) + (add), 4)
 
@@ -2590,7 +2590,7 @@ extern "C" NcCpu *nc_cpu_create(const NcCpuConfig *cfg, uint32_t fs_base)
     fx_reset(f->fx);
     cpu->frame = f;
 #ifdef NC_CPU_DIAG
-    if (const char *e = getenv("NC_SMC_CHECK")) {
+    if (const char *e = nc_devenv("NC_SMC_CHECK")) {
         g_smc_check = atoi(e) != 0;
         if (g_smc_check) {
             nc_log("xbased-native", "cpu: NC_SMC_CHECK: every block checked against its code as it is entered (slow)");
@@ -2655,8 +2655,8 @@ extern "C" void nc_cpu_destroy(NcCpu *cpu)
 /* XBASED_PROF=<start s>,<seconds> (debug): the vCPU thread sampled at about
  * 2 kHz over that window (suspended, its RIP read), and where its time
  * went logged at the end: translated code (and its hottest guest blocks),
- * the stubs, this executable's functions (offsets for llvm-symbolizer:
- * tools/native/winprof.sh), other modules by name. */
+ * the stubs, this executable's functions (offsets for llvm-symbolizer),
+ * other modules by name. */
 extern "C" volatile int g_nc_idle_waiting; /* core/irq.c: the guest CPU's idle wait */
 extern "C" volatile int g_nc_in_sysop;     /* kernel/kernel.c: inside a system op */
 
@@ -2677,7 +2677,7 @@ static DWORD WINAPI prof_thread(void *arg)
         return 0;
     }
     DWORD tid = pa.cpu->thread_id;
-    if (const char *want = getenv("XBASED_PROF_THREAD")) {
+    if (const char *want = nc_devenv("XBASED_PROF_THREAD")) {
         /* another thread by its name (SetThreadDescription's), the same report */
         typedef HRESULT(WINAPI * GetDesc)(HANDLE, PWSTR *);
         auto get = (GetDesc)(void *)GetProcAddress(GetModuleHandleA("kernelbase.dll"), "GetThreadDescription");
@@ -2894,7 +2894,7 @@ extern "C" void nc_cpu_run(NcCpu *cpu, const NcCpuContext *c)
 #if XBASED_DIAG && defined(_WIN32)
     /* XBASED_PROF (a build made to investigate): the environment was read at
      * every entry here, one for each kernel call's return */
-    const char *pe = g_prof_started ? nullptr : getenv("XBASED_PROF");
+    const char *pe = g_prof_started ? nullptr : nc_devenv("XBASED_PROF");
     unsigned ps = 0, pn = 0;
     if (pe && sscanf(pe, "%u,%u", &ps, &pn) == 2 && pn) {
         g_prof_started = true;

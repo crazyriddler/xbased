@@ -75,7 +75,7 @@ static LONG WINAPI on_crash(PEXCEPTION_POINTERS ep)
     HMODULE self = GetModuleHandleW(NULL);
     CONTEXT c = *ep->ContextRecord;
     if (nc_crash_hook) {
-        nc_crash_hook();                /* a driver crash in a shader build: noted (precision.h) */
+        nc_crash_hook();                /* a driver crash in a shader build: noted (drvcrash.h) */
     }
     nc_log("xbased-native", "crash: exception %08lx at %p (exe+%llx), address %p, thread %lu",
            er->ExceptionCode, er->ExceptionAddress, (unsigned long long)((uintptr_t)er->ExceptionAddress - (uintptr_t)self),

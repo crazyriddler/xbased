@@ -12,7 +12,9 @@
 #include "hw/xbox/hle/vk/display.h"
 #include "hw/xbox/hle/vk/swapchain.h"
 
+#include <stdlib.h>
 #include <string.h>
+#include "native/core/devenv.h"
 #include "native/core/props.h"
 #include "hw/xbox/hle/prop.h"
 #include <time.h>
@@ -391,6 +393,17 @@ static void wait_next_frame(uint32_t seen)
     hle_disp_wait_front(seen, ms);
 }
 
+/* debug: XBASED_HLE_EARLY=0, every frame as it's flipped (A/B) */
+static bool early_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = nc_devenv("XBASED_HLE_EARLY");
+        on = !(e && !strcmp(e, "0"));
+    }
+    return on;
+}
+
 bool nc_present_frame(HleWindow *win)
 {
     nc_present_prepare_wait();
@@ -407,7 +420,13 @@ bool nc_present_frame(HleWindow *win)
                           (uint64_t)(uint32_t)g_aspect << 8 | (uint64_t)(uint32_t)(g_overscan + 64) << 16 |
                           (uint64_t)(nc_dev_nv2a_av_mode() >> 16) << 40 | (uint64_t)nc_dev_nv2a_av_title() << 56) ^
                          crops() << 24;
-    const bool as_they_come = !nc_dev_nv2a_vblank_locked() || nc_dev_nv2a_vblank_timed();
+    /* A display that shows each frame as it comes, and a GPU behind the
+     * flips: each one taken as it's written, to queue right behind it
+     * (hle_disp_early_after). With the vblank locked to the display a frame
+     * has a refresh to be done in, and goes out by the vsyncs. */
+    const bool locked = nc_dev_nv2a_vblank_locked(), as_they_come = !locked || nc_dev_nv2a_vblank_timed();
+    hle_disp_early_after(!locked && early_on() && !hle_present_each_refresh() ? 1000000 : 0);
+    hle_present_by_vsync(locked);
     /* Without a new frame of the game's, the overlay's changes (a notice
      * fading in or out, a menu's) go out with its next one while it sends
      * them (one in the last 50 ms), and at most once a refresh when it

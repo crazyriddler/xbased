@@ -5,6 +5,17 @@
  * The translators end such a loop's first block with NC_SYSOP_SPIN
  * (cpu.h), and the kernel lets the host's thread sleep until the next
  * interrupt instead of spinning (ke.c nc_ke_spin).
+ *
+ * And delay loops: a loop that only counts, its count in memory (a volatile
+ * variable's), so that the console's CPU takes a known time in it:
+ *     add dword [ebp-8], 1 / cmp dword [ebp-8], eax / jb
+ * AFL Live 2003, GTA III, Vice City and Max Payne 2 wait so, 0xFFFFFFF
+ * passes, for the controllers to come up after XInitDevices: 2 s on the
+ * console, a tenth or less here, and the controllers weren't there yet (no
+ * button skipped AFL Live's opening movies, #194). They leave with the same
+ * NC_SYSOP_SPIN, and the kernel has them last what they last there. The
+ * empty loops a compiler leaves in ordinary code count in a register: those
+ * stay as they are.
  */
 #ifndef NC_CPU_SPIN_H
 #define NC_CPU_SPIN_H
@@ -31,6 +42,14 @@ bool nc_spin_analyze(const ZydisDecoder *dec, const uint8_t *base, uint32_t eip,
 /* The addresses the spin-wait at eip loads from with these registers (x86
  * order): how many, at most max; -1 if no spin-wait at eip is known. */
 int nc_spin_reads(uint32_t eip, const uint32_t gpr[8], uint32_t *ea, int max);
+
+/* Whether the loop found at eip is a delay loop, and its counter's address. */
+bool nc_spin_counter(uint32_t eip, const uint32_t gpr[8], uint32_t *ea);
+
+/* How many passes the delay loop at eip has left, the one that leaves it
+ * included, its counter at count; *step: what each adds to it. 0: it wraps
+ * round first, or never ends. */
+uint32_t nc_spin_passes(uint32_t eip, const uint32_t gpr[8], uint32_t count, int32_t *step);
 
 /* The loop at eip is no spin-wait from now on (what it reads changes without
  * an interrupt: a device's write, the GPU's semaphore): nc_spin_analyze

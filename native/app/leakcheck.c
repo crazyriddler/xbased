@@ -6,6 +6,7 @@
 #define _GNU_SOURCE     /* (dl_iterate_phdr) */
 #endif
 #include "native/app/leakcheck.h"
+#include "native/core/devenv.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -92,7 +93,7 @@ void nc_leak_run_start(void)
 {
     if (!g_lk.checked) {
         g_lk.checked = true;
-        const char *e = getenv("XBASED_LEAKCHECK");
+        const char *e = nc_devenv("XBASED_LEAKCHECK");
         g_lk.on = e && atoi(e) != 0;
     }
     if (!g_lk.on || g_lk.runs) {

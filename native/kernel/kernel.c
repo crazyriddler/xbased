@@ -4,6 +4,7 @@
 #include "native/kernel/kernel.h"
 #include "native/state/save.h"
 #include "native/dev/dev.h"
+#include "native/core/devenv.h"
 #include "native/core/mmio.h"
 #include "native/core/mods.h"
 #include "native/core/irq.h"
@@ -365,7 +366,7 @@ static void install_fast_paths(NcKernel *k, uint8_t *km)
                 {"RtlMoveMemory", move_mem, sizeof(move_mem)},
                 {"RtlCompareMemory", cmp_mem, sizeof(cmp_mem)}};
     k->code_next = NC_KERNEL_VA + K_FAST;
-    if (getenv("NC_NO_FAST")) { /* dev switch: every call enters the kernel */
+    if (nc_devenv("NC_NO_FAST")) { /* dev switch: every call enters the kernel */
         return;
     }
     uint32_t off = K_FAST;
@@ -737,12 +738,12 @@ static bool g_trace_armed = true;
 void nc_kernel_trace_trigger(const char *what)
 {
     if (g_trace_armed && !g_trace_at) {
-        g_trace_at = getenv("NC_TRACE_KCALL_AT");
+        g_trace_at = nc_devenv("NC_TRACE_KCALL_AT");
         g_trace_armed = g_trace_at != NULL;
     }
     if (g_trace_armed && strstr(what, g_trace_at)) {
         g_trace_armed = false;
-        const char *t = getenv("NC_TRACE_KCALL");
+        const char *t = nc_devenv("NC_TRACE_KCALL");
         g_trace_left = t ? atol(t) : 2000;
         nc_log("xbased-ktrace", "trace starts at %s", what);
     }
@@ -767,7 +768,7 @@ void nc_kernel_frame_chain(NcKernel *k, NcFrame *f, char *buf, size_t len)
     }
 }
 
-/* Rates for the 5 s kernel statistics line (nc_kernel_stats_tick): in a
+/* Rates for the 5 s kernel statistics line (stats_tick): in a
  * build made to investigate (XBASED_DIAG) only. */
 #if XBASED_DIAG
 static uint32_t g_kcount[NC_KORDINAL_MAX];
@@ -803,7 +804,7 @@ static void peek(NcKernel *k)
 {
     if (!g_stats.peek_read) {
         g_stats.peek_read = true;
-        g_stats.peek = getenv("NC_PEEK");
+        g_stats.peek = nc_devenv("NC_PEEK");
     }
     for (const char *s = g_stats.peek; s && *s;) {
         const bool deref = *s == '*';
@@ -1069,7 +1070,7 @@ static pthread_t g_clock_thread;
 
 static void *clock_thread(void *arg)
 {
-    const char *e = getenv("NC_CLOCK_TICK");
+    const char *e = nc_devenv("NC_CLOCK_TICK");
     const bool tick = !e || atoi(e) != 0;
     pthread_mutex_lock(&g_clock_mu);
     uint32_t seen = nc_ke_time_refreshes();
@@ -1154,7 +1155,7 @@ void nc_kernel_clock_arm(NcKernel *k)
         due = k->slice_due_ns;
     }
     if (g_clock_enabled < 0) {
-        const char *e = getenv("NC_CLOCK");
+        const char *e = nc_devenv("NC_CLOCK");
         g_clock_enabled = !e || atoi(e) != 0;
     }
     if (!k->cpu || !g_clock_enabled || (!due && g_clock_started)) {
@@ -1241,7 +1242,7 @@ static void clock_tick(NcKernel *k)
  * thread, which g_scope_thread names; not thread-locals, which are emulated
  * (a call per access) on API 28. */
 static nc_jmp_buf *t_call_env;
-static pthread_t g_scope_thread;
+static uintptr_t g_scope_thread;     /* nc_thread_token's */
 static uint32_t t_fault_va;
 static bool t_fault_write;
 
@@ -1253,7 +1254,7 @@ static uint32_t pf_handler(NcKernel *k)
 
 static void nc_kernel_fault_scope(nc_jmp_buf *env)
 {
-    g_scope_thread = pthread_self();
+    g_scope_thread = nc_thread_token();
     t_call_env = env;
 }
 
@@ -1265,7 +1266,7 @@ static void nc_kernel_fault_scope_end(void)
 void nc_kernel_call_fault(NcKernel *k, uint32_t va, bool write)
 {
     nc_jmp_buf *env = t_call_env;
-    if (!env || !pthread_equal(g_scope_thread, pthread_self())) {
+    if (!env || g_scope_thread != nc_thread_token()) {
         return;
     }
     t_call_env = NULL;
@@ -1454,8 +1455,8 @@ static void kcall(NcKernel *k, NcFrame *f, unsigned ordinal)
     /* NC_TRACE_KCALL=<n>: the first n kernel calls (or the n after the
      * NC_TRACE_KCALL_AT trigger, see nc_kernel_trace_trigger). */
     if (g_trace_left < 0) {
-        const char *t = getenv("NC_TRACE_KCALL");
-        g_trace_left = t && !getenv("NC_TRACE_KCALL_AT") ? atol(t) : 0;
+        const char *t = nc_devenv("NC_TRACE_KCALL");
+        g_trace_left = t && !nc_devenv("NC_TRACE_KCALL_AT") ? atol(t) : 0;
     }
     if (g_trace_left > 0) {
         g_trace_left--;
@@ -1875,7 +1876,7 @@ bool nc_kernel_sysop(void *opaque, NcFrame *f, enum NcSysOp op, unsigned size)
     }
     nc_ke_time_enter();
     if (g_slow_sysops < 0) {
-        const char *e = getenv("NC_IRQ_SCHED");
+        const char *e = nc_devenv("NC_IRQ_SCHED");
         g_slow_sysops = e && atoi(e) != 0;
     }
     uint64_t t0 = 0, idles = 0, ints = 0;

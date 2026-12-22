@@ -25,6 +25,7 @@
  * file (looped) as the microphone instead, and NC_VOICE_OUT_RAW=<file>
  * writes the earpiece's samples there (16-bit mono at the log's rate).
  */
+#include "native/core/devenv.h"
 #include "native/dev/usb.h"
 
 #include <stdio.h>
@@ -125,7 +126,7 @@ static void streams_open(Comm *c)
 #endif
     const SDL_AudioSpec spec = {SDL_AUDIO_S16LE, 1, (int)c->rate};
 #ifdef XBASED_DEVCTL
-    const char *wav = getenv("NC_VOICE_IN_WAV");
+    const char *wav = nc_devenv("NC_VOICE_IN_WAV");
 #else
     const char *wav = NULL;
 #endif
@@ -274,7 +275,7 @@ NcUsbDev *nc_comm_new(void)
     c->dev.opaque = c;
     c->dev.pending_addr = -1;
 #ifdef XBASED_DEVCTL
-    const char *raw = getenv("NC_VOICE_OUT_RAW");
+    const char *raw = nc_devenv("NC_VOICE_OUT_RAW");
     if (raw && raw[0]) {
         c->out_raw = fopen(raw, "wb");
     }

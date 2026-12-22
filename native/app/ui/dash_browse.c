@@ -1311,7 +1311,7 @@ static void go_up(void)
 #ifdef __ANDROID__
     /* the storage's own folders (/storage, /storage/emulated) can't be
      * read: a place's top is a root */
-    if (!strcmp(up, "/storage") || !strcmp(up, "/storage/emulated")) {
+    if (!strcmp(up, "/storage") || !strcmp(up, "/storage/emulated") || !strcmp(up, "/mnt/media_rw")) {
         up[0] = 0;
     }
 #endif

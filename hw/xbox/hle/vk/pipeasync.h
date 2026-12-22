@@ -37,6 +37,8 @@ void hle_pipe_lower_priority(void);
  * hle_pipe_init): hybrid's new shaders built asynchronously instead, their
  * draws waiting a little for them (hle_pipe_wait_on). */
 void hle_pipe_no_interpreters(void);
+/* Nor do the draws wait there (hle_pipe_wait_on false). */
+void hle_pipe_no_waits(void);
 /* The interpreters are built whole (no pipeline libraries; draw.c uber_init,
  * before hle_pipe_init): the draws' own pipelines built asynchronously, a
  * key the interpreters can't draw yet waiting a little for its own. */

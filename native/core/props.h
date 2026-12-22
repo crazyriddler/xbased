@@ -1,9 +1,10 @@
 /*
- * xbased native core — the debug switches (debug.xbased.*), for dev builds
- * and investigations: props.ini beside the executable (name=value lines, '#'
- * comments, read again when it changes), values set while running over the
- * file's, else the environment, the name upper-cased with '.' as '_'
- * (debug.xbased.perf: DEBUG_XBASED_PERF). Any thread.
+ * xbased native core — the debug switches (debug.xbased.*): values set while
+ * running (the frame rate's limit goes so), and in the builds made to
+ * investigate (devenv.h) under them props.ini beside the executable
+ * (name=value lines, '#' comments, read again when it changes), else the
+ * environment, the name upper-cased with '.' as '_' (debug.xbased.perf:
+ * DEBUG_XBASED_PERF). Any thread.
  */
 #ifndef NATIVE_CORE_PROPS_H
 #define NATIVE_CORE_PROPS_H

@@ -15,6 +15,7 @@
  * its definitions after forcedeth.c (cromwell, GPL-2+).
  */
 #include "native/dev/dev.h"
+#include "native/core/devenv.h"
 #include "native/core/irq.h"
 #include "native/core/mmio.h"
 #include "native/core/nc.h"
@@ -629,7 +630,7 @@ void nc_dev_nvnet_init(struct NcVm *vm)
 {
     Nvnet *s = &g_nv;
     s->vm = vm;
-    g_trace = getenv("NC_TRACE_NVNET") ? 400 : 0;
+    g_trace = nc_devenv("NC_TRACE_NVNET") ? 400 : 0;
     if (!g_made) {
         pthread_mutex_init(&s->lock, NULL);
         pthread_cond_init(&s->kick, NULL);

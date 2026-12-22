@@ -68,6 +68,8 @@ static struct {
     int ox;
     int ww;                 /* the window's width (the 4:3 area's sides included) */
     bool shifted;           /* the overlay's vertices moved by ox (ui_overlay_submit) */
+    bool whole;             /* a fill over the whole window (whole_begin): not kept to the 4:3 area */
+    bool whole_all;         /* ui_whole_begin: the window's coordinates, the 4:3 area's sides too */
     uint64_t t0;
     float alpha;            /* ui_set_alpha */
     SDL_Texture *targets[8];   /* the layers' render targets under the one drawn into */
@@ -144,9 +146,30 @@ static HleOvVert *ov_room(uint32_t tex, int blend, int n)
         U.cv = (U.nv + n) * 2;
         U.v = SDL_realloc(U.v, (size_t)U.cv * sizeof(*U.v));
     }
+    int32_t clip[4];
+    memcpy(clip, U.clip, sizeof(clip));
+    if (U.ox && !U.target) {
+        if (U.whole_all) {
+            clip[0] -= clip[2] ? U.ox : 0;  /* (the window's pixels: moved by ox in ui_overlay_submit) */
+        } else if (!U.whole) {
+            /* the 4:3 area's alone: what reaches past it (the backdrop's
+             * glows, a screen turning in 3D) isn't left on its sides */
+            int x0 = 0, y0 = 0, x1 = U.pw, y1 = U.ph;
+            if (clip[2]) {
+                x0 = clip[0] > 0 ? clip[0] : 0;
+                y0 = clip[1] > 0 ? clip[1] : 0;
+                x1 = clip[0] + clip[2] < U.pw ? clip[0] + clip[2] : U.pw;
+                y1 = clip[1] + clip[3] < U.ph ? clip[1] + clip[3] : U.ph;
+            }
+            clip[0] = x0;
+            clip[1] = y0;
+            clip[2] = x1 > x0 ? x1 - x0 : 1;
+            clip[3] = y1 > y0 ? y1 - y0 : 1;
+        }
+    }
     HleOvCmd *last = U.nc ? &U.c[U.nc - 1] : NULL;
     if (last && last->tex == tex && last->blend == (uint32_t)blend && last->target == U.target &&
-        !memcmp(last->clip, U.clip, sizeof(U.clip)) && last->first + last->count == (uint32_t)U.nv) {
+        !memcmp(last->clip, clip, sizeof(clip)) && last->first + last->count == (uint32_t)U.nv) {
         last->count += (uint32_t)n;
     } else {
         if (U.nc == U.cc) {
@@ -156,7 +179,7 @@ static HleOvVert *ov_room(uint32_t tex, int blend, int n)
         HleOvCmd *c = &U.c[U.nc++];
         c->tex = tex;
         c->blend = (uint32_t)blend;
-        memcpy(c->clip, U.clip, sizeof(U.clip));
+        memcpy(c->clip, clip, sizeof(clip));
         c->first = (uint32_t)U.nv;
         c->count = (uint32_t)n;
         c->target = U.target;
@@ -178,9 +201,11 @@ static void geom(UiTex *t, const SDL_Vertex *v, int nv, const int *idx, int ni)
             return;
         }
         HleOvVert *o = ov_room(t ? t->ov : 0, blend, ni);
+        const float dx = U.whole_all && !U.target ? (float)-U.ox : 0.0f;    /* (moved back by ox later) */
         for (int i = 0; i < ni; i++) {
             const SDL_Vertex *s = &v[idx[i]];
-            o[i] = (HleOvVert){s->position.x, s->position.y, s->tex_coord.x, s->tex_coord.y, pack(vcol(s->color, blend))};
+            o[i] = (HleOvVert){s->position.x + dx, s->position.y, s->tex_coord.x, s->tex_coord.y,
+                               pack(vcol(s->color, blend))};
         }
         return;
     }
@@ -214,7 +239,8 @@ static void blit(UiTex *t, const SDL_FRect *src, const SDL_FRect *dst, UiColor c
             v1 = (src->y + src->h) / t->h;
         }
         const uint32_t col = pack(vcol(fc(c), t->blend));
-        const float x0 = dst->x, y0 = dst->y, x1 = dst->x + dst->w, y1 = dst->y + dst->h;
+        const float dx = U.whole_all && !U.target ? (float)-U.ox : 0.0f;
+        const float x0 = dst->x + dx, y0 = dst->y, x1 = dst->x + dst->w + dx, y1 = dst->y + dst->h;
         HleOvVert *o = ov_room(t->ov, t->blend, 6);
         o[0] = (HleOvVert){x0, y0, u0, v0, col};
         o[1] = (HleOvVert){x1, y0, u1, v0, col};
@@ -362,6 +388,10 @@ UiTex *ui_scene(bool blurred)
  * pixels (the overlay's vertices move by ox later, ui_overlay_submit). */
 static float whole_begin(void)
 {
+    U.whole = true;
+    if (U.whole_all) {
+        return 0.0f;        /* (the window's coordinates already) */
+    }
     if (!U.ov && U.ox) {
         SDL_SetRenderViewport(U.r, NULL);
     }
@@ -370,6 +400,30 @@ static float whole_begin(void)
 
 static void whole_end(void)
 {
+    U.whole = false;
+    if (!U.ov && U.ox && !U.whole_all) {
+        const SDL_Rect vp = {U.ox, 0, U.pw, U.ph};
+        SDL_SetRenderViewport(U.r, &vp);
+    }
+}
+
+void ui_whole_begin(void)
+{
+    if (U.whole_all) {
+        return;
+    }
+    U.whole_all = true;
+    if (!U.ov && U.ox) {
+        SDL_SetRenderViewport(U.r, NULL);
+    }
+}
+
+void ui_whole_end(void)
+{
+    if (!U.whole_all) {
+        return;
+    }
+    U.whole_all = false;
     if (!U.ov && U.ox) {
         const SDL_Rect vp = {U.ox, 0, U.pw, U.ph};
         SDL_SetRenderViewport(U.r, &vp);
@@ -568,6 +622,7 @@ void ui_begin(void)
     U.ox = 0;
     U.ww = U.pw;
     U.shifted = false;
+    U.whole = U.whole_all = false;
     if (g_frame43 && U.pw * 3 > U.ph * 4) {
         const int w43 = U.ph * 4 / 3;
         U.ox = (U.pw - w43) / 2;
@@ -693,7 +748,7 @@ void ui_shot(const char *path)
 
 float ui_w(void)
 {
-    return U.pw / U.scale;
+    return (U.whole_all ? U.ww : U.pw) / U.scale;
 }
 
 float ui_h(void)
@@ -937,6 +992,27 @@ void ui_fill_grad(UiColor top, UiColor bottom)
 {
     const float x0 = whole_begin();
     quad(x0 / U.scale, 0, U.ww / U.scale, U.ph / U.scale, top, top, bottom, bottom);
+    whole_end();
+}
+
+void ui_fill_at(UiTex *t, const float r[4], float cx, float cy, UiColor c)
+{
+    const float W = (float)U.ww, H = (float)U.ph, x0 = whole_begin(), s = U.scale;
+    const SDL_FRect f = {(r[0] + 1) * 0.5f * W, (r[1] + 1) * 0.5f * H, (r[2] - r[0]) * 0.5f * W,
+                         (r[3] - r[1]) * 0.5f * H};
+    const float l = fmaxf(fmaxf(f.x, (1 - cx) * 0.5f * W), 0), rt = fminf(fminf(f.x + f.w, (1 + cx) * 0.5f * W), W);
+    const float tp = fmaxf(fmaxf(f.y, (1 - cy) * 0.5f * H), 0), b = fminf(fminf(f.y + f.h, (1 + cy) * 0.5f * H), H);
+    if (t && f.w > 0 && f.h > 0 && rt > l && b > tp) {
+        const float kx = (float)t->w / f.w, ky = (float)t->h / f.h;
+        const SDL_FRect src = {(l - f.x) * kx, (tp - f.y) * ky, (rt - l) * kx, (b - tp) * ky};
+        const SDL_FRect d = {x0 + l, tp, rt - l, b - tp};
+        const UiColor k = {0, 0, 0, c.a};
+        quad(x0 / s, 0, l / s, H / s, k, k, k, k);
+        quad((x0 + rt) / s, 0, (W - rt) / s, H / s, k, k, k, k);
+        quad((x0 + l) / s, 0, (rt - l) / s, tp / s, k, k, k, k);
+        quad((x0 + l) / s, b / s, (rt - l) / s, (H - b) / s, k, k, k, k);
+        blit(t, &src, &d, c);
+    }
     whole_end();
 }
 
@@ -1506,12 +1582,52 @@ static void annulus_px(float ox, float oy, float ro, SDL_FColor co, float ix, fl
     geom(NULL, v, n * 2, idx, n * 6);
 }
 
-void ui_backdrop(float k)
+/* A layer of about 270 lines from here to backdrop_soft_end, drawn over the
+ * whole window: for light without an edge in it. The backdrop's haze, smoke
+ * and wisps cover the window some twenty times over; in the window's own
+ * pixels, at each of its refreshes, that was all a small GPU could fill. */
+typedef struct Soft {
+    int div, pw, ph;
+    float scale;
+} Soft;
+
+static Soft backdrop_soft_begin(UiTex **layer)
 {
+    const Soft o = {U.ph / 270, U.pw, U.ph, U.scale};
+    if (o.div >= 2) {
+        U.pw = (o.pw + o.div - 1) / o.div;
+        U.ph = (o.ph + o.div - 1) / o.div;
+        U.scale = o.scale / (float)o.div;
+        *layer = ui_layer_begin(*layer);
+    }
+    return o;
+}
+
+static void backdrop_soft_end(UiTex *layer, Soft o)
+{
+    if (o.div >= 2) {
+        const SDL_FRect d = {0, 0, (float)(U.pw * o.div), (float)(U.ph * o.div)};
+        ui_layer_end();
+        U.pw = o.pw;
+        U.ph = o.ph;
+        U.scale = o.scale;
+        blit(layer, NULL, &d, (UiColor){0xFF, 0xFF, 0xFF, 0xFF});
+    }
+}
+
+void ui_backdrop(int kind)
+{
+    static UiTex *soft;
     const float W = ui_w(), H = ui_h();
-    /* with the animations off, one still moment of it */
-    const double t = k > 0 ? ui_time() : 40.0;
-    k = 1;
+    if (kind == UI_BG_DARK) {
+        ui_rect_grad(0, 0, W, H, (UiColor){0x02, 0x0A, 0x02, 0xFF}, (UiColor){0x04, 0x16, 0x03, 0xFF});
+        ui_rect_grad(0, 0, W, H * 0.25f, (UiColor){0, 0, 0, 160}, (UiColor){0, 0, 0, 0});
+        ui_rect_grad(0, H * 0.75f, W, H * 0.25f, (UiColor){0, 0, 0, 0}, (UiColor){0, 0, 0, 200});
+        return;
+    }
+    const double t = kind == UI_BG_MOVING ? ui_time() : 40.0;
+    const float k = 1;
+    const Soft small = backdrop_soft_begin(&soft);
     ui_rect(0, 0, W, H, (UiColor){0, 0, 0, 0xFF});
     static const UiColor deep = {0x2A, 0x86, 0x0C, 0xFF}, teal = {0x16, 0x78, 0x3A, 0xFF},
                          lit = {0x5A, 0xC8, 0x18, 0xFF};
@@ -1548,6 +1664,7 @@ void ui_backdrop(float k)
                     ui_alpha(c, 0.15f * swell * (1 - (float)p * 0.25f) * k));
         }
     }
+    backdrop_soft_end(soft, small);
     /* specks of light rising, far and near: the far ones small and slow,
      * the near ones larger, softer and faster; each twinkles, and fades at
      * the top and bottom */

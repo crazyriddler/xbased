@@ -3,6 +3,7 @@
  */
 #include <stdio.h>
 #include "native/net/net.h"
+#include "native/core/devenv.h"
 #include "native/core/nc.h"
 #include "native/kernel/kernel.h"
 
@@ -497,7 +498,7 @@ void nc_net_start(void)
     }
     pthread_condattr_destroy(&attr);
     /* debug: NC_NET="option option ..." over the front end's */
-    const char *env = getenv("NC_NET");
+    const char *env = nc_devenv("NC_NET");
     if (env) {
         char buf[256];
         snprintf(buf, sizeof(buf), "%s", env);

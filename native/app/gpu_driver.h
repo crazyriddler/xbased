@@ -3,9 +3,9 @@
  * packages installed in the app's private storage (android/: XbasedDrivers),
  * and the one a game runs with (gpu.driver=<its folder>, the global setting
  * or the game's), loaded with libadrenotools (third_party/adrenotools) in
- * place of the phone's. Adreno GPUs only: the drivers people make for phones
- * (Turnip, Qualcomm's own newer ones) are theirs, and the loader's hooks are
- * for Qualcomm's kernel driver.
+ * place of the phone's. Adreno GPUs (Turnip, Qualcomm's own newer ones) and
+ * Mali (Arm's from other phones, malisx2): the drivers people make for phones
+ * are for those two.
  */
 #ifndef NC_GPU_DRIVER_H
 #define NC_GPU_DRIVER_H
@@ -21,7 +21,7 @@ typedef struct {
     char lib[128];      /* the driver's library, in the folder */
 } GpuDriver;
 
-/* the phone's GPU takes them: an Adreno (Qualcomm's KGSL device is there) */
+/* the phone's GPU takes them: an Adreno (Qualcomm's KGSL device is there) or a Mali (Arm's) */
 bool gpu_driver_supported(void);
 /* the installed ones, by name (at most max); how many */
 int gpu_driver_list(GpuDriver *out, int max);

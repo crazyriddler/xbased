@@ -16,6 +16,7 @@
 #include "hw/xbox/hle/vk/back.h"
 #include "hw/xbox/hle/vk/display.h"
 
+#include "native/core/devenv.h"
 #include "native/core/props.h"
 #include <time.h>
 
@@ -93,7 +94,6 @@ static struct {
     uint8_t obj_class[8];
     uint32_t sem_inst, sem_offset;      /* Kelvin's semaphore DMA object, offset */
     uint32_t report_inst;               /* its report DMA object (visibility tests) */
-    uint64_t reports;
     bool flip_wait;                     /* FLIP_STALL until a flip reads */
     int64_t flip_wait_ns;               /* ... since (a wait over 100 ms dumps the GPU trace) */
     uint32_t flip_mark;                 /* ... the trace's position as it began */
@@ -104,10 +104,9 @@ static struct {
     int64_t pace_until;                 /* a flip in a trap's handler: no further till then */
     int64_t pace_slot;                  /* ... the last one's slot on the limit's grid */
     uint32_t pace_flips;                /* ... the flips counted by then (g_fl_flips) */
-    uint64_t paced;                     /* ... holds */
     uint32_t sub_r[8][0x400 / 4];       /* the 2D objects' methods, by subchannel */
     uint32_t s2d[0x400 / 4];            /* the 2D surfaces' (one at a time in D3D) */
-    uint64_t blits, blit_bytes, m2mfs, m2mf_bytes, copies_skipped;
+    uint64_t blits, m2mfs, copies_skipped;
     volatile bool in_run;               /* debug: the decode thread is in the pusher */
     uint32_t disp_pa;                   /* hle_pb_display_start's, for the decode thread */
     bool disp_req;
@@ -416,9 +415,7 @@ static int kelvin(uint32_t m, uint32_t v)
                         p ? hle_ldl_le(p + 12) : 0);
             }
             hle_barrier_report_decoded(pa);     /* on its way: the gate may wait for it */
-            if (p && hle_pbd_vis_report(pa)) {
-                g_pb.reports++;
-            } else if (p) {
+            if (p && !hle_pbd_vis_report(pa)) {
                 uint64_t ts = (uint64_t)hle_now_ns();
                 memcpy(p, &ts, 8);
                 hle_stl_le(p + 8, hle_pbd_novis() ? 0x100000u : 0);  /* debug: all passed */
@@ -428,7 +425,6 @@ static int kelvin(uint32_t m, uint32_t v)
                 hle_stl_le(p + 12, 0);
                 hle_host_mem_set_dirty(pa, 16);
                 hle_barrier_report_written(pa);
-                g_pb.reports++;
             }
         }
         break;
@@ -480,7 +476,7 @@ static int g_pblog = -1;
 static __attribute__((unused)) void pblog_poll(void)
 {
     if (g_pblog < 0) {
-        const char *e = getenv("XBASED_HLE_PBLOG");
+        const char *e = nc_devenv("XBASED_HLE_PBLOG");
         g_pblog = e ? atoi(e) : 0;
     }
     HLE_RUN_STATIC(HleProp, prop, {0})
@@ -634,7 +630,6 @@ static void blit(const uint32_t *r)
         hle_pbd_blit(dbase, dp, bpp, ox, oy, w, h, dep);
     }
     g_pb.blits++;
-    g_pb.blit_bytes += (uint64_t)row * h;
 }
 
 /* NV039 BUFFER_NOTIFY: LINE_COUNT lines of LINE_LENGTH_IN bytes, OFFSET_IN
@@ -662,7 +657,6 @@ static void m2mf(const uint32_t *r)
     }
     hle_pbd_copy_done(out, (uint32_t)pout, len, lines, dep);
     g_pb.m2mfs++;
-    g_pb.m2mf_bytes += (uint64_t)len * lines;
 }
 
 static void method_2d(unsigned subch, uint32_t m, uint32_t v)
@@ -1204,7 +1198,6 @@ static void pace_flip(void)
             hle_log("xbased-hle-pb", "flips in a trap's handler (IMMEDIATE presents): at most %.1f a second",
                     1e9 / (double)every);
         }
-        g_pb.paced++;
     }
 }
 
@@ -1309,9 +1302,10 @@ static void consume_pass(void)
         sub_take();
     }
     g_pb.in_run = true;
+    __atomic_thread_fence(__ATOMIC_RELEASE);    /* seen before any GET of this run (catch_up) */
     g_run_put = put;
     int e = hle_pb_pusher_run(p, put, fetch, NULL, &k_count);
-    g_pb.in_run = false;
+    __atomic_store_n(&g_pb.in_run, false, __ATOMIC_RELEASE);
     if (e) {
         if (g_pb.faults++ < 16) {
             hle_log("xbased-hle-pb", "push buffer fault: %s at GET %08x (word %08x), PUT %08x, "
@@ -1346,31 +1340,40 @@ static void consume_pass(void)
  * GPU (arena room), or 50 ms, end the wait. */
 static struct {
     uint32_t target;                    /* the PUT the decoder must reach */
-    int state;                          /* 1 a store waits, 2 released (atomic) */
+    uint32_t state;                     /* a store waits: 1 watching this, 3 asleep; 2 released (atomic) */
+    int64_t last_ns;                    /* the last wait's end (atomic) */
     HleSem sem;
     uint64_t waits, caught, timeouts, ns;
     uint64_t gave_up[4];                /* the decoder at a trap, a FLIP_STALL, the FIFO off,
                                          * waiting for arena room */
 } g_cu;
+#define CATCH_UP_WATCH_NS 200000        /* how long either side watches before it sleeps */
 static __thread bool t_decoder;
 
 /* the decode thread, after each pass */
 static void catch_up_check(void)
 {
-    if (__atomic_load_n(&g_cu.state, __ATOMIC_ACQUIRE) != 1) {
+    const uint32_t st = __atomic_load_n(&g_cu.state, __ATOMIC_ACQUIRE);
+    if (st != 1 && st != 3) {
         return;
     }
     const bool there = g_pb.p.get == g_cu.target;
     if (!there && !g_pb.trap_wait && !g_pb.flip_wait && !g_pb.pace_until && fifo_open()) {
         return;
     }
-    int one = 1;
-    if (__atomic_compare_exchange_n(&g_cu.state, &one, 2, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-        if (there) {
-            g_cu.caught++;
-        } else {
-            g_cu.gave_up[g_pb.trap_wait ? 0 : g_pb.flip_wait || g_pb.pace_until ? 1 : 2]++;
+    if (there) {
+        g_cu.caught++;
+    } else {
+        g_cu.gave_up[g_pb.trap_wait ? 0 : g_pb.flip_wait || g_pb.pace_until ? 1 : 2]++;
+    }
+    /* (posted only to a sleeper; 0, the store gave up meanwhile) */
+    uint32_t was = st;
+    while (!__atomic_compare_exchange_n(&g_cu.state, &was, 2, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        if (was != 1 && was != 3) {
+            return;
         }
+    }
+    if (was == 3) {
         hle_sem_post(&g_cu.sem);
     }
 }
@@ -1388,7 +1391,8 @@ static void catch_up(void)
         return;
     }
     const uint32_t put = hle_host_gpu_reg(NV_PFIFO_CACHE1_DMA_PUT);
-    if (__atomic_load_n(&g_pb.p.get, __ATOMIC_RELAXED) == put) {
+    /* (there and in a run still: its last draw may be copying) */
+    if (__atomic_load_n(&g_pb.p.get, __ATOMIC_ACQUIRE) == put && !__atomic_load_n(&g_pb.in_run, __ATOMIC_ACQUIRE)) {
         return;
     }
     const int64_t t0 = hle_now_ns();
@@ -1399,6 +1403,20 @@ static void catch_up(void)
     g_cu.target = put;
     __atomic_store_n(&g_cu.state, 1, __ATOMIC_RELEASE);
     hle_pb_kick();
+    /* The decoder is a few draws behind at most when the title writes and
+     * draws in turn: watched for before sleeping, a thread's wake taking
+     * many times what it has left (Metal Slug 3 writes each sprite's
+     * corners in the buffer it drew the last one from: 30 waits a frame,
+     * 120 us each here and 210 on a handheld, and the frame missed its
+     * vblank there, 30 fps, #846). The decoder does the same between two of
+     * them (decode_thread). */
+    while (__atomic_load_n(&g_cu.state, __ATOMIC_ACQUIRE) == 1 && hle_now_ns() - t0 < CATCH_UP_WATCH_NS) {
+        hle_wait_line(&g_cu.state, 1);
+    }
+    uint32_t watching = 1;
+    if (!__atomic_compare_exchange_n(&g_cu.state, &watching, 3, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        goto released;
+    }
     /* in 2 ms slices: a decoder out of arena room waits for the GPU to finish
      * all it was given (uncapped, the Story fight: over 50 ms), and the guest
      * doesn't wait for the GPU */
@@ -1408,7 +1426,7 @@ static void catch_up(void)
         const char *ph = hle_pbd_phase();
         arena = ph && *ph == 'a' ? arena + 1 : 0;   /* twice: a wait, not an allocation */
         if (!posted && arena == 2) {
-            int one = 1;
+            uint32_t one = 3;
             if (__atomic_compare_exchange_n(&g_cu.state, &one, 0, false, __ATOMIC_ACQ_REL,
                                             __ATOMIC_ACQUIRE)) {
                 g_cu.gave_up[3]++;
@@ -1417,7 +1435,7 @@ static void catch_up(void)
         }
     }
     if (!posted) {
-        int one = 1;
+        uint32_t one = 3;
         if (__atomic_compare_exchange_n(&g_cu.state, &one, 0, false, __ATOMIC_ACQ_REL,
                                         __ATOMIC_ACQUIRE) && g_cu.timeouts++ < 16) {
             const char *ph = hle_pbd_phase();
@@ -1428,9 +1446,12 @@ static void catch_up(void)
                     fifo_open() ? "" : ", FIFO off", ph ? ph : "none");
         }
     }
+released:
     __atomic_store_n(&g_cu.state, 0, __ATOMIC_RELEASE);
     hle_host_guest_hold(false);
-    g_cu.ns += (uint64_t)(hle_now_ns() - t0);
+    const int64_t end = hle_now_ns();
+    __atomic_store_n(&g_cu.last_ns, end, __ATOMIC_RELEASE);
+    g_cu.ns += (uint64_t)(end - t0);
     __atomic_fetch_add(&g_cu.waits, 1, __ATOMIC_RELAXED);
 }
 
@@ -1705,7 +1726,6 @@ static struct {
     uint32_t ends;                      /* frames finished in what was pushed */
     bool hold;                          /* the push holds its CPU (hle_pb_put) */
     bool quick;                         /* the CPU quick enough to be held (hle_pb_pushed) */
-    uint64_t holds;
 } g_fl;
 
 /* flips: the last one's time and the time between the last two (any
@@ -2105,7 +2125,6 @@ static void fl_hold(void)
             }
             return;
         }
-        g_fl.holds++;
         const int64_t now = hle_now_ns();
         if (!g_flc.hold_ns || now - g_flc.hold_ns > FL_HOLDS_APART) {
             g_flc.own_in = fl_own();             /* the holds go in: the game's own time then */
@@ -2288,6 +2307,15 @@ static void *decode_thread(void *opaque)
                 hle_wait_line(&g_pb.kicks, seen);
             }
         }
+        /* a store waited just now: the title writes and draws in turn, the
+         * next one's a moment away (catch_up) */
+        if (!g_pb.trap_wait && !g_pb.flip_wait && !g_pb.pace_until) {
+            const int64_t last = __atomic_load_n(&g_cu.last_ns, __ATOMIC_ACQUIRE);
+            while (last && hle_atomic_read(&g_pb.kicks) == seen && !g_pb.stop &&
+                   hle_now_ns() - last < CATCH_UP_WATCH_NS) {
+                hle_wait_line(&g_pb.kicks, seen);
+            }
+        }
         /* Asleep only with no kick since the last pass read the registers,
          * and posted only then (hle_pb_kick): a post at every kick was a
          * system call at each of the guest's PUT writes, and a wake seen
@@ -2340,12 +2368,71 @@ void hle_pb_kick(void)
     }
 }
 
+/* ---- the pushes waited for ----
+ * A title that draws from the bytes it is about to write again, push after
+ * push, ends nearly every push in a catch-up, each with its page protected
+ * for it (four views of it, ~100 us), a fault, and the protection off
+ * again: Metal Slug 3, 38 pushes a frame of ~30 sprites each through the
+ * same vertices, 460 ms of each second on two threads here, 30 fps on
+ * slower computers (#846). The guest waits at its PUT instead, for the same
+ * decoder at the same place: every store after it comes after those draws,
+ * and nothing is protected. Only where that is what happens already: half
+ * the pushes caught up with or more, and a tenth of the time gone in it
+ * (elsewhere the decoder works beside the guest, and waiting for it at every
+ * push would lose that). It goes on while the title still draws so and the
+ * waits stay short, and is judged from the start otherwise: not by going
+ * back to the catch-ups now and then for a look, two frames 4 to 7 ms
+ * longer than their neighbours each time. */
+#define PS_LOOK 64                      /* pushes a look takes */
+#define PS_KEEP 1024                    /* ... and it holds for */
+static struct {
+    bool on;
+    uint32_t left;                      /* pushes to the next look or the end of this one */
+    uint64_t waits, ns;                 /* the catch-ups as it began */
+    uint32_t copies;                    /* ... and hle_barrier_synced_copies */
+    int64_t t0;
+    bool said;
+} g_ps;
+
+static void push_sync(void)
+{
+    if (g_ps.on) {
+        catch_up();
+        /* the decoder let the store go before the end (a trap, a flip, the
+         * GPU's room): what it copies from there on is armed as ever */
+        hle_barrier_set_synced(__atomic_load_n(&g_pb.p.get, __ATOMIC_ACQUIRE) ==
+                               hle_host_gpu_reg(NV_PFIFO_CACHE1_DMA_PUT));
+    }
+    if (g_ps.left && --g_ps.left) {
+        return;
+    }
+    const int64_t now = hle_now_ns();
+    const uint64_t waits = g_cu.waits - g_ps.waits, ns = g_cu.ns - g_ps.ns;
+    const uint32_t copies = hle_barrier_synced_copies();
+    const bool was = g_ps.on, costly = ns * 10 >= (uint64_t)(now - g_ps.t0);
+    g_ps.on = was ? !costly && (copies - g_ps.copies) * 2 >= PS_KEEP : g_ps.t0 && costly && waits * 2 >= PS_LOOK;
+    if (!g_ps.on) {
+        hle_barrier_set_synced(false);
+    }
+    if (g_ps.on && !g_ps.said) {
+        g_ps.said = true;
+        hle_log("xbased-hle-pb", "the pushes waited for: %llu of %u ended in a catch-up, %.0f us each",
+                (unsigned long long)waits, PS_LOOK, (double)ns / 1e3 / (double)waits);
+    }
+    g_ps.left = g_ps.on ? PS_KEEP : PS_LOOK;
+    g_ps.waits = g_cu.waits;
+    g_ps.ns = g_cu.ns;
+    g_ps.copies = copies;
+    g_ps.t0 = now;
+}
+
 void hle_pb_put(void)
 {
     if (t_hitch < 0 && g_hitch_on) {
         hle_hitch_thread(HLE_HT_VCPU);  /* the vCPU's CPU time for the monitor */
     }
     hle_pb_kick();
+    push_sync();
     fl_hold();                          /* the decoder kicked first: it works meanwhile */
 }
 
@@ -2359,22 +2446,23 @@ void hle_pb_start(void)
     g_pb.on = true;
     {
         const HleXbeLib *lib = hle_xbe_d3d_lib(&g_hle.title.xbe);
-        const char *e = getenv("XBASED_HLE_PB_RUNS");
+        const char *e = nc_devenv("XBASED_HLE_PB_RUNS");
         g_pb.runs_ok = lib && lib->build == 4928 && !(e && !strcmp(e, "0"));
     }
     hle_pbd_start();
     hle_host_gpu_reg_set(NV_PGRAPH_FIFO, 1);        /* methods go to PGRAPH until D3D says not */
     memset(&g_cu, 0, sizeof(g_cu));
+    memset(&g_ps, 0, sizeof(g_ps));
     hle_sem_init(&g_cu.sem, 0);
     hle_thread_create(&g_pb.th, "hle-pb", decode_thread, NULL, HLE_THREAD_JOINABLE);
     __atomic_store_n(&g_bnd_req, 0, __ATOMIC_RELAXED);
     hle_barrier_set_flush(boundary_request);
     {   /* debug: XBASED_HLE_PB_CATCHUP=0, no catch-up (A/B) */
-        const char *e = getenv("XBASED_HLE_PB_CATCHUP");
+        const char *e = nc_devenv("XBASED_HLE_PB_CATCHUP");
         hle_barrier_set_catch_up(e && !strcmp(e, "0") ? NULL : catch_up);
     }
     {   /* debug: XBASED_HLE_PB_VISGATE=0, no report gate (A/B) */
-        const char *e = getenv("XBASED_HLE_PB_VISGATE");
+        const char *e = nc_devenv("XBASED_HLE_PB_VISGATE");
         memset(&g_sc, 0, sizeof(g_sc));
         g_sc_gate = !(e && !strcmp(e, "0"));
         g_sc_on = false;                /* until the first GET_REPORT */
@@ -2392,6 +2480,7 @@ void hle_pb_stop(void)
     hle_host_pb_mode(false);
     hle_barrier_set_flush(NULL);
     hle_barrier_set_catch_up(NULL);
+    hle_barrier_set_synced(false);
     g_sc_gate = false;
     __atomic_store_n(&g_sc_on, false, __ATOMIC_RELEASE);
     hle_barrier_set_report_scout(NULL, NULL);
@@ -2576,6 +2665,7 @@ void hle_pb_end(void)
 {
     memset(&g_pb, 0, sizeof(g_pb));     /* (its semaphores destroyed by hle_pb_stop) */
     memset(&g_cu, 0, sizeof(g_cu));
+    memset(&g_ps, 0, sizeof(g_ps));
     g_fl_flips = 0;
     g_trap_flip_ns = 0;
     g_sc_gate = g_sc_on = false;

@@ -26,15 +26,14 @@ enum {
     /* A present with a semaphore to wait on waits for it on the CPU, the
      * queue held (Qualcomm's: Android's present asks the driver for a fence
      * over it): the presenter waits for its pass itself, unlocked, and
-     * presents with nothing to wait for (vk/swapchain.c). On for every
-     * driver but Turnip, whose present hands the compositor a fence, and the
-     * Mali-G52 under Arm's driver, whose present returns at once (measured);
+     * presents with nothing to wait for (vk/swapchain.c). On for Qualcomm's
+     * and the drivers it hasn't been measured without (quirks.c);
      * -present_cpu_wait presents with the wait. */
     HLE_QUIRK_PRESENT_CPU_WAIT = 1u << 1,
     /* A vertex attribute whose address its component size doesn't divide
      * (Vulkan's rule: a float at a 2-byte boundary, as an Xbox vertex of 18
      * bytes puts every other one) is read wrong (AMD's vertex fetch), and the
-     * meshes explode (Mali-G57): such a binding's vertices are copied to the
+     * meshes explode (Mali): such a binding's vertices are copied to the
      * arena with each attribute moved to an offset its components divide
      * (pb/pbdraw.c). */
     HLE_QUIRK_VB_ALIGN = 1u << 2,
@@ -150,6 +149,17 @@ enum {
      * Arm's driver before r40, whose r34p0 lost the device this way on a
      * Mali-G52 (mid-game, across titles) and on a Mali-G57 (JSRF). */
     HLE_QUIRK_NO_SEM_WAIT = 1u << 19,
+    /* A NaN or an infinity in a value the pixel stage reads interpolated may
+     * not arrive (Apple's feature tables: kept from the M6's GPU on). The
+     * fog of a draw D3D gave a NaN is none (Otogi's characters), so the
+     * vertex stage writes numbers for them (shader/ff.h HLE_FOGNAN_*). */
+    HLE_QUIRK_FOG_NAN = 1u << 20,
+    /* New shaders without the interpreters, their draws left out until they
+     * are built and never waited for, on two builders (vk/draw.c uber_setup,
+     * vk/pipeasync.c). Arm's own compiler takes one pipeline after another:
+     * an interpreter's two stages are 180 KB of SPIR-V, and the dozen of
+     * them held up the game's own shaders. */
+    HLE_QUIRK_NO_INTERP = 1u << 21,
 };
 
 extern uint32_t g_hle_quirks;

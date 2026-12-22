@@ -24,6 +24,7 @@
 #include "native/arcade/chihiro.h"
 #include "native/arcade/jvs.h"
 #include "native/arcade/profiles.h"
+#include "native/core/devenv.h"
 #include "native/core/irq.h"
 #include "native/core/mmio.h"
 #include "native/core/vm.h"
@@ -828,9 +829,9 @@ void nc_dev_ohci_init(struct NcVm *vm)
     pthread_mutex_lock(&o->lock);
     o->vm = vm;
 
-    g_trace = getenv("NC_TRACE_USB") != NULL;
+    g_trace = nc_devenv("NC_TRACE_USB") != NULL;
     const char *m = getenv("NC_PAD_MASK");
-    const char *e = getenv("NC_PADS");
+    const char *e = nc_devenv("NC_PADS");
     unsigned mask = m ? (unsigned)strtoul(m, NULL, 16) & 0xF : 0;
     if (!m) {
         const unsigned n = e ? (unsigned)atoi(e) : 1;
@@ -847,7 +848,7 @@ void nc_dev_ohci_init(struct NcVm *vm)
      * 2), as the later consoles wire them. NC_USB_FRONT_HUB=1 puts the 1.0
      * console's front panel hub in between, which the titles' USB stack
      * doesn't enumerate past here yet. */
-    const char *fh = getenv("NC_USB_FRONT_HUB");
+    const char *fh = nc_devenv("NC_USB_FRONT_HUB");
     const bool front_hub = fh && atoi(fh) != 0;
     g_front_hub = front_hub;
     NcUsbDev *front = front_hub && players ? nc_usb_hub_new(4) : NULL;

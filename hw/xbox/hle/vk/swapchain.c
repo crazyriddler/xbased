@@ -129,7 +129,8 @@ static struct {
     VkSurfaceKHR surf;
     VkSwapchainKHR sc;
     VkFormat fmt;
-    VkExtent2D ext, wsize;      /* the images', the window's */
+    VkExtent2D ext, wsize;      /* the images' (in the window's orientation), the window's */
+    bool tube;                  /* Android: made for a preset that draws into them (g_tube_on) */
     uint32_t nimg, idx;
     VkImage *img;               /* nimg each */
     VkImageView *view;
@@ -166,25 +167,80 @@ static struct {
     bool shot_flush;            /* its memory isn't coherent: invalidated before it's read */
 } g_ps;
 
+/* ---- the panel's orientation ---- */
+
+/* Android: the window's image is made in the panel's own orientation (a
+ * phone's is upright, the window lies on its side) and the picture turned
+ * into it as it's drawn. One in the window's orientation the system turns
+ * itself at every refresh, on many phones with the GPU, time taken from the
+ * game: the Odin 3 fell to its 60 Hz mode with it. Everything here goes on
+ * in the window's orientation (g_ps.ext too); only what draws into the
+ * window's image turns: the vertices (pc.rot), the viewport and the
+ * scissor. */
+#ifdef __ANDROID__
+#define PS_TURNS 1
+#define PS_PUSH 48
+#define K_PC "layout(push_constant) uniform P { vec4 rect; vec4 extra; vec4 rot; } pc;\n"
+#define K_POS "  gl_Position = vec4(pc.rot.x * p.x + pc.rot.y * p.y, pc.rot.z * p.x + pc.rot.w * p.y, 0.0, 1.0);\n"
+#define K_FRAG_X "(pc.rot.x != 0.0 ? gl_FragCoord.x : gl_FragCoord.y)"    /* across the window */
+static unsigned g_turn;         /* the window's image: quarter turns from the window (0..3) */
+static bool g_to_win;           /* the rendering open is the window's image's */
+static bool g_tube_on;          /* a preset draws into it by itself: not turned then */
+#else
+#define PS_PUSH 32
+#define K_PC "layout(push_constant) uniform P { vec4 rect; vec4 extra; } pc;\n"
+#define K_POS "  gl_Position = vec4(p, 0.0, 1.0);\n"
+#define K_FRAG_X "gl_FragCoord.x"
+#endif
+
+/* a rectangle of a w x h image, in the window's image as it's turned */
+static VkRect2D ps_rect(VkRect2D r, uint32_t w, uint32_t h)
+{
+#ifdef PS_TURNS
+    const VkRect2D o = r;
+    const int32_t rw = (int32_t)o.extent.width, rh = (int32_t)o.extent.height;
+    switch (g_to_win ? g_turn : 0) {
+    case 1:
+        r = (VkRect2D){ { (int32_t)h - o.offset.y - rh, o.offset.x }, { o.extent.height, o.extent.width } };
+        break;
+    case 2:
+        r.offset = (VkOffset2D){ (int32_t)w - o.offset.x - rw, (int32_t)h - o.offset.y - rh };
+        break;
+    case 3:
+        r = (VkRect2D){ { o.offset.y, (int32_t)w - o.offset.x - rw }, { o.extent.height, o.extent.width } };
+        break;
+    default:
+        break;
+    }
+#endif
+    return r;
+}
+
+static VkViewport ps_viewport(uint32_t w, uint32_t h)
+{
+    const VkRect2D r = ps_rect((VkRect2D){ { 0, 0 }, { w, h } }, w, h);
+    return (VkViewport){ 0, 0, (float)r.extent.width, (float)r.extent.height, 0.0f, 1.0f };
+}
+
 /* ---- shaders ---- */
 
-/* rect: x0, y0, x1, y1 in the window's clip space */
+/* rect: x0, y0, x1, y1 in the window's clip space (rot: ps_push) */
 static const char k_vs[] =
     "#version 450\n"
-    "layout(push_constant) uniform P { vec4 rect; vec4 extra; } pc;\n"
+    K_PC
     "layout(location = 0) out vec2 v_uv;\n"
     "void main() {\n"
     "  vec2 c = vec2(gl_VertexIndex & 1, gl_VertexIndex >> 1);\n"
     "  v_uv = c;\n"
     "  vec2 p = mix(pc.rect.xy, pc.rect.zw, c);\n"
-    "  gl_Position = vec4(p, 0.0, 1.0);\n"
+    K_POS
     "}\n";
 /* every fragment shader's start: its inputs and the gamma ramp (768 bytes,
  * a channel's 256 after another's, as gamma.c's; then k.x, the
  * calibration's saturation) */
 static const char k_fs_head[] =
     "#version 450\n"
-    "layout(push_constant) uniform P { vec4 rect; vec4 extra; } pc;\n"
+    K_PC
     "layout(set = 0, binding = 0) uniform sampler2D u_tex;\n"
     "layout(set = 0, binding = 1, std140) uniform G { uvec4 w[48]; vec4 k; vec4 crt; } g;\n"
     "layout(location = 0) in vec2 v_uv;\n"
@@ -308,7 +364,7 @@ static const char k_fs_crt[] =
     "  vec3 flat_ = texture(u_tex, uv).rgb;\n"
     "  vec3 col = mix(flat_, lit * 1.35, scan);\n"
     "  /* the mask: an aperture grille's stripes, R G B */\n"
-    "  int m = int(gl_FragCoord.x) % 3;\n"
+    "  int m = int(" K_FRAG_X ") % 3;\n"
     "  vec3 mask = vec3(m == 0 ? 1.0 : 1.0 - maskk, m == 1 ? 1.0 : 1.0 - maskk, m == 2 ? 1.0 : 1.0 - maskk);\n"
     "  col *= mask * (1.0 + maskk * 0.9);\n"
     "  /* the corners */\n"
@@ -376,7 +432,7 @@ static const char k_fs_kup[] =
  * (rect.xy: 2 / the window's size); texel times colour. */
 static const char k_vs_ov[] =
     "#version 450\n"
-    "layout(push_constant) uniform P { vec4 rect; vec4 extra; } pc;\n"
+    K_PC
     "layout(location = 0) in vec2 a_pos;\n"
     "layout(location = 1) in vec2 a_uv;\n"
     "layout(location = 2) in vec4 a_col;\n"
@@ -386,7 +442,7 @@ static const char k_vs_ov[] =
     "  v_uv = a_uv;\n"
     "  v_col = a_col;\n"
     "  vec2 p = a_pos * pc.rect.xy - 1.0;\n"
-    "  gl_Position = vec4(p, 0.0, 1.0);\n"
+    K_POS
     "}\n";
 static const char k_fs_ov[] =
     "#version 450\n"
@@ -581,11 +637,84 @@ static const char k_fs_rcas[] =
     "  o = ramp((lobe * (b + d + h + f) + e) / (4.0 * lobe + 1.0));\n"
     "}\n";
 
+/* The first picture's shaders, compiled ahead by hle_present_warm while the
+ * device is made: the dashboard's first picture waited for them (#831). Each
+ * is taken once, by the one who needs it: compiled already, being compiled
+ * (waited for), or not begun, which is then its own. */
+static struct PsText {
+    HleShaderStage stage;
+    const char *head, *body;
+    int st;                             /* 0 not begun, 1 being compiled, 2 done, 3 taken */
+    bool vk11;                          /* the SPIR-V it is (glsl_compile.h) */
+    uint32_t *spv;
+    size_t n;
+} g_text[] = {
+    { HLE_SHADER_VERTEX, k_vs, "" }, { HLE_SHADER_FRAGMENT, k_fs_head, k_fs_bilinear },
+    { HLE_SHADER_FRAGMENT, k_fs_head, k_fs_area }, { HLE_SHADER_FRAGMENT, k_fs_head, k_fs_rcas },
+    { HLE_SHADER_FRAGMENT, k_fs_head, k_fs_crt }, { HLE_SHADER_FRAGMENT, k_fs_head, k_fs_osd },
+    { HLE_SHADER_FRAGMENT, k_fs_head, k_fs_kdown }, { HLE_SHADER_FRAGMENT, k_fs_head, k_fs_kup },
+    { HLE_SHADER_FRAGMENT, k_fs_head, k_fs_fxaa }, { HLE_SHADER_FRAGMENT, k_fs_head, k_fs_easu },
+    { HLE_SHADER_FRAGMENT, k_fs_head, k_fs_down }, { HLE_SHADER_FRAGMENT, k_fs_head, k_fs_slin },
+    { HLE_SHADER_VERTEX, "", k_vs_ov }, { HLE_SHADER_FRAGMENT, "", k_fs_ov },
+};
+
+void hle_present_warm(void)
+{
+    for (unsigned i = 0; i < ARRAY_SIZE(g_text); i++) {
+        struct PsText *t = &g_text[i];
+        int none = 0;
+        if (!__atomic_compare_exchange_n(&t->st, &none, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            continue;
+        }
+        g_autofree char *src = g_strdup_printf("%s%s", t->head, t->body);
+        t->vk11 = g_hle_glsl_vk11;
+        t->spv = hle_glsl_compile(t->stage, src, &t->n);
+        if (t->vk11 != g_hle_glsl_vk11) {   /* (the device's answer came meanwhile: made again) */
+            g_free(t->spv);
+            t->spv = NULL;
+        }
+        __atomic_store_n(&t->st, 2, __ATOMIC_RELEASE);
+    }
+}
+
+/* ... its SPIR-V where there is one (the caller's), else NULL */
+static uint32_t *warm_take(HleShaderStage stage, const char *head, const char *body, size_t *n)
+{
+    for (unsigned i = 0; i < ARRAY_SIZE(g_text); i++) {
+        struct PsText *t = &g_text[i];
+        if (t->stage != stage || t->head != head || t->body != body) {
+            continue;
+        }
+        int none = 0;
+        if (__atomic_compare_exchange_n(&t->st, &none, 3, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            return NULL;
+        }
+        while (__atomic_load_n(&t->st, __ATOMIC_ACQUIRE) == 1) {
+            g_usleep(200);
+        }
+        if (__atomic_exchange_n(&t->st, 3, __ATOMIC_ACQ_REL) != 2) {
+            return NULL;
+        }
+        uint32_t *spv = t->spv;
+        t->spv = NULL;
+        if (spv && t->vk11 != g_hle_glsl_vk11) {
+            g_free(spv);
+            return NULL;
+        }
+        *n = t->n;
+        return spv;
+    }
+    return NULL;
+}
+
 static VkShaderModule module(HleShaderStage stage, const char *head, const char *body)
 {
-    g_autofree char *src = g_strdup_printf("%s%s", head, body);
     size_t n = 0;
-    g_autofree uint32_t *spv = hle_glsl_compile(stage, src, &n);
+    g_autofree uint32_t *spv = warm_take(stage, head, body, &n);
+    if (!spv) {
+        g_autofree char *src = g_strdup_printf("%s%s", head, body);
+        spv = hle_glsl_compile(stage, src, &n);
+    }
     VkShaderModule m = VK_NULL_HANDLE;
     VkShaderModuleCreateInfo ci = { .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
                                     .codeSize = n * 4, .pCode = spv };
@@ -683,7 +812,7 @@ static bool init(void)
         T.vkCreateDescriptorSetLayout(g_hvk.dev, &dci, NULL, &g_ps.dsl) != VK_SUCCESS) {
         return false;
     }
-    VkPushConstantRange pcr = { VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32 };
+    VkPushConstantRange pcr = { VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, PS_PUSH };
     VkPipelineLayoutCreateInfo lci = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
         .pSetLayouts = &g_ps.dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pcr };
@@ -844,6 +973,9 @@ static void *pw_thread(void *arg)
 /* The id for a present into the swapchain (0: none, nothing waited for) */
 static uint64_t pw_id(void)
 {
+#ifdef __ANDROID__
+    return 0;                           /* (its vsyncs: the Choreographer's, app/vsync.c) */
+#endif
     if (!g_hvk.caps.present_wait || !g_ps.sc || g_ps.vmode != 1) {
         return 0;
     }
@@ -967,9 +1099,31 @@ static bool make_swapchain(uint32_t w, uint32_t h)
     if (caps.maxImageCount) {
         n = MIN(n, caps.maxImageCount);
     }
-    /* the window's orientation (no surface transform: the compositor's own) */
-    g_ps.follows = caps.currentTransform == VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    VkSurfaceTransformFlagBitsKHR tf = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+#ifdef PS_TURNS
+    /* the panel's orientation now (ps_rect) */
+    static const VkSurfaceTransformFlagBitsKHR k_turns[4] = {
+        VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR, VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR,
+        VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR, VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR };
+    g_turn = 0;
+    for (unsigned i = 0; i < 4 && !g_tube_on; i++) {
+        if (caps.currentTransform == k_turns[i] && (caps.supportedTransforms & k_turns[i])) {
+            g_turn = i;
+        }
+    }
+    tf = k_turns[g_turn];
+    g_ps.tube = g_tube_on;
+#endif
+    /* (elsewhere the window's: no surface transform, the compositor's own) */
+    g_ps.follows = caps.currentTransform == tf;
     g_ps.wsize = (VkExtent2D){ w, h };
+#ifdef PS_TURNS
+    if (g_turn & 1) {
+        const uint32_t t = w;   /* a quarter turn: the panel's width is the window's height */
+        w = h;
+        h = t;
+    }
+#endif
     w = MIN(MAX(w, caps.minImageExtent.width), caps.maxImageExtent.width);
     h = MIN(MAX(h, caps.minImageExtent.height), caps.maxImageExtent.height);
     if (hle_quirk(HLE_QUIRK_SWAP_W32) && (w & ~31u) >= MAX(caps.minImageExtent.width, 32u)) {
@@ -1034,7 +1188,7 @@ static bool make_swapchain(uint32_t w, uint32_t h)
         .imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                       (g_ps.shot_can ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0),
         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
-        .preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR, .compositeAlpha = ca,
+        .preTransform = tf, .compositeAlpha = ca,
         .presentMode = pm, .clipped = VK_TRUE, .oldSwapchain = old };
     VkSwapchainKHR sc = VK_NULL_HANDLE;
     VkResult r = T.vkCreateSwapchainKHR(g_hvk.dev, &ci, NULL, &sc);
@@ -1088,6 +1242,11 @@ static bool make_swapchain(uint32_t w, uint32_t h)
     }
     g_ps.nimg = ni;
     g_ps.ext = (VkExtent2D){ w, h };
+#ifdef PS_TURNS
+    if (g_turn & 1) {
+        g_ps.ext = (VkExtent2D){ h, w };    /* (the window's orientation) */
+    }
+#endif
     g_ps.stale = false;
     if (fmt.format != g_ps.pipe_fmt) {
         for (unsigned i = 0; i < P_FXAA; i++) {
@@ -1099,8 +1258,13 @@ static bool make_swapchain(uint32_t w, uint32_t h)
         g_ps.pipe_fmt = fmt.format;
     }
     g_ps.fmt = fmt.format;
+#ifdef PS_TURNS
+    hle_log("xbased-hle-back", "present: swapchain %ux%u (the window %ux%u, turned %u degrees), %u images, format %d",
+            w, h, g_ps.wsize.width, g_ps.wsize.height, g_turn * 90, ni, fmt.format);
+#else
     hle_log("xbased-hle-back", "present: swapchain %ux%u (the window %ux%u), %u images, format %d", w, h,
             g_ps.wsize.width, g_ps.wsize.height, ni, fmt.format);
+#endif
     return g_ps.pipe[P_BILINEAR] != VK_NULL_HANDLE;
 }
 
@@ -1141,6 +1305,12 @@ static float g_frame_rect[4] = { -1.0f, -1.0f, 1.0f, 1.0f };
 void hle_present_frame_rect(float r[4])
 {
     memcpy(r, g_frame_rect, sizeof(g_frame_rect));
+}
+
+void hle_present_frame_clip(float *x, float *y)
+{
+    *x = g_clip_x;
+    *y = g_clip_y;
 }
 
 void hle_present_set_growth(float kx, float ky)
@@ -1597,7 +1767,14 @@ static VkRect2D shot_rect(float sx, float sy, uint32_t iw, uint32_t ih)
 /* the picture's part of dst (TRANSFER_SRC) into the buffer */
 static void shot_copy(VkCommandBuffer cb, VkImage dst)
 {
-    const VkRect2D *s = &g_ps.shot_rect;
+#ifdef PS_TURNS
+    const bool was = g_to_win;
+    g_to_win = true;
+#endif
+    const VkRect2D at = ps_rect(g_ps.shot_rect, g_ps.ext.width, g_ps.ext.height), *s = &at;
+#ifdef PS_TURNS
+    g_to_win = was;
+#endif
     VkBufferImageCopy r = { .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
                             .imageOffset = { s->offset.x, s->offset.y, 0 },
                             .imageExtent = { s->extent.width, s->extent.height, 1 } };
@@ -1694,6 +1871,7 @@ static struct {
     uint64_t value;             /* the timeline's value of the pass with the copy */
     uint32_t w, h;
     bool rgba;
+    unsigned turn;              /* Android: as the window's image was turned (ps_rect) */
     char path[512];
     HleThread th;
 } g_sj;
@@ -1716,9 +1894,24 @@ static void shot_write(void)
         T.vkInvalidateMappedMemoryRanges(g_hvk.dev, 1, &mr);
     }
     const int64_t t0 = hle_now_ns();
+    const uint8_t *px = map;
+    uint8_t *back = NULL;
+    if (g_sj.turn) {
+        /* turned back into the window's orientation */
+        const uint32_t *from = map;
+        uint32_t *to = (uint32_t *)(back = g_malloc((size_t)w * h * 4));
+        for (uint32_t y = 0; y < h; y++) {
+            for (uint32_t x = 0; x < w; x++) {
+                *to++ = g_sj.turn == 1   ? from[(size_t)x * h + (h - 1 - y)]
+                        : g_sj.turn == 2 ? from[(size_t)(h - 1 - y) * w + (w - 1 - x)]
+                                         : from[(size_t)(w - 1 - x) * h + y];
+            }
+        }
+        px = back;
+    }
     const size_t pl = strlen(path);
     if (pl > 4 && !strcasecmp(path + pl - 4, ".jpg")) {
-        const uint8_t *src = map;
+        const uint8_t *src = px;
         uint8_t *rgb = g_malloc((size_t)w * h * 3);
         for (size_t i = 0; i < (size_t)w * h; i++) {
             rgb[i * 3] = src[i * 4 + (rgba ? 0 : 2)];
@@ -1734,6 +1927,7 @@ static void shot_write(void)
             shot_ended_at(path, false, errno ? strerror(errno) : "the file couldn't be written");
         }
         g_free(rgb);
+        g_free(back);
         T.vkUnmapMemory(g_hvk.dev, g_ps.shot_mem);
         return;
     }
@@ -1750,7 +1944,7 @@ static void shot_write(void)
         hd[26] = 1;
         hd[28] = 32;
         fwrite(hd, 1, sizeof(hd), f);
-        const uint8_t *src = map;
+        const uint8_t *src = px;
         uint8_t *row = g_malloc((size_t)w * 4);
         for (uint32_t y = 0; y < h; y++) {
             memcpy(row, src + (size_t)y * w * 4, (size_t)w * 4);
@@ -1769,6 +1963,7 @@ static void shot_write(void)
     } else {
         shot_ended_at(path, false, strerror(errno));
     }
+    g_free(back);
     T.vkUnmapMemory(g_hvk.dev, g_ps.shot_mem);
 }
 
@@ -1792,6 +1987,9 @@ static void shot_start(uint64_t value, uint32_t w, uint32_t h)
     g_sj.value = value;
     g_sj.w = w;
     g_sj.h = h;
+#ifdef PS_TURNS
+    g_sj.turn = g_turn;
+#endif
     g_sj.rgba = g_ps.fmt == VK_FORMAT_R8G8B8A8_UNORM || g_ps.fmt == VK_FORMAT_R8G8B8A8_SRGB;
     snprintf(g_sj.path, sizeof(g_sj.path), "%s", g_ps.shot_path);
     __atomic_store_n(&g_sj.busy, 1, __ATOMIC_RELEASE);
@@ -1888,6 +2086,11 @@ static bool ready_for(HleWindow *win)
         return false;
     }
     const uint32_t ww = (uint32_t)win->width, wh = (uint32_t)win->height;
+#ifdef PS_TURNS
+    if (g_ps.sc && g_ps.tube != g_tube_on) {
+        g_ps.stale = true;              /* a preset that draws into the images came or went (ps_rect) */
+    }
+#endif
     return (g_ps.sc && !g_ps.stale && g_ps.vmode == vsync_now() && ww == g_ps.wsize.width &&
             wh == g_ps.wsize.height) || make_swapchain(ww, wh);
 }
@@ -2048,6 +2251,20 @@ static void set_src(PsFrame *f, VkDescriptorSet ds, VkImageView src)
     T.vkUpdateDescriptorSets(g_hvk.dev, 2, wr, 0, NULL);
 }
 
+static void ps_push(VkCommandBuffer cb, const float pc[8])
+{
+    const VkShaderStageFlags st = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+#ifdef PS_TURNS
+    /* the window's clip space turned into the image's: x' = rot.x x + rot.y y, y' = rot.z x + rot.w y */
+    static const float k_rot[4][4] = { { 1, 0, 0, 1 }, { 0, -1, 1, 0 }, { -1, 0, 0, -1 }, { 0, 1, -1, 0 } };
+    float v[12];
+    memcpy(v, pc, 8 * sizeof(float));
+    memcpy(v + 8, k_rot[g_to_win ? g_turn : 0], 4 * sizeof(float));
+    pc = v;
+#endif
+    T.vkCmdPushConstants(cb, g_ps.pl, st, 0, PS_PUSH, pc);
+}
+
 /* A quad of pipeline p over rect (clip space) into the rendering open. */
 static void quad_ds(VkCommandBuffer cb, PsFrame *f, VkDescriptorSet ds, VkPipeline p, VkImageView src,
                     const float pc[8], uint32_t w, uint32_t h)
@@ -2058,13 +2275,13 @@ static void quad_ds(VkCommandBuffer cb, PsFrame *f, VkDescriptorSet ds, VkPipeli
     }
 #endif
     set_src(f, ds, src);
-    VkViewport vp = { 0, 0, (float)w, (float)h, 0.0f, 1.0f };
-    VkRect2D sc = { { 0, 0 }, { w, h } };
+    const VkViewport vp = ps_viewport(w, h);
+    const VkRect2D sc = ps_rect((VkRect2D){ { 0, 0 }, { w, h } }, w, h);
     T.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
     T.vkCmdSetViewport(cb, 0, 1, &vp);
     T.vkCmdSetScissor(cb, 0, 1, &sc);
     T.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ps.pl, 0, 1, &ds, 0, NULL);
-    T.vkCmdPushConstants(cb, g_ps.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, pc);
+    ps_push(cb, pc);
     T.vkCmdDraw(cb, 4, 1, 0, 0);
 }
 
@@ -2084,14 +2301,14 @@ static void quad_clipped(VkCommandBuffer cb, PsFrame *f, unsigned set, VkPipelin
     }
     const float cx = g_clip_x, cy = g_clip_y;
     set_src(f, f->set[set], src);
-    VkViewport vp = { 0, 0, (float)w, (float)h, 0.0f, 1.0f };
+    const VkViewport vp = ps_viewport(w, h);
     const uint32_t sw = (uint32_t)(cx * (float)w + 0.5f), sh = (uint32_t)(cy * (float)h + 0.5f);
-    VkRect2D sc = { { (int32_t)((w - sw) / 2), (int32_t)((h - sh) / 2) }, { sw, sh } };
+    const VkRect2D sc = ps_rect((VkRect2D){ { (int32_t)((w - sw) / 2), (int32_t)((h - sh) / 2) }, { sw, sh } }, w, h);
     T.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
     T.vkCmdSetViewport(cb, 0, 1, &vp);
     T.vkCmdSetScissor(cb, 0, 1, &sc);
     T.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ps.pl, 0, 1, &f->set[set], 0, NULL);
-    T.vkCmdPushConstants(cb, g_ps.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, pc);
+    ps_push(cb, pc);
     T.vkCmdDraw(cb, 4, 1, 0, 0);
 }
 
@@ -2101,7 +2318,8 @@ static void rendering_op(VkCommandBuffer cb, VkImageView v, uint32_t w, uint32_t
         .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = v,
         .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, .loadOp = op,
         .storeOp = VK_ATTACHMENT_STORE_OP_STORE, .clearValue = { .color = { { 0, 0, 0, 1 } } } };
-    VkRenderingInfo ri = { .sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = { { 0, 0 }, { w, h } },
+    VkRenderingInfo ri = { .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+                           .renderArea = ps_rect((VkRect2D){ { 0, 0 }, { w, h } }, w, h),
                            .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &ca };
     T.vkCmdBeginRendering(cb, &ri);
 }
@@ -2254,7 +2472,7 @@ static void log_path(unsigned p, bool fxaa, uint32_t dw, uint32_t dh, uint32_t v
  * menu the game is paused and they are made once. With no overlay set none
  * of this runs. */
 
-#define OV_TEX_MAX 256
+#define OV_TEX_MAX 2048         /* the library's covers kept, a thousand at most (library.c, #838) */
 #define OV_BLUR 5               /* the blur's chain: a half .. a 32nd */
 
 typedef struct OvTex {
@@ -2291,7 +2509,6 @@ static struct {
     VkPipeline tpipe[3];        /* into the textures (targets) */
     PsImg comp, chain[OV_BLUR];
     uint64_t comp_key, blur_key;
-    uint64_t presented;
 } g_ov;
 
 static bool ov_on(void)
@@ -2306,11 +2523,6 @@ static bool ov_on(void)
 static bool ov_new(void)
 {
     return ov_on() ? !g_ov_shown || g_ov.scene || g_ov.blur || g_ov.dirty : g_ov_shown;
-}
-
-uint64_t hle_present_count(void)
-{
-    return g_ov.presented;
 }
 
 uint32_t hle_ov_tex_new(uint32_t w, uint32_t h)
@@ -3080,7 +3292,7 @@ static void ov_draw(VkCommandBuffer cb, PsFrame *f, uint32_t iw, uint32_t ih, bo
 static void ov_cmds(VkCommandBuffer cb, PsFrame *f, uint32_t from, uint32_t to, uint32_t target, VkPipeline pipe[3],
                     uint32_t iw, uint32_t ih, const float pc[8], bool scene_ok)
 {
-    VkViewport vp = { 0, 0, (float)iw, (float)ih, 0.0f, 1.0f };
+    const VkViewport vp = ps_viewport(iw, ih);
     T.vkCmdSetViewport(cb, 0, 1, &vp);
     uint32_t bound = ~0u;
     for (uint32_t i = from; i < to; i++) {
@@ -3103,7 +3315,7 @@ static void ov_cmds(VkCommandBuffer cb, PsFrame *f, uint32_t from, uint32_t to, 
         }
         if (c->blend != bound) {
             T.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe[c->blend]);
-            T.vkCmdPushConstants(cb, g_ps.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, pc);
+            ps_push(cb, pc);
             bound = c->blend;
         }
         VkRect2D sc = { { 0, 0 }, { iw, ih } };
@@ -3116,6 +3328,7 @@ static void ov_cmds(VkCommandBuffer cb, PsFrame *f, uint32_t from, uint32_t to, 
             }
             sc = (VkRect2D){ { x0, y0 }, { (uint32_t)(x1 - x0), (uint32_t)(y1 - y0) } };
         }
+        sc = ps_rect(sc, iw, ih);
         T.vkCmdSetScissor(cb, 0, 1, &sc);
         T.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ps.pl, 0, 1, &ds, 0, NULL);
         T.vkCmdDraw(cb, c->count, 1, c->first, 0);
@@ -3129,6 +3342,39 @@ bool hle_present_smooth2d(void)
     return __atomic_load_n(&g_smooth2d_draw, __ATOMIC_RELAXED);
 }
 
+/* On a display of a fixed rate, a present made once its pass is done goes on
+ * the vsync after it more surely than one that waits for the pass on the
+ * GPU: at 60 fps on a GeForce RTX 4080 at 240 Hz, 11 and 26 intervals of 600
+ * a refresh off (Crazy Taxi 3, Ninja Gaiden Black) instead of ~30 and ~35.
+ * So a pass that takes a moment is waited for there, up to WAIT_BRIEF_NS,
+ * and no longer: always to its end, 26 and 41. One that takes longer has the GPU
+ * behind it, and meanwhile the game queues more, which the present would go
+ * behind (present_waits_on's Radeon): no wait then for the next pictures,
+ * twice as many each time it happens again, up to WAIT_SKIP_MAX. */
+#define WAIT_BRIEF_NS 2000000
+#define WAIT_SKIP 64
+#define WAIT_SKIP_MAX 4096
+
+static bool g_by_vsync;
+
+void hle_present_by_vsync(bool on)
+{
+    g_by_vsync = on;
+}
+
+static void wait_brief(uint64_t value)
+{
+    static unsigned s_skip, s_next = WAIT_SKIP;
+    if (s_skip) {
+        s_skip--;
+    } else if (hle_tl_sem_wait(g_ps.tl, value, WAIT_BRIEF_NS) == VK_TIMEOUT) {
+        s_skip = s_next;
+        s_next = MIN(s_next * 2, WAIT_SKIP_MAX);
+    } else {
+        s_next = WAIT_SKIP;
+    }
+}
+
 void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, int down, uint64_t key)
 {
     g_ps.shown = false;
@@ -3138,6 +3384,9 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, i
      * through the window's pass as the frame would */
     sl_sync();
     HleSlang *const tube = g_ps.have ? g_sl.run[SL_TUBE] : NULL;
+#ifdef PS_TURNS
+    g_tube_on = tube != NULL;           /* (another swapchain at the next begin when it changes) */
+#endif
     const bool presets = g_ps.have && (g_sl.run[SL_SIG] || tube) && g_ps.pipe[P_SLIN];
     if (tube) {
         fxaa = false;
@@ -3415,6 +3664,9 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, i
         }
     }
     bool shot_early = false;    /* copied before the frame rate's counter and the overlay */
+#ifdef PS_TURNS
+    g_to_win = true;
+#endif
     rendering_op(cb, g_ps.view[g_ps.idx], iw, ih, tube_drawn ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR);
     if (g_ps.have && !cover && !black) {
         if (!tube_drawn) {
@@ -3471,6 +3723,9 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, i
         ov_draw(cb, f, iw, ih, scene_ok, &ov_vdone);
     }
     T.vkCmdEndRendering(cb);
+#ifdef PS_TURNS
+    g_to_win = false;
+#endif
     if (shot && !shot_early) {
         barrier(cb, dst, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
@@ -3540,11 +3795,13 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, i
     }
     VkResult pr = r;
     if (r == VK_SUCCESS) {
+        const int64_t tw0 = hle_now_ns();
         if (cpu_wait) {
-            const int64_t tw0 = hle_now_ns();
             wait_value(value);          /* (timed out: presented all the same, or the image stays ours) */
-            g_wait_ns += hle_now_ns() - tw0;
+        } else if (g_by_vsync) {
+            wait_brief(value);
         }
+        g_wait_ns += hle_now_ns() - tw0;
         hle_vk_queue_lock();
         const int64_t tp0 = hle_now_ns();
         pr = T.vkQueuePresentKHR(g_hvk.queue, &pi);
@@ -3554,7 +3811,6 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, i
     if (pr == VK_SUCCESS || pr == VK_SUBOPTIMAL_KHR) {
         g_ps.shown = true;
         g_ps.shown_key = key;
-        g_ov.presented++;
 #ifdef __linux__
         if (pw) {
             pw_presented(pw);

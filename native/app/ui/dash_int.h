@@ -272,7 +272,7 @@ void dash_text_rub_out(char *buf);
  * dash_edit_type and dash_edit_rub_out type and delete at the caret (over
  * the selection, D.edit_anc to the caret, when there is one),
  * dash_edit_keys takes a keyboard's typing and keys (the arrows, Home, End,
- * Backspace, Delete; Ctrl a word, Shift selecting; Ctrl+A, C, X);
+ * Backspace, Delete; Ctrl a word, Shift selecting; Ctrl+A, C, X, Z, Y);
  * dash_edit_row is the field's row (list_row's), the text and its caret as
  * its value, a click placing the caret and a drag, a Shift+click or a
  * double click selecting: true when chosen (Enter). */

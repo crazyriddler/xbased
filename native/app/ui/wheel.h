@@ -38,6 +38,10 @@ enum {
 
 /* The wheels SDL has now opened, the ones gone closed; true when the list changed. */
 bool wh_sync(void);
+/* A device worth opening (not one looked at and left, nor one that failed
+ * three times), and one that wasn't opened: unwanted, or it failed */
+bool wh_may_open(SDL_JoystickID id);
+void wh_not_opened(SDL_JoystickID id, bool unwanted);
 /* A joystick that is a wheel (kept out of the gamepads). */
 bool wh_is_wheel(SDL_JoystickID id);
 int wh_count(void);                     /* open wheels, in the order plugged in */

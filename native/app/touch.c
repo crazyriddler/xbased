@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { TC_STICK, TC_DPAD, TC_BUTTON, TC_TRIGGER, TC_SMALL, TC_MENU };
+enum { TC_STICK, TC_DPAD, TC_BUTTON, TC_TRIGGER, TC_SMALL, TC_MENU, TC_CLICK };
 /* touch=: in the games and the menus (auto), the games only, the menus
  * only, nowhere */
 enum { TM_ALL, TM_GAME, TM_MENUS, TM_OFF };
@@ -24,7 +24,7 @@ typedef struct TouchCtl {
     const char *key;        /* its name in touch.layout */
     const char *label;
     int kind;
-    int out;                /* a button's or trigger's analog index, a small one's NC_PAD_* bit, a stick's 0/1 */
+    int out;                /* a button's or trigger's analog index, a small one's or a click's NC_PAD_* bit, a stick's 0/1 */
     int ax, ay;             /* the screen's edge it keeps to */
     float x, y, r;          /* its place from that edge and its radius (half its width), in 720ths of the height */
     UiColor color;
@@ -47,6 +47,9 @@ static const TouchCtl k_ctl[] = {
     {"back", "BACK", TC_SMALL, NC_PAD_BACK, AX_C, AY_T, -120, 48, 48, FACE(0xE0, 0xE8, 0xDC)},
     {"start", "START", TC_SMALL, NC_PAD_START, AX_C, AY_T, 120, 48, 48, FACE(0xE0, 0xE8, 0xDC)},
     {"menu", "", TC_MENU, 0, AX_C, AY_T, 0, 48, 28, FACE(0xE0, 0xE8, 0xDC)},
+    /* the sticks' clicks as buttons of their own (touch.sticks=buttons) */
+    {"l3", "L3", TC_CLICK, NC_PAD_LTHUMB, AX_L, AY_B, 190, 437, 34, FACE(0xE0, 0xE8, 0xDC)},
+    {"r3", "R3", TC_CLICK, NC_PAD_RTHUMB, AX_R, AY_B, 440, 270, 34, FACE(0xE0, 0xE8, 0xDC)},
 };
 #define NCTL ((int)(sizeof(k_ctl) / sizeof(k_ctl[0])))
 #define NFINGER 10
@@ -54,6 +57,7 @@ static const TouchCtl k_ctl[] = {
 static struct {
     int mode;               /* TM_*: where it shows */
     int opacity;            /* 10..100 */
+    bool clicks;            /* touch.sticks=buttons: L3 and R3 on the screen, the sticks only steer */
     float dx[NCTL], dy[NCTL], size[NCTL];   /* as the editor left them */
     /* the overlay's last frame: its size and place in the window */
     float uw, uh, scale, ox;
@@ -62,6 +66,10 @@ static struct {
         int ctl;            /* -1: none (a finger the controller let pass) */
         float lx, ly;       /* its last place (the editor's drag) */
         bool dead;          /* down beside a control: nothing's, the menu's neither */
+        bool still;         /* down on a stick in the menus, or beside one, and not moved yet: a tap (touch_take_tap) */
+        float x0, y0;       /* where it went down, */
+        uint64_t t0;        /* and when (ms) */
+        bool click;         /* still: the stick's click, once it isn't a tap */
         bool on;
     } f[NFINGER];
     struct {
@@ -73,6 +81,7 @@ static struct {
         uint64_t until;     /* pressed at least till then (ms): a tap shorter than a refresh still counts */
     } s[NCTL];
     bool menu;              /* the menu button pressed (touch_take_menu) */
+    bool tap;               /* a stick tapped in the menus (touch_take_tap) */
     int vibrate;            /* touch.vibrate: 0 off, 1 the touch controller's, 2 always */
     bool no_vib;            /* the phone has no vibrator */
     int vib_strength;       /* the last pulse's (1..255) */
@@ -88,7 +97,7 @@ static struct {
     int bar_hit;            /* the editor's bar button under a finger */
 } g_tc = {.opacity = 60, .sel = -1, .bar_hit = -1, .player = -2, .menu_btn = true};
 
-void touch_config(const char *mode, int opacity, const char *layout, const char *vibrate)
+void touch_config(const char *mode, int opacity, const char *layout, const char *vibrate, const char *sticks)
 {
     g_tc.configured = true;
     g_tc.mode = !mode                    ? TM_ALL
@@ -98,6 +107,7 @@ void touch_config(const char *mode, int opacity, const char *layout, const char 
                                          : TM_ALL;    /* (auto; "on" from a test build too) */
     g_tc.vibrate = !vibrate || !*vibrate ? 1 : !strcmp(vibrate, "always") ? 2 : atoi(vibrate) != 0;
     g_tc.opacity = opacity < 10 ? 10 : opacity > 100 ? 100 : opacity;
+    g_tc.clicks = sticks && !strcmp(sticks, "buttons");
     for (int i = 0; i < NCTL; i++) {
         g_tc.dx[i] = g_tc.dy[i] = 0;
         g_tc.size[i] = 100;
@@ -141,7 +151,7 @@ void touch_in_menus(bool menus, bool menu_button)
 bool touch_shown(void)
 {
     if (!g_tc.configured) {
-        touch_config(NULL, 60, NULL, NULL);     /* (a run with no settings read: the Xbox dashboard's) */
+        touch_config(NULL, 60, NULL, NULL, NULL);     /* (a run with no settings read: the Xbox dashboard's) */
     }
     if (g_tc.editing) {
         return true;
@@ -157,9 +167,13 @@ bool touch_shown(void)
     return p >= 0 || (g_tc.menus && !SDL_HasGamepad());
 }
 
-/* a control left out here: the menu button in the menus outside a game */
+/* a control left out here: the menu button in the menus outside a game, L3
+ * and R3 while the sticks have their own clicks */
 static bool hidden(int i)
 {
+    if (k_ctl[i].kind == TC_CLICK) {
+        return !g_tc.clicks;
+    }
     return k_ctl[i].kind == TC_MENU && g_tc.menus && !g_tc.menu_btn && !g_tc.editing;
 }
 
@@ -206,11 +220,12 @@ static int hit(float x, float y, int only)
 
 /* (x, y) beside a control, a margin round the place it takes: a finger
  * put down a little off one presses nothing under it either (a menu's row) */
-static bool near_ctl(float x, float y)
+static bool near_ctl(float x, float y, bool *stick)
 {
     /* 40 round what's drawn (some 3-4 mm on a phone), and at least a little
      * past where a finger takes it */
     const float m = 40, past = 12;
+    *stick = false;
     for (int i = 0; i < NCTL; i++) {
         if (hidden(i)) {
             continue;
@@ -230,6 +245,7 @@ static bool near_ctl(float x, float y)
             const float taken = r * (c->kind == TC_STICK ? 1.35f : c->kind == TC_DPAD ? 1.45f : 1.3f);
             const float rr = fmaxf(taken + past, drawn + m);
             if (dx * dx + dy * dy < rr * rr) {
+                *stick = c->kind == TC_STICK;
                 return true;
             }
         }
@@ -296,7 +312,7 @@ void touch_release_all(void)
 
 static void take(int i, float x, float y)
 {
-    if (k_ctl[i].kind == TC_STICK && !g_tc.s[i].held && SDL_GetTicks() - g_tc.s[i].up_at < 300) {
+    if (k_ctl[i].kind == TC_STICK && !g_tc.clicks && !g_tc.s[i].held && SDL_GetTicks() - g_tc.s[i].up_at < 300) {
         g_tc.s[i].click = true;    /* tapped twice: its click, held with the finger */
     }
     if (k_ctl[i].kind == TC_MENU && !g_tc.s[i].held) {
@@ -416,6 +432,18 @@ bool touch_editing(void)
 
 /* ---- the fingers ---- */
 
+/* a tap on a stick: lifted before this long (ms), moved less than this (720ths of the screen's height) */
+enum { TAP_MS = 220, TAP_MOVE = 14 };
+
+/* finger k no tap (moved, or held): the stick's */
+static void moved(int k)
+{
+    g_tc.f[k].still = false;
+    if (g_tc.f[k].ctl >= 0 && g_tc.f[k].click) {
+        g_tc.s[g_tc.f[k].ctl].click = true;
+    }
+}
+
 bool touch_at(float px, float py)
 {
     if (!touch_shown() || g_tc.scale <= 0) {
@@ -427,7 +455,8 @@ bool touch_at(float px, float py)
         }
     }
     const float x = (px - g_tc.ox) / g_tc.scale, y = py / g_tc.scale;
-    return hit(x, y, -1) >= 0 || near_ctl(x, y);
+    bool stick;
+    return hit(x, y, -1) >= 0 || near_ctl(x, y, &stick);
 }
 
 bool touch_event(const SDL_Event *e)
@@ -484,10 +513,19 @@ bool touch_event(const SDL_Event *e)
             return true;
         }
         const int c = hit(x, y, -1);
-        const bool dead = c < 0 && near_ctl(x, y);
-        g_tc.f[k] = (typeof(g_tc.f[k])){.id = e->tfinger.fingerID, .ctl = c, .lx = x, .ly = y, .dead = dead, .on = true};
+        bool stick = false;
+        const bool dead = c < 0 && near_ctl(x, y, &stick);
+        stick |= c >= 0 && k_ctl[c].kind == TC_STICK;
+        g_tc.f[k] = (typeof(g_tc.f[k])){.id = e->tfinger.fingerID, .ctl = c, .lx = x, .ly = y, .dead = dead, .on = true,
+                                        .still = stick && g_tc.menus, .x0 = x, .y0 = y, .t0 = SDL_GetTicks()};
         if (c >= 0) {
             take(c, x, y);
+            if (g_tc.f[k].still) {
+                /* (a tap may be the row's under it: the stick's once it isn't one) */
+                g_tc.s[c].vx = g_tc.s[c].vy = 0;
+                g_tc.f[k].click = g_tc.s[c].click;
+                g_tc.s[c].click = false;
+            }
         }
         return c >= 0 || dead;
     }
@@ -505,7 +543,12 @@ bool touch_event(const SDL_Event *e)
             g_tc.f[k].ly = y;
             return true;
         }
-        if (c >= 0 && (k_ctl[c].kind == TC_STICK || k_ctl[c].kind == TC_DPAD)) {
+        if (g_tc.f[k].still && fabsf(x - g_tc.f[k].x0) + fabsf(y - g_tc.f[k].y0) > TAP_MOVE) {
+            moved(k);
+        }
+        if (g_tc.f[k].still) {
+            /* (nothing yet) */
+        } else if (c >= 0 && (k_ctl[c].kind == TC_STICK || k_ctl[c].kind == TC_DPAD)) {
             steer(c, x, y);
         } else if (c >= 0 && k_ctl[c].kind == TC_BUTTON) {
             /* a thumb slid onto another face button: that one now */
@@ -535,6 +578,9 @@ bool touch_event(const SDL_Event *e)
             return true;
         }
         let_go(c);
+        if (g_tc.f[k].still && e->type == SDL_EVENT_FINGER_UP && SDL_GetTicks() - g_tc.f[k].t0 < TAP_MS) {
+            g_tc.tap = true;
+        }
         return c >= 0 || g_tc.f[k].dead;
     }
     default:
@@ -548,6 +594,14 @@ void touch_pad(NcPadState *s)
         return;
     }
     const uint64_t now = SDL_GetTicks();
+    for (int i = 0; i < NFINGER; i++) {
+        if (g_tc.f[i].on && g_tc.f[i].still && now - g_tc.f[i].t0 >= TAP_MS) {
+            moved(i);
+            if (g_tc.f[i].ctl >= 0) {
+                steer(g_tc.f[i].ctl, g_tc.f[i].lx, g_tc.f[i].ly);
+            }
+        }
+    }
     for (int i = 0; i < NCTL; i++) {
         const TouchCtl *c = &k_ctl[i];
         if (!g_tc.s[i].held && now >= g_tc.s[i].until) {
@@ -562,6 +616,7 @@ void touch_pad(NcPadState *s)
             s->analog[c->out] = 255;
             break;
         case TC_SMALL:
+        case TC_CLICK:
             s->buttons |= (uint16_t)c->out;
             break;
         case TC_DPAD:
@@ -623,6 +678,13 @@ void touch_rumble(uint16_t l, uint16_t r)
 bool touch_vibrate_always(void)
 {
     return g_tc.vibrate == 2;
+}
+
+bool touch_take_tap(void)
+{
+    const bool t = g_tc.tap;
+    g_tc.tap = false;
+    return t;
 }
 
 bool touch_take_menu(void)
@@ -689,6 +751,14 @@ static void draw_ctl(int i, float a)
                 UI_ALIGN_CENTER);
         break;
     }
+    case TC_CLICK: {
+        ui_circle(cx, cy, r, fade(shade, a * (on ? 0.75f : 0.45f)));
+        ui_ring(cx, cy, r, r, 0, 2, fade(line, a * (on ? 0.95f : 0.5f)));
+        const float sz = r * 0.78f;
+        ui_text(cx, cy - sz * 0.59f, c->label, sz, UI_FONT_BOLD, fade(UI_WHITE, a * (on ? 1.0f : 0.8f)),
+                UI_ALIGN_CENTER);
+        break;
+    }
     case TC_MENU: {
         ui_circle(cx, cy, r, fade(shade, a * (on ? 0.75f : 0.45f)));
         ui_ring(cx, cy, r, r, 0, 2, fade(line, a * 0.5f));
@@ -705,12 +775,12 @@ static void draw_ctl(int i, float a)
     }
 }
 
-void touch_draw(void)
+static void draw_all(void)
 {
     g_tc.uw = ui_w();
     g_tc.uh = ui_h();
     g_tc.scale = ui_scale();
-    g_tc.ox = (float)ui_ox();
+    g_tc.ox = 0;
     if (!touch_shown()) {
         return;
     }
@@ -742,5 +812,13 @@ void touch_draw(void)
         ui_text_fit(bx + bw / 2, by + bh / 2 - 18 * 0.59f, T(k_bar[b]), 18, UI_FONT_REGULAR, UI_WHITE,
                     UI_ALIGN_CENTER, bw - 12);
     }
+}
+
+void touch_draw(void)
+{
+    /* over the whole screen: the menus' 4:3 area (ui43) doesn't squeeze it */
+    ui_whole_begin();
+    draw_all();
+    ui_whole_end();
 }
 #endif

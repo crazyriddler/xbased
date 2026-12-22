@@ -680,7 +680,7 @@ size_t hle_psh_glsl(const HlePshKey *k, char *buf, size_t cap, unsigned *unsuppo
     default: put(&b, "  float fogf = (pc.fog.y - %s) / (pc.fog.y - pc.fog.x);\n", fd); break;
     }
     if (k->fog >= 2) {
-        put(&b, "  fogf = isnan(fogf) ? 1.0 : clamp(fogf, 0.0, 1.0);\n");
+        put(&b, "  fogf = %s ? 1.0 : clamp(fogf, 0.0, 1.0);\n", g_hle_glsl_fognan ? HLE_FOGNAN_PS_GLSL : "isnan(fogf)");
     }
     put(&b, "  vec4 fogr = vec4(col(pc.fog_color).rgb, fogf);\n"
             "  float dot1 = 0.0, dot2 = 0.0, dot3 = 0.0;\n%s",

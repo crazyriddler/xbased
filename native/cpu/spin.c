@@ -39,6 +39,13 @@ typedef struct {
     uint32_t eip;
     uint8_t nmem;
     SpinMem mem[SPIN_MEMS];
+    /* a delay loop (its counter mem[0]): what a pass adds, what the counter
+     * is compared with (bound_reg, or bound), and while what it goes on */
+    bool delay;
+    int32_t step;
+    int8_t bound_reg;
+    uint32_t bound;
+    ZydisMnemonic cond;
 } SpinLoop;
 
 /* the loops found, the last one per slot (the guest CPU's thread only) */
@@ -254,6 +261,80 @@ static bool clean(const Insn *ins, int n, uint32_t eip, uint32_t stop, int i, ui
     return true;                /* past the loop's end: out */
 }
 
+/* A delay loop at eip: add, sub, inc or dec of a dword in memory, a compare
+ * of it with a register or a number, the jump back. */
+static bool delay_loop(const ZydisDecoder *dec, const uint8_t *base, uint32_t eip,
+                       bool (*readable)(uint32_t va, uint32_t n), uint32_t *end)
+{
+    ZydisDecodedInstruction in;
+    ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+    SpinLoop l = {.used = true, .delay = true, .eip = eip, .nmem = 1, .bound_reg = -1};
+    uint32_t at = eip;
+    for (int i = 0; i < 3; i++, at += in.length) {
+        if (!readable(at, ZYDIS_MAX_INSTRUCTION_LENGTH) ||
+            !ZYAN_SUCCESS(ZydisDecoderDecodeFull(dec, (const void *)((uintptr_t)base + at),
+                                                 ZYDIS_MAX_INSTRUCTION_LENGTH, &in, ops)) ||
+            (in.attributes & ZYDIS_ATTRIB_HAS_LOCK)) {
+            return false;
+        }
+        if (i == 2) {
+            ZyanU64 t;
+            switch (in.mnemonic) {
+            case ZYDIS_MNEMONIC_JB: case ZYDIS_MNEMONIC_JBE: case ZYDIS_MNEMONIC_JL: case ZYDIS_MNEMONIC_JLE:
+            case ZYDIS_MNEMONIC_JNB: case ZYDIS_MNEMONIC_JNBE: case ZYDIS_MNEMONIC_JNL: case ZYDIS_MNEMONIC_JNLE:
+            case ZYDIS_MNEMONIC_JNZ:
+                break;
+            default:
+                return false;
+            }
+            if (!ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&in, &ops[0], at, &t)) || (uint32_t)t != eip) {
+                return false;
+            }
+            l.cond = in.mnemonic;
+            continue;
+        }
+        const ZydisDecodedOperand *m = &ops[0], *o = &ops[1];
+        if (m->type != ZYDIS_OPERAND_TYPE_MEMORY || m->size != 32 || m->mem.segment == ZYDIS_REGISTER_FS ||
+            m->mem.segment == ZYDIS_REGISTER_GS) {
+            return false;
+        }
+        const SpinMem at_m = {(int8_t)(m->mem.base == ZYDIS_REGISTER_NONE ? -1 : gpr_of(m->mem.base)),
+                              (int8_t)(m->mem.index == ZYDIS_REGISTER_NONE ? -1 : gpr_of(m->mem.index)),
+                              m->mem.scale ? m->mem.scale : 1, (int32_t)m->mem.disp.value};
+        if (i == 0) {
+            switch (in.mnemonic) {
+            case ZYDIS_MNEMONIC_INC: l.step = 1; break;
+            case ZYDIS_MNEMONIC_DEC: l.step = -1; break;
+            case ZYDIS_MNEMONIC_ADD: case ZYDIS_MNEMONIC_SUB:
+                if (o->type != ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+                    return false;
+                }
+                l.step = in.mnemonic == ZYDIS_MNEMONIC_ADD ? (int32_t)o->imm.value.s : -(int32_t)o->imm.value.s;
+                break;
+            default:
+                return false;
+            }
+            l.mem[0] = at_m;
+        } else {
+            if (in.mnemonic != ZYDIS_MNEMONIC_CMP || at_m.base != l.mem[0].base || at_m.index != l.mem[0].index ||
+                at_m.scale != l.mem[0].scale || at_m.disp != l.mem[0].disp) {
+                return false;
+            }
+            if (o->type == ZYDIS_OPERAND_TYPE_REGISTER) {
+                l.bound_reg = (int8_t)gpr_of(o->reg.value);
+            } else {
+                l.bound = (uint32_t)o->imm.value.s;
+            }
+        }
+    }
+    if (!l.step) {
+        return false;
+    }
+    g_loops[slot(eip)] = l;
+    *end = at;
+    return true;
+}
+
 bool nc_spin_analyze(const ZydisDecoder *dec, const uint8_t *base, uint32_t eip, bool (*readable)(uint32_t va, uint32_t n),
                      uint32_t *end)
 {
@@ -262,6 +343,9 @@ bool nc_spin_analyze(const ZydisDecoder *dec, const uint8_t *base, uint32_t eip,
     uint32_t at = eip;
     if (!eip || refused(eip)) {
         return false;
+    }
+    if (delay_loop(dec, base, eip, readable, end)) {
+        return true;
     }
     while (n < SPIN_INSNS && at - eip < SPIN_BYTES && decode(dec, base, at, readable, &ins[n])) {
         if (ins[n].branch && ins[n].target == eip) {
@@ -316,6 +400,11 @@ bool nc_spin_analyze(const ZydisDecoder *dec, const uint8_t *base, uint32_t eip,
     return true;
 }
 
+static uint32_t address(const SpinMem *m, const uint32_t gpr[8])
+{
+    return (uint32_t)m->disp + (m->base >= 0 ? gpr[m->base] : 0) + (m->index >= 0 ? gpr[m->index] * m->scale : 0);
+}
+
 int nc_spin_reads(uint32_t eip, const uint32_t gpr[8], uint32_t *ea, int max)
 {
     const SpinLoop *l = &g_loops[slot(eip)];
@@ -324,15 +413,57 @@ int nc_spin_reads(uint32_t eip, const uint32_t gpr[8], uint32_t *ea, int max)
     }
     int k = 0;
     for (unsigned i = 0; i < l->nmem && k < max; i++) {
-        const SpinMem *m = &l->mem[i];
-        uint32_t a = (uint32_t)m->disp;
-        if (m->base >= 0) {
-            a += gpr[m->base];
-        }
-        if (m->index >= 0) {
-            a += gpr[m->index] * m->scale;
-        }
-        ea[k++] = a;
+        ea[k++] = address(&l->mem[i], gpr);
     }
     return k;
+}
+
+bool nc_spin_counter(uint32_t eip, const uint32_t gpr[8], uint32_t *ea)
+{
+    const SpinLoop *l = &g_loops[slot(eip)];
+    if (!l->used || l->eip != eip || !l->delay) {
+        return false;
+    }
+    *ea = address(&l->mem[0], gpr);
+    return true;
+}
+
+uint32_t nc_spin_passes(uint32_t eip, const uint32_t gpr[8], uint32_t count, int32_t *step)
+{
+    const SpinLoop *l = &g_loops[slot(eip)];
+    if (!l->used || l->eip != eip || !l->delay) {
+        return 0;
+    }
+    const uint32_t bound = l->bound_reg >= 0 ? gpr[l->bound_reg] : l->bound;
+    const int64_t s = l->step;
+    bool sign = false, equal = false, up = true;    /* signed; equal goes on too; goes on while below */
+    *step = l->step;
+    switch (l->cond) {
+    case ZYDIS_MNEMONIC_JNZ:
+        /* one at a time alone: it meets every value */
+        return s == 1 ? bound - count : s == -1 ? count - bound : 0;
+    case ZYDIS_MNEMONIC_JB: break;
+    case ZYDIS_MNEMONIC_JBE: equal = true; break;
+    case ZYDIS_MNEMONIC_JL: sign = true; break;
+    case ZYDIS_MNEMONIC_JLE: sign = equal = true; break;
+    case ZYDIS_MNEMONIC_JNBE: up = false; break;
+    case ZYDIS_MNEMONIC_JNB: up = false; equal = true; break;
+    case ZYDIS_MNEMONIC_JNLE: up = false; sign = true; break;
+    case ZYDIS_MNEMONIC_JNL: up = false; sign = equal = true; break;
+    default: return 0;
+    }
+    const int64_t c = sign ? (int64_t)(int32_t)count : (int64_t)count, b = sign ? (int64_t)(int32_t)bound : (int64_t)bound;
+    const int64_t far = up ? b - c : c - b, by = up ? s : -s;
+    int64_t n = 1;                      /* (the test comes after the count) */
+    if (by < 0 ? far - by > 0 || (equal && far == by) : false) {
+        return 0;                       /* it goes away from the bound */
+    }
+    if (by > 0 && (far > 0 || (equal && far == 0))) {
+        n = equal ? far / by + 1 : (far + by - 1) / by;
+    }
+    const int64_t last = c + n * s;
+    if (last < (sign ? INT32_MIN : 0) || last > (sign ? INT32_MAX : (int64_t)UINT32_MAX) || n > UINT32_MAX) {
+        return 0;
+    }
+    return (uint32_t)n;
 }

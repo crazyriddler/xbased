@@ -14,6 +14,7 @@
 #include "hw/xbox/hle/vk/back.h"
 #include "hw/xbox/hle/vk/guest_ram.h"
 #include "hw/xbox/hle/vk/quirks.h"
+#include "native/core/devenv.h"
 
 /* ---- arena ------------------------------------------------------------------- */
 
@@ -353,10 +354,8 @@ static bool yuv_define(uint32_t id, const uint32_t h5[5], const HleResDesc *d)
     c->faces = 1;
     c->arena_off = off;
 #ifdef XBASED_DOZEN
-    c->arena_len = padded;
     c->row_align = pad ? 256 : 0;
 #else
-    c->arena_len = total;
 #endif
     return true;
 }
@@ -637,7 +636,7 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
     {   /* debug: XBASED_HLE_TEXDUMP=<id>, that texture's linear texels once */
         HLE_RUN_STATIC(int64_t, want, -2)
         if (want == -2) {
-            const char *e = getenv("XBASED_HLE_TEXDUMP");
+            const char *e = nc_devenv("XBASED_HLE_TEXDUMP");
             want = e ? atoll(e) : -1;
         }
         {   /* on demand: a new value of debug.xbased.texdump=<id>, its next upload */
@@ -676,10 +675,8 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
     c->faces = faces;
     c->arena_off = off;
 #ifdef XBASED_DOZEN
-    c->arena_len = padded;
     c->row_align = pad ? 256 : 0;
 #else
-    c->arena_len = total;
 #endif
     return true;
 }

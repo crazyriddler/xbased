@@ -43,6 +43,8 @@ int64_t hle_present_subframes_at(void);
  * of its own while the caller makes that frame (#831: the driver took 190 ms
  * for the swapchain). Nothing else presents meanwhile. */
 bool hle_present_prepare(HleWindow *win);
+/* Its shaders compiled ahead, beside the device's making (any thread, once) */
+void hle_present_warm(void);
 bool hle_present_begin(HleWindow *win, uint32_t *w, uint32_t *h);
 /* frame: the front frame, held until a newer one is taken; its size, false
  * when there is none yet. */
@@ -55,6 +57,9 @@ bool hle_present_frame(uint32_t *w, uint32_t *h);
  * resolution times it first (1, 2, 4; 0 none). key: what
  * hle_present_unchanged compares next. */
 void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, int down, uint64_t key);
+/* Whether the presents go by the display's vsyncs (a fixed rate the vblank is
+ * locked to), not as the frames come: what hle_present_end waits for. */
+void hle_present_by_vsync(bool on);
 /* Whether the 2D draws smooth (#582, shader/ff.h HLE_TEX_SMOOTH2D): always,
  * where the picture is scaled up bilinearly or by FSR, as of the last
  * present (no setting: it costs next to nothing). */
@@ -125,6 +130,8 @@ void hle_present_set_shift(float dx, float dy);
  * (-1 the window's left and top edges, 1 its right and bottom), the parts
  * overscan or the crop hide past its place included. The window's thread. */
 void hle_present_frame_rect(float r[4]);
+/* The half of it in sight each way (overscan and the crop hide the rest) */
+void hle_present_frame_clip(float *x, float *y);
 
 /* The overlay: the front end's interface composited over the picture by the
  * presenter itself (the in-game menu, the transitions, notices), so the
@@ -171,9 +178,6 @@ uint32_t hle_ov_tex_from_screen(uint32_t *w, uint32_t *h);
 /* The overlay of the refreshes from the next one (copied), flags HLE_OV_*;
  * nc 0: none. While one is set every refresh is drawn. */
 void hle_present_set_overlay(const HleOvVert *v, uint32_t nv, const HleOvCmd *c, uint32_t nc, uint32_t flags);
-/* Refreshes presented since the start (one went through: the window shows
- * the presenter's). */
-uint64_t hle_present_count(void);
 /* The overlay can be drawn (the presenter and its window up, its pipelines
  * made): on the window's thread. */
 bool hle_ov_ready(void);

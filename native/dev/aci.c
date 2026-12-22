@@ -12,6 +12,7 @@
  * and does not here.
  */
 #include "native/dev/dev.h"
+#include "native/core/devenv.h"
 #include "native/core/irq.h"
 #include "native/core/mmio.h"
 #include "native/core/vm.h"
@@ -503,7 +504,7 @@ void nc_dev_aci_init(struct NcVm *vm)
 {
     Aci *a = &g_aci;
     a->vm = vm;
-    g_trace = getenv("NC_TRACE_ACI") ? 200 : 0;
+    g_trace = nc_devenv("NC_TRACE_ACI") ? 200 : 0;
     pthread_mutex_init(&a->lock, NULL);
     g_made = true;
     mixer_reset(a);

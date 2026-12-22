@@ -1,5 +1,82 @@
 # xbased changelog
 
+## 1.4.6 (2026-12)
+
+### New
+- On Android, front ends can start a game directly (#843, #850).
+- Settings > Interface > Background has a third choice, Dark green, the
+  plain static background from before 1.4.0 (#862).
+- On Android, L3 and R3 can be two buttons of their own on the touch
+  controller instead of a double tap on the sticks. It's Stick clicks in
+  Settings > Controls (#854).
+- The update notice shows the percentage and a bar while it downloads
+  (#863).
+- Text fields have undo and redo, with Ctrl+Z and Ctrl+Shift+Z or Ctrl+Y
+  (#837).
+- On Android, custom graphics drivers work on Mali phones too.
+
+### Changes
+- The first time a game shows something new it stutters less. What draws
+  it while its shader builds is lighter and ready before the first game.
+- Steadier frame pacing on variable refresh rate displays, also when the
+  graphics card is near its limit.
+- On Android, games keep time with the phone's screen.
+- On Android, Mac and Linux ARM64, games play with their own sound mix
+  and effects, as on PC.
+- The window shows up right away and the dashboard's first picture comes
+  sooner (#831).
+- The dashboard needs less power, and so do games that keep the
+  processor waiting, like Unreal II. A handheld's battery lasts longer.
+- The games list keeps the covers of the whole library loaded, so they
+  don't come late when you scroll back (#838).
+- The Android icon fits every launcher's shape.
+
+### Fixes
+- Fireblade and Reign of Fire closed while the first mission loaded
+  (#221, #153).
+- Metal Slug 3 dropped to 30 fps in its busier scenes on slower computers
+  (#846).
+- In IndyCar Series a blurry copy of the track covered the road and the
+  walls (#803). Driver Parallel Lines had blurry buildings over the
+  streets and ground in the sky for the same reason (#704).
+- In Group S Challenge the harbour's water covered the road in Monaco and
+  the smoke came out in front of the car (#462).
+- In Thrillville models turned into spikes or weren't there (#217, #651).
+- In Silent Hill 2 the picture behind the pause menu shrank above 1x
+  (#167).
+- In Star Wars: Obi-Wan shadows left jagged marks on the characters (#49).
+- The intros of AFL Live 2003 couldn't be skipped. GTA III, Vice City and
+  Max Payne 2 wait for the controllers the same way (#194).
+- The black textures, missing text and invisible characters some Intel
+  graphics had with drivers from 2021 on should be gone. xbased no longer
+  uses the part of those drivers that caused them (#111, #333, #714, #745,
+  #762).
+- The black dots along the car's shadow in OutRun 2006 on some Intel
+  graphics should be gone too (#831).
+- Savestates of online games didn't load after clearing Xbox Live's
+  tickets in Insignia's Setup Assistant.
+- A savestate loaded from the menu could leave the game stopped once in a
+  while.
+- The dashboard stopped for a moment every second with some USB
+  controllers (#864).
+- The last picture of the boot animation came out stretched while the
+  game started (#860).
+- The in-game menu showed keyboard keys instead of the controller's
+  buttons as it closed (#839).
+- With the interface in 4:3, parts of the menus showed past its sides and
+  Android's touch controls were cut.
+- On Xbox Series, points like rain and glows weren't drawn in 1.4.5, and
+  sparks like Ninja Gaiden Black's were thinner than they should be
+  (#856).
+- On Xbox Series, Teenage Mutant Ninja Turtles had no backgrounds in its
+  menus (#849).
+- On Android, USB drives weren't listed in the file picker (#851).
+- On Android with Mali graphics, shapes stretched across the screen, like
+  the hint ring in Sonic Heroes, should be gone (#824).
+- On a Mac, Jet Set Radio Future, Conker and Fable could draw black
+  textures, and textures looked blurrier than they should on M1 to M4.
+- On a Mac, Far Cry stopped for a moment at each of its videos.
+
 ## 1.4.5 (2026-12)
 
 ### New

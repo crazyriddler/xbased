@@ -20,6 +20,10 @@ typedef struct LibGame {
     bool icon_tried;        /* the same, its icon */
     unsigned pic_asked[2];  /* library.c's: the last read asked for (icon, cover) */
     double pic_used[2];     /* library.c's: when last drawn (icon, cover), ui_time */
+    int pic_w[2], pic_h[2]; /* library.c's: the texture's size (0 none) */
+    int pic_src[2];         /* library.c's: the file's height (0 not read yet) */
+    int pic_ask_h[2];       /* library.c's: the height the last read was asked at (0 the file's) */
+    bool pic_none[2];       /* library.c's: the last read gave no picture */
     int64_t mtime;
     char orig[128];         /* renamed: the disc's own name; "" otherwise */
     bool hidden;            /* hidden from the Games screen (lib_show_hidden) */
@@ -59,6 +63,16 @@ const char *lib_publisher(const LibGame *g);
 /* Textures for the ones on screen (the UI's thread). */
 UiTex *lib_icon(LibGame *g);
 UiTex *lib_cover(LibGame *g);
+/* its cover made for a picture h high (the UI's units: made at the screen's
+ * pixels, not the file's), larger later if a larger one is asked */
+UiTex *lib_cover_fit(LibGame *g, float h);
+/* its cover being read (no picture yet, none found either) */
+bool lib_cover_wait(const LibGame *g);
+/* a game about to run: the covers and icons kept cut down to a few (those
+ * drawn last), the rest read again when the dashboard is back */
+void lib_pictures_trim(void);
+/* g's cover and icon let go (an entry that isn't the library's: the drive's) */
+void lib_pictures_drop(LibGame *g);
 /* Box art: g's (or every game's without one) fetched on a thread. */
 void lib_fetch_cover(LibGame *g);
 /* how the cover lib_fetch_cover asked for ended, once (0: not yet) */

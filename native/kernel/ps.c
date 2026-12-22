@@ -19,6 +19,7 @@
  *     PRCB at 0x28 starting with CurrentThread
  */
 #include <stdlib.h>
+#include "native/core/devenv.h"
 #include "native/kernel/kernel.h"
 
 #include <stdio.h>
@@ -392,7 +393,7 @@ static int g_quantum_over = -1;     /* debug: NC_QUANTUM_US=<us> for every threa
 static uint64_t quantum_ns(NcKernel *k)
 {
     if (g_quantum_over < 0) {
-        const char *e = getenv("NC_QUANTUM_US");
+        const char *e = nc_devenv("NC_QUANTUM_US");
         g_quantum_over = e ? atoi(e) : 0;
     }
     if (g_quantum_over > 0) {

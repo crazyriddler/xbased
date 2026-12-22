@@ -226,6 +226,13 @@ bool nc_hle_gpu_init(char *why, size_t n)
     return r == 0;
 }
 
+void nc_hle_warm(void)
+{
+    if (!g_active && !nc_hle_gpu_lost_why()) {
+        hle_back_warm();
+    }
+}
+
 const char *nc_hle_fatal(void)
 {
     return __atomic_load_n(&g_fatal[0], __ATOMIC_ACQUIRE) ? g_fatal : NULL;

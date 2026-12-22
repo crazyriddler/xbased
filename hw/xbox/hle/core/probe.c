@@ -5,6 +5,7 @@
 #include "hw/xbox/hle/hle.h"
 #include "hw/xbox/hle/core/probe.h"
 #include "hw/xbox/hle/prop.h"
+#include "native/core/devenv.h"
 
 #define MAX_PROBES 8
 
@@ -71,10 +72,10 @@ void hle_probe_hit(const HleCpu *c)
     HLE_RUN_STATIC(int, stack, -1)
     HLE_RUN_STATIC(uint32_t, word_va, 0)
     if (stack < 0) {
-        const char *e = getenv("XBASED_HLE_PROBE_STACK");
+        const char *e = nc_devenv("XBASED_HLE_PROBE_STACK");
         stack = e && atoi(e) > 0;
         /* debug: XBASED_HLE_PROBE_WORD=<va> (hex), that guest word with each hit */
-        e = getenv("XBASED_HLE_PROBE_WORD");
+        e = nc_devenv("XBASED_HLE_PROBE_WORD");
         word_va = e ? (uint32_t)strtoul(e, NULL, 16) : 0;
     }
     /* debug.xbased.probe, a new value: each probe logs its first hits again
@@ -122,7 +123,7 @@ void hle_probe_end(void)
 
 unsigned hle_probe_register(void)
 {
-    const char *e = getenv("XBASED_HLE_PROBE");
+    const char *e = nc_devenv("XBASED_HLE_PROBE");
     unsigned n = 0;
     memset(g_probe, 0, sizeof(g_probe));
     for (const char *p = e; p && *p && n < MAX_PROBES;) {

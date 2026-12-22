@@ -44,9 +44,6 @@ void nc_interp_destroy(NcInterp *ip);
 
 /* Exactly one guest instruction at f->rip (a REP string instruction whole). */
 enum NcInterpStatus nc_interp_step(NcInterp *ip, NcFrame *f);
-/* The decoded block at f->rip, to its end (no interrupt check at its start:
- * the caller's, as nc_cpu_run's in interp_backend.cpp). */
-enum NcInterpStatus nc_interp_run_block(NcInterp *ip, NcFrame *f);
 /* Block after block from f->rip until a system op, HLT, or *poll set at a
  * block's start (then NC_INTERP_NEXT, rip that block's). */
 enum NcInterpStatus nc_interp_run(NcInterp *ip, NcFrame *f, const uint32_t *poll);

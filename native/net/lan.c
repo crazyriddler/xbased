@@ -69,7 +69,6 @@ static struct {
     bool own_known;
     Station st[MACS];
     time_t hello;                       /* the last hello sent */
-    uint64_t flooded, unicast, dropped_own;
     unsigned send_logged;               /* sends that failed, logged (the first few) */
     uint32_t twin_told;                 /* twin(): the address logged */
 } g_lan = { .fd = -1 };
@@ -287,7 +286,6 @@ static void flood(const uint8_t *frame, size_t len)
             send_to(&s->at, frame, len);
         }
     }
-    g_lan.flooded++;
 }
 
 /* to the named peers; on a port of its own, to the networks too, at every
@@ -354,7 +352,6 @@ static void lan_input(const uint8_t *frame, size_t len)
     const Station *s = (frame[0] & 1) ? NULL : station(frame);
     if (s) {
         send_to(&s->at, frame, len);
-        g_lan.unicast++;
     } else {
         flood(frame, len);
     }
@@ -453,11 +450,9 @@ static void lan_poll(struct pollfd *fds, int n)
         const bool mine = g_lan.own_known && !memcmp(buf + 6, g_lan.own, 6);
         const bool local = loop || here(&from, mine);
         if (local && !loop && from.sin_port != g_lan.port) {
-            g_lan.dropped_own++;            /* a sibling's broadcast, back: its copy came on the loopback */
-            continue;
+            continue;                       /* a sibling's broadcast, back: its copy came on the loopback */
         }
-        if (mine) {
-            g_lan.dropped_own++;            /* our own broadcast, back */
+        if (mine) {                         /* our own broadcast, back */
             if (!local || from.sin_port != g_lan.port) {
                 twin(&from);
             }

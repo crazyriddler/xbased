@@ -17,6 +17,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "native/core/devenv.h"
 #include "native/core/nc.h"
 #include <stdint.h>
 #include <sys/random.h>
@@ -109,7 +110,7 @@ void nc_win_thread_priority(int level)
  * service (no affinity there); XBASED_CPU_PIN=0 leaves it as it is */
 void nc_win_thread_fastest(void)
 {
-    const char *e = getenv("XBASED_CPU_PIN");
+    const char *e = nc_devenv("XBASED_CPU_PIN");
     if (e && !strcmp(e, "0")) {
         return;
     }
@@ -120,7 +121,7 @@ void nc_win_thread_fastest(void)
 #elif defined(__aarch64__)
 void nc_win_thread_fastest(void)
 {
-    const char *e = getenv("XBASED_CPU_PIN");
+    const char *e = nc_devenv("XBASED_CPU_PIN");
     if (e && !strcmp(e, "0")) {
         return;
     }
@@ -166,8 +167,12 @@ void nc_win_thread_fastest(void)
             snprintf(list + at, sizeof(list) - at, "%s%d", at ? "," : "", c);
         }
     }
-    if (nfast < 2) {
-        nc_log("xbased-app", "cpu: one core faster than the rest (%s): the scheduler's choice", list);
+    /* (two fast cores, as many mid-range phones have beside six slow ones:
+     * the game's CPU, the renderer and the sound all put on them waited for
+     * each other) */
+    if (nfast < 3) {
+        nc_log("xbased-app", "cpu: %d core%s faster than the rest (%s): the scheduler's choice", nfast,
+               nfast == 1 ? "" : "s", list);
         return;
     }
     if (sched_setaffinity(0, sizeof(fast), &fast) == 0) {

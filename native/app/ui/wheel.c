@@ -157,10 +157,46 @@ static void rest_read(Wheel *w)
     nc_log("xbased-app", "%s", line);
 }
 
+/* The devices that aren't opened again: the ones looked at and not wanted,
+ * and those that failed three times. The dashboard looks for new ones once a
+ * second, and an open and close can take 60 ms: a gamepad on USB with a
+ * second device of buttons alone had it stop for a moment every second
+ * (#864). SDL gives a device plugged in again another id. */
+#define NO_OPEN 32
+static struct {
+    SDL_JoystickID id;
+    int left;
+} g_no[NO_OPEN];
+static unsigned g_no_next;
+
+bool wh_may_open(SDL_JoystickID id)
+{
+    for (int i = 0; i < NO_OPEN; i++) {
+        if (g_no[i].id == id) {
+            return g_no[i].left > 0;
+        }
+    }
+    return true;
+}
+
+void wh_not_opened(SDL_JoystickID id, bool unwanted)
+{
+    int i = 0;
+    while (i < NO_OPEN && g_no[i].id != id) {
+        i++;
+    }
+    if (i == NO_OPEN) {
+        i = (int)(g_no_next++ % NO_OPEN);
+        g_no[i].id = id;
+        g_no[i].left = 3;
+    }
+    g_no[i].left = unwanted ? 0 : g_no[i].left - 1;
+}
+
 /* id opened among the other controllers if it is one and isn't yet */
 static void extra_open(SDL_JoystickID id)
 {
-    if (SDL_IsGamepad(id)) {
+    if (SDL_IsGamepad(id) || !wh_may_open(id)) {
         return;
     }
     for (int k = 0; k < WH_MAX; k++) {
@@ -174,9 +210,12 @@ static void extra_open(SDL_JoystickID id)
             continue;
         }
         w->j = SDL_OpenJoystick(id);
-        if (w->j && SDL_GetNumJoystickAxes(w->j) < 1) {
+        if (!w->j) {
+            wh_not_opened(id, false);
+        } else if (SDL_GetNumJoystickAxes(w->j) < 1) {
             SDL_CloseJoystick(w->j);    /* (buttons alone: no pedals) */
             w->j = NULL;
+            wh_not_opened(id, true);
         }
         if (w->j) {
             w->id = id;
@@ -220,7 +259,7 @@ bool wh_sync(void)
             extra_open(ids[i]);
             continue;
         }
-        bool open = false;
+        bool open = !wh_may_open(ids[i]);
         for (int k = 0; k < WH_MAX && !open; k++) {
             open = g_wh[k].j && g_wh[k].id == ids[i];
         }
@@ -229,6 +268,7 @@ bool wh_sync(void)
             if (!w->j) {
                 w->j = SDL_OpenJoystick(ids[i]);
                 if (!w->j) {
+                    wh_not_opened(ids[i], false);
                     break;
                 }
                 w->id = ids[i];

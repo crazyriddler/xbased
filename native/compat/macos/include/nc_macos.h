@@ -141,23 +141,6 @@ static inline int nc_socket(int domain, int type, int proto)
 #define socket(d, t, p) nc_socket((d), (t), (p))
 #endif
 
-static inline int nc_pipe2(int fd[2], int flags)
-{
-    if (pipe(fd) != 0) {
-        return -1;
-    }
-    for (int i = 0; i < 2; i++) {
-        if (flags & O_CLOEXEC) {
-            fcntl(fd[i], F_SETFD, FD_CLOEXEC);
-        }
-        if (flags & O_NONBLOCK) {
-            fcntl(fd[i], F_SETFL, fcntl(fd[i], F_GETFL) | O_NONBLOCK);
-        }
-    }
-    return 0;
-}
-#define pipe2(fd, f) nc_pipe2((fd), (f))
-
 /* a place asked of mmap without taking another mapping's: Darwin's hint
  * gives another place instead, which the callers check */
 #ifndef MAP_FIXED_NOREPLACE

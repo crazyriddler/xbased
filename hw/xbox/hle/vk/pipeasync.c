@@ -19,6 +19,7 @@
 #include "hw/xbox/hle/vk/pipeasync.h"
 #include "hw/xbox/hle/vk/vkdev.h"
 
+#include "native/core/devenv.h"
 #include "native/core/props.h"
 #include "native/core/debugopts.h"
 #include "hw/xbox/hle/prop.h"
@@ -109,7 +110,7 @@ static struct {
 /* -1 unset, else the value of XBASED_HLE_<env> or debug.xbased.<prop> (0 / 1) */
 static int debug_switch(const char *env, const char *ini, const char *prop)
 {
-    const char *e = getenv(env);
+    const char *e = nc_devenv(env);
     if (e && *e) {
         return atoi(e) != 0;
     }
@@ -144,6 +145,16 @@ void hle_pipe_no_interpreters(void)
     g_no_interp = true;
 }
 
+/* A device whose builds are slow, one after another (HLE_QUIRK_NO_INTERP, a
+ * phone that would build the interpreters whole): the draws of a new shader
+ * don't wait either */
+static bool g_no_wait;
+
+void hle_pipe_no_waits(void)
+{
+    g_no_wait = true;
+}
+
 /* Interpreters built whole (no pipeline libraries): the workers build the
  * draws' own pipelines, the interpreters draw a key meanwhile where theirs
  * for its state is built, else it waits as without them (draw.c) */
@@ -175,6 +186,7 @@ void hle_pipe_init(size_t key_size, HlePipeBuildFn build, const char *variant)
 void hle_pipe_title_reset(void)
 {
     g_no_interp = false;
+    g_no_wait = false;
     g_whole_interp = false;
     g_pa.async = false;
 }
@@ -250,10 +262,15 @@ unsigned hle_pipe_build_threads(bool in_game, unsigned least)
     static long ncpu, forced = -1;
     if (!ncpu) {
         ncpu = MAX(sysconf(_SC_NPROCESSORS_ONLN), 1L);
-        const char *e = getenv("XBASED_HLE_BUILD_THREADS");
+        const char *e = nc_devenv("XBASED_HLE_BUILD_THREADS");
         forced = e && *e ? atol(e) : 0;
     }
-    const long n = forced > 0 ? forced : in_game ? ncpu - 2 : ncpu;
+    long n = forced > 0 ? forced : in_game ? ncpu - 2 : ncpu;
+#ifdef __ANDROID__
+    /* (a phone's 8 cores are 2 to 4 fast ones, which the emulation has, and its
+     * heat takes the clocks down) */
+    n = forced > 0 ? n : in_game ? MIN(n, g_no_wait ? 2 : 4) : MIN(n, 6);
+#endif
     return (unsigned)MIN(MAX(n, (long)least), (long)HLE_BUILD_THREADS_MAX);
 }
 
@@ -356,7 +373,7 @@ uint32_t hle_pipe_inflight(void)
 
 bool hle_pipe_wait_on(void)
 {
-    return g_pa.async && g_pa.opt_hybrid && (g_no_interp || g_whole_interp);
+    return g_pa.async && g_pa.opt_hybrid && !g_no_wait && (g_no_interp || g_whole_interp);
 }
 
 /* Spun, not slept: a wait's timeout ends on the scheduler's tick, 15.6 ms on

@@ -21,6 +21,8 @@
 /* xbased native core: the device on the core's MMIO window (0xFE800000) and
  * interrupt line 5, its frame thread, and its settings. */
 
+#include "native/core/devenv.h"
+#include "native/core/waitline.h"
 #include "native/dev/apu/apu_int.h"
 #include "native/core/mmio.h"
 #include "native/core/vm.h"
@@ -513,7 +515,7 @@ static void se_frame(MCPXAPUState *d)
 static int getenv_int_clamped(const char *name, int min_value, int max_value,
                               int fallback)
 {
-    const char *value = getenv(name);
+    const char *value = nc_devenv(name);
     if (!value || value[0] == '\0') {
         return fallback;
     }
@@ -567,7 +569,7 @@ static void monitor_fit(MCPXAPUState *d, int drain_bytes)
 
 static void monitor_init(MCPXAPUState *d)
 {
-    const char *st = getenv("XBASED_APU_STATS");
+    const char *st = nc_devenv("XBASED_APU_STATS");
     if (!st) {
         st = nc_debug_get("audiostats");    /* the ini's debug.audiostats (#794) */
     }
@@ -837,7 +839,7 @@ void nc_dev_apu_init(NcVm *vm)
     mcpx_apu_reset(d);
 
     apu_thread_start(&d->apu_thread, "apu.frame", mcpx_apu_frame_thread, d, true);
-    if (getenv("NC_TRACE_APU")) {
+    if (nc_devenv("NC_TRACE_APU")) {
         apu_thread_start(&g_trace_thread, "apu.trace", apu_trace_thread, d, true);
         g_trace_on = true;
     }
@@ -905,33 +907,25 @@ void nc_dev_apu_spin_wait(const uint32_t *word)
 {
     mcpx_apu_spin_wait(); /* GP frames run to completion meanwhile */
 #if defined(__aarch64__)
-    /* WFE on the word: the APU thread's store clears the exclusive monitor
-     * (the event stream bounds each wait otherwise). LDAXR wants the word
-     * aligned (a title's may not be): the plain wait then. */
     if ((uintptr_t)word & 3) {
+        /* (LDAXR wants the word aligned, a title's may not be) */
         for (int i = 0; i < 1000 && __atomic_load_n(word, __ATOMIC_ACQUIRE); i++) {
             usleep(1);
         }
         return;
     }
-    uint64_t f, t0, t;
-    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
-    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t0));
-    for (;;) {
-        uint32_t v;
-        __asm__ volatile("ldaxr %w0, [%1]" : "=r"(v) : "r"(word) : "memory");
-        if (!v) {
-            break;
-        }
-        __asm__ volatile("wfe" ::: "memory");
-        __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t));
-        if (t - t0 > f / 1000) {
-            break;
-        }
-    }
-#else
-    for (int i = 0; i < 1000 && __atomic_load_n(word, __ATOMIC_ACQUIRE); i++) {
-        usleep(1);
-    }
 #endif
+    /* The word's line watched for a millisecond at most, then the title looks
+     * again itself, its interrupts let in: a sleep here is half a millisecond
+     * at least on Windows, and a thousand of them held the CPU for as long as
+     * half a second when the APU's frames stood still. */
+    struct timespec t0, t;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    for (uint32_t v; (v = __atomic_load_n(word, __ATOMIC_ACQUIRE)) != 0;) {
+        nc_wait_line(word, v);
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        if ((t.tv_sec - t0.tv_sec) * 1000000000ll + (t.tv_nsec - t0.tv_nsec) > 1000000) {
+            break;
+        }
+    }
 }

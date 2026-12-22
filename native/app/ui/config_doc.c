@@ -102,9 +102,11 @@ static const CfgDoc k_docs[] = {
     {"touch", "Touch controller: auto (in the games and the menus), game (the games only), menus (the menus only) or off; "
               "it goes away while a controller is connected, unless a player is set to it (pad.p1=touch)"},
     {"gpu.driver", "GPU driver: system (the phone's own) or the folder of one installed from Settings, "
-                   "Graphics (Adreno GPUs only; xbased.ini only, read as xbased starts; the phone's own when it "
+                   "Graphics (Adreno and Mali GPUs; xbased.ini only, read as xbased starts; the phone's own when it "
                    "can't start)"},
     {"touch.opacity", "Touch controller opacity: percent 10 to 100"},
+    {"touch.sticks", "The touch controller's stick clicks: tap (a stick tapped twice and held) or buttons (L3 and R3 on the screen, "
+                     "moved and sized in the editor; the sticks no longer click)"},
     {"touch.vibrate", "The device's vibration with player 1's rumble: 1 while the touch controller plays, always (with any controller too), 0 off"},
     {"android.refresh", "Screen refresh rate: auto (the fastest multiple of 60 Hz) or system (as the phone sets it), from the next start"},
     {"android.sustained", "Steady performance: 1 keeps the clocks the phone can hold for long (where it offers it), from the next start"},
@@ -147,7 +149,7 @@ static const CfgDoc k_docs[] = {
     {"xcheat", "A cheat file and its options switched on: <file>|<a 1 or 0 for each option>"},
     /* interface and library */
     {"ui.lang", "Interface language: auto (the system's), en, es, fr, de, it, pt, ru, pl, ja, zh or ko"},
-    {"ui.anim", "Animated background: 1 on, 0 off"},
+    {"ui.anim", "Background: 1 animated, 0 the same without moving, 2 plain dark green"},
     {"ui.fx", "Transitions in and out of games: 1 on, 0 off"},
     {"ui.43", "Interface in 4:3: 1 keeps the menus in a centered 4:3 area"},
     {"ui.sounds", "Interface sounds: 1 on, 0 off"},

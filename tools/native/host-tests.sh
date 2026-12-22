@@ -94,6 +94,9 @@ build xc_test -I. tests/native/xc/xc_test.c native/kernel/xc_crypto.c
 build case_test -I. tests/native/rtl/case_test.c
 build debugopts_test -I. tests/native/core/debugopts_test.c native/core/debugopts.c
 build glib_test -Inative/compat/glib tests/native/compat/glib_test.c native/compat/glib/glib.c -lpthread
+# the translators' delay loops
+build spin_test -g -fsanitize=address -I. -DZYDIS_STATIC_BUILD -DZYCORE_STATIC_BUILD "-I$DEPS/zydis/include" "-I$DEPS/zydis/src" "-I$DEPS/zydis/dependencies/zycore/include" \
+  tests/native/cpu/spin_test.c native/cpu/spin.c "$DEPS"/zydis/src/*.c "$DEPS"/zydis/dependencies/zycore/src/*.c
 # the disc reader's directory walk on damaged and crafted tables, under the address sanitizer
 if [ "$PLAT" = win ]; then
   build xdvdfs_test -g -fsanitize=address -D_GNU_SOURCE -DWIN32_LEAN_AND_MEAN -DNOMINMAX -D_WIN32_WINNT=0x0A00     -I. -Inative/compat/win/include -include nc_win_posix.h tests/native/disc/xdvdfs_test.c tests/native/stubs.c native/core/xdvdfs.c native/core/cci_image.c     native/compat/win/win.c -lws2_32 -liphlpapi -lwinmm -lbcrypt -lsynchronization -lpthread

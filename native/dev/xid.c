@@ -20,6 +20,7 @@
  * it from a file (a long script).
  */
 #include "native/dev/usb.h"
+#include "native/core/devenv.h"
 #include "native/core/irq.h"
 #include "hw/xbox/hle/vk/back.h"
 
@@ -166,7 +167,7 @@ static bool script_button(const char *name, size_t n, ScriptStep *st)
 
 static void script_load(void)
 {
-    const char *s = getenv("NC_PAD_SCRIPT");
+    const char *s = nc_devenv("NC_PAD_SCRIPT");
     if (!s || g_nscript) {
         return;
     }

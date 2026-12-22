@@ -2,6 +2,7 @@
  * xbased native core — guest memory.
  */
 #include <stdio.h>
+#include "native/core/devenv.h"
 #include "native/core/vm.h"
 
 #include <dlfcn.h>
@@ -243,7 +244,7 @@ static bool grp_init(NcVm *vm)
 {
     const long hp = sysconf(_SC_PAGESIZE);
     unsigned grp = hp > (long)NC_PAGE ? (unsigned)(hp / NC_PAGE) : 1;
-    const char *t = getenv("XBASED_PAGEGROUP");
+    const char *t = nc_devenv("XBASED_PAGEGROUP");
     if (grp == 1 && t && (atoi(t) == 4 || atoi(t) == 16)) {
         grp = (unsigned)atoi(t);
     }
@@ -508,8 +509,6 @@ uint32_t nc_vm_alloc_phys_va(NcVm *vm, uint32_t va, uint32_t len, uint32_t *piec
 }
 #endif
 
-#define NC_GUARD (64u * 1024u)
-
 #ifdef _WIN32
 /* core/vm_win.cpp: the host side on Windows (the guest at address 0) */
 bool nc_vmos_init(NcVm *vm, uint32_t backing, uint32_t mirror, uint32_t shadow_base, uint32_t shadow_size);
@@ -589,7 +588,7 @@ static bool reserve_guest(NcVm *vm)
      * it (kept empty, as below): Android's runtime has its heap low, macOS
      * its zero page. The translator and the interpreter add the base to
      * every guest address. XBASED_MEMBASE=high (tests): elsewhere anyway. */
-    const char *mb = getenv("XBASED_MEMBASE");
+    const char *mb = nc_devenv("XBASED_MEMBASE");
     void *r = MAP_FAILED;
     if (!mb || strcmp(mb, "high") != 0) {
         vm->reservation_len = (1ull << 32) - 0x10000;

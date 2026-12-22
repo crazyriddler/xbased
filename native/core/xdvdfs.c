@@ -93,6 +93,14 @@ static bool image_read(int fd, void *buf, size_t len, uint64_t off)
             memset(p, 0, len);
             return true;
         }
+        if (errno == EFAULT) {
+            /* no failure of the image's: the system won't write into the
+             * guest's page (one it shares with a protected one, on hosts
+             * whose pages hold several of the guest's), at any try. The
+             * caller reads it another way (io.c read_run_again), 80 ms
+             * sooner (#840). */
+            return false;
+        }
         if (++tries > 4) {
             nc_log("xbased-native", "disc: reading %zu bytes at +0x%llx failed: %s", len, (unsigned long long)off,
                    strerror(errno));

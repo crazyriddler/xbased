@@ -20,6 +20,7 @@
 #include "hw/xbox/hle/hle.h"
 #include "hw/xbox/hle/vk/vkdev.h"
 
+#include "native/core/devenv.h"
 #include "native/core/props.h"
 #include "hw/xbox/hle/prop.h"
 
@@ -161,7 +162,7 @@ void hle_batch_stats(uint64_t *batches, uint64_t *merged)
 
 static bool batch_wanted(void)
 {
-    const char *e = getenv("XBASED_HLE_BATCH");
+    const char *e = nc_devenv("XBASED_HLE_BATCH");
     if (e) {
         return atoi(e) != 0;
     }

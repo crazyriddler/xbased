@@ -53,6 +53,12 @@ void ui_begin(void);
  * "ui43"); ui_ox: that area's left edge in window pixels (0: the window). */
 void ui_set_frame43(bool on);
 int ui_ox(void);
+/* Drawing over the whole window until ui_whole_end, the 4:3 area's sides
+ * too: ui_w() and the coordinates the window's (the touch screen's
+ * controller, which the 4:3 area doesn't squeeze). Everything else is kept
+ * inside the 4:3 area. */
+void ui_whole_begin(void);
+void ui_whole_end(void);
 void ui_end(void);
 /* The overlay's frame drawn so far set as the presenter's, without
  * presenting (the window's loop presents); cover: it draws the whole
@@ -109,6 +115,10 @@ void ui_texture_size(const UiTex *t, float *w, float *h);
 /* A texture over the whole window (the 4:3 area's sides too), its colour
  * modulated by c; ui_fill_grad: a gradient over it. */
 void ui_fill(UiTex *t, UiColor c);
+/* A picture where the window had it: r its corners and cx, cy the half of the
+ * window it is seen in, as hle_present_frame_rect and _clip give them; the
+ * rest of the window black, both as opaque as c. */
+void ui_fill_at(UiTex *t, const float r[4], float cx, float cy, UiColor c);
 void ui_fill_grad(UiColor top, UiColor bottom);
 /* The game's picture under the overlay, as the window would show it, or
  * that blurred (overlay only, while covering: NULL otherwise). */
@@ -131,8 +141,9 @@ void ui_fx_shatter(UiTex *t, float k);
 void ui_fx_flash_in(UiTex *t, float k, UiColor from);
 
 /* The console's animated backdrop: green smoke and rising specks of light
- * on black. */
-void ui_backdrop(float intensity);
+ * on black; one still moment of it; or a plain dark green (#862). */
+enum { UI_BG_STILL, UI_BG_MOVING, UI_BG_DARK };
+void ui_backdrop(int kind);
 /* The dashboard's orb (its centre and size). */
 void ui_orb(float cx, float cy, float r, float pulse);
 

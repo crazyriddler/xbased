@@ -9,6 +9,7 @@
 #include "native/kernel/kernel.h"
 #include "native/arcade/chihiro.h"
 #include "native/arcade/jvs.h"
+#include "native/core/devenv.h"
 #include "native/core/xbe_load.h"
 #include "native/core/xdvdfs.h"
 #include "native/dev/dev.h"
@@ -693,7 +694,7 @@ static int g_nv_no_sections = -1;       /* debug: NC_NV_NO_SECTIONS=1, XC_MAX_OS
 static const NvSetting *nv_find(uint32_t index)
 {
     if (g_nv_no_sections < 0) {
-        g_nv_no_sections = getenv("NC_NV_NO_SECTIONS") != NULL;
+        g_nv_no_sections = nc_devenv("NC_NV_NO_SECTIONS") != NULL;
     }
     if (g_nv_no_sections && (index == XC_MAX_OS || index == XC_MAX_FACTORY)) {
         return NULL;

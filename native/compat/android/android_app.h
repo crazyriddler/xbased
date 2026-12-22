@@ -26,6 +26,10 @@ bool nc_android_bool_arg(const char *method, const char *arg);
  * redirects followed), by the system's HTTP: Android has no curl. accept:
  * an Accept header, or NULL. */
 bool nc_android_fetch(const char *url, const char *to, int max_s, const char *accept);
+/* The game another app (a front end) asked for while xbased runs (#843):
+ * its path into buf, true; take: it's forgotten, else it stays for the next
+ * call. The window's thread's; the activity asked four times a second. */
+bool nc_android_game_asked(char *buf, size_t n, bool take);
 /* the APK at path (in xbasedSharedDir) handed to the system's installer */
 bool nc_android_install_apk(const char *path);
 /* a file shared with another app the user picks (the log) */

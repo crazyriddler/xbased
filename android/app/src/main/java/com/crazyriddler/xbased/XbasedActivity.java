@@ -42,6 +42,13 @@ import java.util.concurrent.TimeUnit;
  *  dashboard and every game in this one process (compat/android/android_app.c:
  *  exitApp). */
 public class XbasedActivity extends SDLActivity {
+    /** XbasedSetup's: the path of the game another app asked for (this
+     *  activity isn't exported: no other app's intent comes here) */
+    static final String GAME = "game";
+
+    /** the one asked for while xbased runs, until native takes it (takeGame) */
+    private String asked;
+
     /** a game's system link: the Wi-Fi lets broadcasts and multicasts in */
     private WifiManager.MulticastLock multicast;
 
@@ -63,6 +70,31 @@ public class XbasedActivity extends SDLActivity {
         } catch (RuntimeException e) {
             multicast = null;
         }
+    }
+
+    /** main's arguments: the game another app started xbased with */
+    @Override
+    protected String[] getArguments() {
+        final String g = getIntent() != null ? getIntent().getStringExtra(GAME) : null;
+        return g != null ? new String[] {g} : new String[0];
+    }
+
+    @Override
+    protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        final String g = i.getStringExtra(GAME);
+        if (g != null) {
+            synchronized (this) {
+                asked = g;
+            }
+        }
+    }
+
+    /** native (android_app.c): the game asked for while xbased runs, once; null none */
+    public synchronized String takeGame() {
+        final String g = asked;
+        asked = null;
+        return g;
     }
 
     @Override
@@ -372,6 +404,15 @@ public class XbasedActivity extends SDLActivity {
                                               : v.getUuid() != null && p.startsWith("/storage/" + v.getUuid() + "/"))) {
                         dir = p.substring(0, i);
                         mine = p;
+                    }
+                }
+                if (v.getUuid() != null && (dir == null || !new File(dir).canRead())) {
+                    /* a USB drive most devices don't show to apps in /storage (no folder told, or
+                     * one that can't be read): its own mount, which Android 11 and newer open to
+                     * the apps with the access to all files (#851) */
+                    final File usb = new File("/mnt/media_rw/" + v.getUuid());
+                    if (usb.canRead()) {
+                        dir = usb.getPath();
                     }
                 }
                 if (dir != null) {

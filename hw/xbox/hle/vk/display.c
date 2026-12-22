@@ -23,6 +23,9 @@ typedef struct HleDispSlot {
     uint32_t swap_id;
     uint64_t value;
     uint64_t due_ns;            /* when it is due on screen (hle_disp_present_at; 0: as it comes) */
+    int64_t front_ns;           /* when it was made front (0: not yet), */
+    bool timed;                 /* ... and its GPU's end counted against that (gpu_ended) */
+    bool early;                 /* the presenter's before its flip (hle_disp_end_write) */
 } HleDispSlot;
 
 static struct {
@@ -37,7 +40,58 @@ static struct {
     uint32_t want;              /* ... the latest swap presented before it was written */
     uint64_t want_due;          /* ... and when it is due */
     uint32_t fronts;            /* frames made front so far (hle_disp_wait_front) */
+    unsigned behind;            /* frames in a row the GPU ended after their flip (gpu_ended), */
+    int64_t behind_ns;          /* ... at least this long after it (0: not looked at) */
 } g_disp;
+
+/* ---- the GPU behind the flips ----
+ * A frame goes to the display as the guest flips it, and the presenter's
+ * pass over it is queued there and then. With the GPU done with each frame
+ * by then, or some way before the next one's draws, that is right. A GPU
+ * near its limit ends a frame 5 to 15 ms after its flip, the guest has
+ * pushed part of the next one meanwhile, and the pass, and the present after
+ * it, queued behind whatever part that was: Dead or Alive 2 Ultimate at 8x on
+ * a Radeon 890M flipped every 16.7 ms, its GPU ended every frame 12.5 ms
+ * later to half a millisecond, and the pictures went on screen 3 to 5 ms off
+ * their beat on average, some 20. Once EARLY_AFTER frames in a row ended
+ * after their flip, the presenter takes each as soon as its copy is
+ * submitted, right behind it on the queue, and it shows when the GPU is done
+ * with it: after its flip still, and as even as the GPU is. How long after
+ * its flip counts is the presenter's to say (hle_disp_early_after), and the
+ * first frame under half of that takes it back to the flips. */
+#define EARLY_AFTER 8
+
+static bool early_now(void)
+{
+    return g_disp.behind >= EARLY_AFTER && g_disp.behind_ns;
+}
+
+/* The slot the presenter takes: the front one, or a later one that is its
+ * already. Under the lock; NULL: none. */
+static HleDispSlot *shown_slot(void)
+{
+    HleDispSlot *f = NULL;
+    for (int i = 0; i < HLE_DISP_SLOTS; i++) {
+        HleDispSlot *s = &g_disp.s[i];
+        if (s->img && s->written && (s->state == SLOT_FRONT || (s->early && s->state != SLOT_FREE)) &&
+            (!f || s->swap_id > f->swap_id)) {
+            f = s;
+        }
+    }
+    return f;
+}
+
+/* Slot s's frame off the GPU at now (0: still on it as the slot is written
+ * again): how long after its flip. Under the lock. */
+static void gpu_ended(HleDispSlot *s, int64_t now)
+{
+    if (s->timed) {
+        return;
+    }
+    s->timed = true;
+    const int64_t least = g_disp.behind >= EARLY_AFTER ? g_disp.behind_ns / 2 : g_disp.behind_ns;
+    g_disp.behind = !now || (s->front_ns && now - s->front_ns >= least) ? g_disp.behind + 1 : 0;
+}
 
 static void slot_free_vk(HleDispSlot *s)
 {
@@ -157,7 +211,10 @@ void hle_disp_run_end(void)
         } else {
             s->state = SLOT_FREE;
         }
+        s->early = false;
+        s->timed = true;
     }
+    g_disp.behind = 0;
     g_disp.present_late = false;
     g_disp.want = 0;
     g_disp.want_due = 0;
@@ -183,7 +240,10 @@ void hle_disp_blank(void)
         s->written = false;
         s->swap_id = 0;
         s->due_ns = 0;
+        s->early = false;
+        s->timed = true;
     }
+    g_disp.behind = 0;
     g_disp.gen++;
     g_disp.present_late = false;
     g_disp.want = 0;
@@ -237,8 +297,9 @@ static void to_front(int i, uint32_t swap_id)
         }
     }
     g_disp.s[i].state = SLOT_FRONT;
+    g_disp.s[i].front_ns = hle_now_ns();
     g_disp.st.presented++;
-    if (g_disp.s[i].written) {
+    if (g_disp.s[i].written && !g_disp.s[i].early) {
         g_disp.fronts++;
         hle_cond_broadcast(&g_disp.cond);   /* a presenter waiting for it (hle_disp_wait_front) */
     }
@@ -304,10 +365,13 @@ int hle_disp_begin_write(uint32_t swap_id, uint64_t value)
         HleDispSlot *s = &g_disp.s[pick];
         s->state = SLOT_PENDING;          /* reserved: nobody else picks it */
         s->written = false;
+        gpu_ended(s, 0);
         s->swap_id = swap_id;
         hle_hitch_frame(swap_id, HLE_FR_WRITE);
         s->value = value;
         s->due_ns = 0;
+        s->front_ns = 0;
+        s->timed = s->early = false;
         g_disp.st.written++;
         if (g_disp.present_late && swap_id <= g_disp.want) {
             s->due_ns = swap_id == g_disp.want ? g_disp.want_due : 0;
@@ -326,7 +390,8 @@ void hle_disp_end_write(int slot)
     hle_mutex_lock(&g_disp.lock);
     HleDispSlot *s = &g_disp.s[slot];
     s->written = true;
-    if (s->state == SLOT_FRONT) {
+    s->early = s->state == SLOT_PENDING && early_now();
+    if (s->state == SLOT_FRONT || s->early) {
         g_disp.fronts++;                  /* presented while it was written: shown now */
         hle_cond_broadcast(&g_disp.cond);
     }
@@ -339,7 +404,11 @@ void hle_disp_on_complete(uint64_t completed)
         return;
     }
     hle_mutex_lock(&g_disp.lock);
+    const int64_t now = hle_now_ns();
     for (int i = 0; i < HLE_DISP_SLOTS; i++) {
+        if (g_disp.s[i].img && g_disp.s[i].value <= completed) {
+            gpu_ended(&g_disp.s[i], now);
+        }
         if (g_disp.s[i].state == SLOT_PENDING && g_disp.s[i].value <= completed) {
             g_disp.s[i].state = SLOT_READY;
             hle_hitch_frame(g_disp.s[i].swap_id, HLE_FR_READY);
@@ -394,20 +463,17 @@ bool hle_disp_acquire(HleDispFrame *f)
         return false;
     }
     hle_mutex_lock(&g_disp.lock);
-    for (int i = 0; i < HLE_DISP_SLOTS; i++) {
-        HleDispSlot *s = &g_disp.s[i];
-        if (s->state == SLOT_FRONT && s->img && s->written) {
-            HLE_RUN_STATIC(uint32_t, s_last_shown, 0)
-            if (s->swap_id != s_last_shown) {
-                s_last_shown = s->swap_id;
-                shown = s_last_shown;
-            }
-            s->held = true;
-            *f = (HleDispFrame){ i, g_disp.gen, s->swap_id, g_disp.w, g_disp.h, s->value, s->img, s->view,
-                                 s->due_ns };
-            found = true;
-            break;
+    HleDispSlot *s = shown_slot();
+    if (s) {
+        HLE_RUN_STATIC(uint32_t, s_last_shown, 0)
+        if (s->swap_id != s_last_shown) {
+            s_last_shown = s->swap_id;
+            shown = s_last_shown;
         }
+        s->held = true;
+        *f = (HleDispFrame){ (int)(s - g_disp.s), g_disp.gen, s->swap_id, g_disp.w, g_disp.h, s->value, s->img,
+                             s->view, s->due_ns };
+        found = true;
     }
     hle_mutex_unlock(&g_disp.lock);
     if (shown) {
@@ -422,6 +488,24 @@ void hle_disp_release(int slot)
     g_disp.s[slot].held = false;
     hle_cond_broadcast(&g_disp.cond);
     hle_mutex_unlock(&g_disp.lock);
+}
+
+void hle_disp_early_after(int64_t ns)
+{
+    HLE_RUN_STATIC(bool, s_on, false)
+    HLE_RUN_STATIC(unsigned, s_told, 0)
+    if (!hle_atomic_load_acquire(&g_disp.inited)) {
+        return;
+    }
+    hle_mutex_lock(&g_disp.lock);
+    g_disp.behind_ns = ns;
+    const bool on = early_now(), turned = on != s_on;
+    s_on = on;
+    hle_mutex_unlock(&g_disp.lock);
+    if (turned && s_told++ < 8) {
+        hle_log("xbased-hle-back", "present: %s", on ? "the GPU ends each frame well after its flip: shown as it's "
+                "done, queued behind it at once" : "frames go out as they are flipped");
+    }
 }
 
 HleDispStats hle_disp_stats(void)
@@ -500,13 +584,11 @@ bool hle_disp_front(uint32_t *gen, uint32_t *swap_id)
         return false;
     }
     hle_mutex_lock(&g_disp.lock);
-    for (int i = 0; i < HLE_DISP_SLOTS && !found; i++) {
-        const HleDispSlot *s = &g_disp.s[i];
-        if (s->state == SLOT_FRONT && s->img && s->written) {
-            *gen = g_disp.gen;
-            *swap_id = s->swap_id;
-            found = true;
-        }
+    const HleDispSlot *s = shown_slot();
+    if (s) {
+        *gen = g_disp.gen;
+        *swap_id = s->swap_id;
+        found = true;
     }
     hle_mutex_unlock(&g_disp.lock);
     return found;

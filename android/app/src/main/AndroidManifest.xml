@@ -28,6 +28,7 @@
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"
+        android:appCategory="game"
         android:requestLegacyExternalStorage="true"
         android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen"
         android:enableOnBackInvokedCallback="false"
@@ -40,6 +41,33 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- a game from another app: a front end, a file manager's Open
+                 with (XbasedGame reads it) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <!-- (pathPattern stops at the first dot: names with dots of their own too) -->
+                <data android:pathPattern=".*\\.iso" />
+                <data android:pathPattern=".*\\..*\\.iso" />
+                <data android:pathPattern=".*\\..*\\..*\\.iso" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.iso" />
+                <data android:pathPattern=".*\\.xiso" />
+                <data android:pathPattern=".*\\..*\\.xiso" />
+                <data android:pathPattern=".*\\..*\\..*\\.xiso" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.xiso" />
+                <data android:pathPattern=".*\\.cci" />
+                <data android:pathPattern=".*\\..*\\.cci" />
+                <data android:pathPattern=".*\\..*\\..*\\.cci" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.cci" />
+                <data android:pathPattern=".*\\.chd" />
+                <data android:pathPattern=".*\\..*\\.chd" />
+                <data android:pathPattern=".*\\..*\\..*\\.chd" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.chd" />
             </intent-filter>
         </activity>
 

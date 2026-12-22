@@ -100,6 +100,13 @@ const char *nc_vk_library_path(void)
      * fast math folded the tests away: a 1/x < 0 became x < 0. Set before
      * MoltenVK is loaded, and only if the user hasn't set it */
     setenv("MVK_CONFIG_FAST_MATH_ENABLED", "0", 0);
+    /* Each texture bound on its own, not through Metal's argument buffers
+     * (MoltenVK's default). Through them a texture can read as black:
+     * MoltenVK 1.4.1 and 1.4.2 lose the first set at a clear inside a pass
+     * (its issue 2872), and from macOS 15 on Metal no longer orders a
+     * target's drawing and its sampling by itself. A draw of ours has 12
+     * textures and 5 samplers at most, within what Metal binds directly. */
+    setenv("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS", "0", 0);
     const char *env = getenv("XBASED_VULKAN_LIBRARY");
     if (file_exists(env)) {
         snprintf(path, sizeof(path), "%s", env);

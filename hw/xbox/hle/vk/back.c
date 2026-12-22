@@ -4,7 +4,9 @@
  * READBACK with the front end's timeline value.
  */
 #include "hw/xbox/hle/base.h"
+#include "native/core/devenv.h"
 #include "native/core/props.h"
+#include "native/core/waitline.h"
 
 #include "hw/xbox/hle/hle.h"
 #include "hw/xbox/hle/prop.h"
@@ -23,6 +25,7 @@
 #include "hw/xbox/hle/vk/display.h"
 #include "hw/xbox/hle/vk/guest_ram.h"
 #include "hw/xbox/hle/vk/quirks.h"
+#include "hw/xbox/hle/vk/swapchain.h"
 #include "native/core/debugopts.h"
 
 #define T (g_hvk.t)
@@ -54,7 +57,7 @@ static struct {
     VkClearColorValue pend_color;
     float pend_z;
     HleCmdViewport vp;
-    uint32_t disp_w, disp_h, present_id;
+    uint32_t present_id;
     bool warned_partial;
     HleBackStats st;
     /* runs (hle_back_start, hle_back_run_stop / _end) */
@@ -90,7 +93,7 @@ static struct {
                                                    0: none yet) */
     uint64_t reaped;                            /* the completed value vis_reap last read up to */
     uint32_t blk_first, blk_n;                  /* the slots the open recording reset at its start */
-    uint64_t ring_waits, ring_lost;             /* slots waited for, parts not counted */
+    uint64_t ring_lost;                         /* parts not counted */
     bool active;                                /* a test is open */
     int32_t in_pass;                            /* its query in the open pass, -1 none */
     uint32_t parts[VIS_MAX_PARTS], nparts;
@@ -196,7 +199,6 @@ static void vis_draw(VkCommandBuffer cb)
     if (last) {
         /* a slot used before: its query run by the GPU, and read, before it is reset */
         if (last > hle_tl_completed()) {
-            g_vis.ring_waits++;
             hle_tl_wait(last);
         }
         if (last > g_vis.reaped) {
@@ -313,12 +315,12 @@ static void vis_reap(uint64_t completed)
              * reports every test fully visible; XBASED_HLE_VISLOG=<n> (or a new
              * debug.xbased.vislog=<n>) logs the next n results */
             if (g_vis_dbg.all < 0) {
-                g_vis_dbg.all = getenv("XBASED_HLE_VISALL") != NULL ||
+                g_vis_dbg.all = nc_devenv("XBASED_HLE_VISALL") != NULL ||
                                 nc_debug_on("visible", nc_debug_get("visible"));   /* (#794) */
                 if (g_vis_dbg.all) {
                     hle_log("xbased-hle-back", "visibility tests: every one passes (debug)");
                 }
-                const char *e = getenv("XBASED_HLE_VISLOG");
+                const char *e = nc_devenv("XBASED_HLE_VISLOG");
                 g_vis_dbg.nlog = e ? atoi(e) : 0;
             }
             if (g_vis_dbg.nlog > 0) {
@@ -796,6 +798,7 @@ static bool open_pass(bool lrz_off)
                                  .clearValue.depthStencil = { g_back.pend_z, g_back.pend_s } };
         VkClearRect zr = { .rect = ri.renderArea, .baseArrayLayer = 0, .layerCount = 1 };
         T.vkCmdClearAttachments(cb, 1, &za, 1, &zr);
+        hle_draw_set0_lost();
     }
     g_back.pass_open = true;
     g_back.zeq_wgen = 0;
@@ -841,7 +844,6 @@ static void close_pass_why(unsigned why)
         T.vkCmdEndRendering(g_back.fr[g_back.cur].cb);
         pt_pass_end(g_back.fr[g_back.cur].cb);
         g_back.pass_open = false;
-        g_back.st.passes++;
         g_pe[why]++;
     }
 }
@@ -860,7 +862,6 @@ static struct {
     uint64_t value;
     unsigned n;
     int64_t since;
-    uint64_t merged;
     /* a guest blocked on the timeline (hle_back_urgent): a pending boundary
      * goes out at once, not after the ring has stayed dry (ring_wait_brief).
      * Conker's level loads fence and block ~2100 times in a row: the brief
@@ -879,7 +880,6 @@ static void pend_flush(void)
 {
     hle_atomic_set(&g_pend.urgent, 0);
     if (g_pend.n) {
-        g_pend.merged += g_pend.n - 1;
         g_pend.n = 0;
         submit(g_pend.value);
     }
@@ -911,8 +911,7 @@ static inline void pend_age_check(void)
 static void submit(uint64_t value)
 {
     if (g_pend.n && value >= g_pend.value) {
-        g_pend.merged += g_pend.n;      /* this submit signals past them */
-        g_pend.n = 0;
+        g_pend.n = 0;                   /* this submit signals past them */
     }
     close_pass_why(PE_SUBMIT);
     HleFrame *f = &g_back.fr[g_back.cur];
@@ -1007,15 +1006,10 @@ static void cmd_device(const HleCmdDevice *c, bool reset)
         hle_surf_destroy_all();
     }
     g_hle_rscale = scale;
-    for (uint32_t i = 0; i < c->nsurf && i < HLE_CMD_MAX_SURF; i++) {
-        hle_surf_define(&c->surf[i]);
-    }
-    g_back.disp_w = c->disp_w;
-    g_back.disp_h = c->disp_h;
     g_back.present_id = c->present_id;
     hle_disp_init(c->disp_w * scale, c->disp_h * scale);
-    hle_log("xbased-hle-back", "DEVICE_%s %ux%u surfaces=%u present=%u scale=%u",
-            reset ? "RESET" : "CREATE", c->disp_w, c->disp_h, c->nsurf, c->present_id,
+    hle_log("xbased-hle-back", "DEVICE_%s %ux%u present=%u scale=%u",
+            reset ? "RESET" : "CREATE", c->disp_w, c->disp_h, c->present_id,
             scale);
 }
 
@@ -1168,7 +1162,7 @@ static bool rtd_range(void)
     HLE_RUN_STATIC(uint64_t, first, 0)
     HLE_RUN_STATIC(uint64_t, last, 0)
     if (on < 0) {
-        const char *e = getenv("XBASED_HLE_RTDUMP_SWAPS");
+        const char *e = nc_devenv("XBASED_HLE_RTDUMP_SWAPS");
         char *end = NULL;
         first = e ? strtoull(e, &end, 10) : 0;
         last = end && *end == '-' ? strtoull(end + 1, &end, 10) : first;
@@ -1457,10 +1451,9 @@ static void pix_write(uint64_t value)
                     known ? last_c[s] : 0, col, known ? last_d[s] : 0, dep,
                     known ? last_st[s] : 0, stn);
             if (!r->kind) {
-                fprintf(f, " | vsh %016llx%s count %u prim %u fvf %x tex %u,%u,%u,%u "
-                        "nbind %u", (unsigned long long)r->c.vsh, r->c.dbg ? " RUN" : "",
-                        r->c.count, r->c.prim, r->c.fvf, r->c.tex[0], r->c.tex[1], r->c.tex[2],
-                        r->c.tex[3], r->c.nbind);
+                fprintf(f, " | vsh %016llx count %u prim %u tex %u,%u,%u,%u nbind %u",
+                        (unsigned long long)r->c.vsh, r->c.count, r->c.prim, r->c.tex[0], r->c.tex[1],
+                        r->c.tex[2], r->c.tex[3], r->c.nbind);
                 for (uint32_t b = 0; b < r->c.nbind && b < HLE_DRAW_MAX_BIND; b++) {
                     fprintf(f, " a%08x/%u", r->c.bind_off[b], r->c.bind_stride[b]);
                 }
@@ -1752,11 +1745,6 @@ static void cmd_clear(const HleCmdClear *c)
         s_changes += g_back.st.clears > 16;
         s_logged_color = c->color;
     }
-    if ((flags & HLE_CLEAR_TARGET) && g_back.rt == g_back.present_id) {
-        /* M2 evidence: the colour the presented surface was last cleared to */
-        g_back.st.last_color = c->color;
-        g_back.st.last_rt = g_back.rt;
-    }
     g_back.pass_used = true;             /* (a clear in the pass writes the target) */
     if (c->nrects == 0 && !g_back.pass_open) {
         /* a Clear before the first draw becomes loadOp=CLEAR */
@@ -1810,6 +1798,7 @@ static void cmd_clear(const HleCmdClear *c)
     }
     if (nr) {
         T.vkCmdClearAttachments(g_back.fr[g_back.cur].cb, na, at, nr, rects);
+        hle_draw_set0_lost();
         if (ds && (flags & (HLE_CLEAR_ZBUFFER | HLE_CLEAR_STENCIL))) {
             hle_surf_written(ds);
         }
@@ -1827,7 +1816,7 @@ static void cmd_gamma(const HleCmdGamma *c)
 {
     if (g_gamma.off < 0) {
         /* (or the ini's debug.gamma=0, #794) */
-        g_gamma.off = getenv("XBASED_HLE_NOGAMMA") != NULL || nc_debug_on("gamma", nc_debug_get("gamma"));
+        g_gamma.off = nc_devenv("XBASED_HLE_NOGAMMA") != NULL || nc_debug_on("gamma", nc_debug_get("gamma"));
         if (g_gamma.off) {
             hle_log("xbased-hle-back", "gamma: the game's ramps left out (debug)");
         }
@@ -2248,7 +2237,6 @@ static void cmd_readback(const HleCmdReadback *c)
          * the GPU reaches the value (hle_tl_land_swz): recorded or dropped */
         if (c->fb && readback_packed(c, g_hland.buf ? g_hland.buf : g_harena.buf, c->fb - 1)) {
             hle_tl_land_copied(c->fb - 1, 0, 0, 0);
-            g_back.st.readbacks++;
         } else {
             g_back.st.readback_skips++;
         }
@@ -2256,9 +2244,7 @@ static void cmd_readback(const HleCmdReadback *c)
         return;
     }
     if (c->arena_off != HLE_RB_DIRECT) {
-        if (readback_packed(c, g_harena.buf, c->arena_off)) {
-            g_back.st.readbacks++;
-        } else {
+        if (!readback_packed(c, g_harena.buf, c->arena_off)) {
             g_back.st.readback_skips++;
         }
         submit(c->value);
@@ -2316,7 +2302,6 @@ static void cmd_readback(const HleCmdReadback *c)
             .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
             .memoryBarrierCount = 1, .pMemoryBarriers = &mb };
         T.vkCmdPipelineBarrier2(cb, &di);
-        g_back.st.readbacks++;
     } else if (s && !written) {
         /* nothing rendered yet: guest memory is already current */
     } else {
@@ -2334,7 +2319,7 @@ static void cmd_readback(const HleCmdReadback *c)
     }
 }
 
-/* HLE_COPY_BYTES: s's bytes into d's whole, through a buffer, whatever their
+/* HleCmdCopy.bytes: s's bytes into d's whole, through a buffer, whatever their
  * formats (an R5G6B5 target and its L8 view: pb/pbdraw.c byte_twin), the
  * two of one byte size (rows of as many bytes, as many rows). */
 static struct {
@@ -2417,7 +2402,6 @@ static void copy_bytes(HleVkSurf *s, HleVkSurf *d)
                              .pMemoryBarriers = &mb2 };
     T.vkCmdPipelineBarrier2(cb, &di2);
     hle_surf_written(d);
-    g_back.st.copies++;
     HLE_RUN_STATIC(unsigned, s_told, 0)
     if (s_told++ < 4) {
         hle_log("xbased-hle-back", "byte copy: surface %u's bytes (%ux%u fmt %d) into %u (%ux%u fmt %d)", s->id,
@@ -2445,7 +2429,7 @@ static void cmd_copy(const HleCmdCopy *c)
         }
         return;
     }
-    if (c->resolve == HLE_COPY_BYTES) {
+    if (c->bytes) {
         copy_bytes(s, d);
         return;
     }
@@ -2455,28 +2439,6 @@ static void cmd_copy(const HleCmdCopy *c)
                                     s->d.parent ? s->d.face : 0, 1 };
     VkImageSubresourceLayers ds = { d->aspect, d->d.parent ? d->d.level : c->dst_level,
                                     d->d.parent ? d->d.face : 0, 1 };
-    if (c->resolve) {
-        /* a copy swap's downsample of the multisampled buffer into the back
-         * buffer (present.c): the whole image, filtered */
-        VkImageBlit2 rb = {
-            .sType = VK_STRUCTURE_TYPE_IMAGE_BLIT_2,
-            .srcSubresource = ss,
-            .srcOffsets = { { 0, 0, 0 }, { (int32_t)s->w, (int32_t)s->h, 1 } },
-            .dstSubresource = ds,
-            .dstOffsets = { { 0, 0, 0 }, { (int32_t)d->w, (int32_t)d->h, 1 } } };
-        VkCommandBuffer cb = cb_get();
-        hle_surf_transition(cb, s, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-        hle_surf_transition(cb, d, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-        hle_surf_written(d);
-        VkBlitImageInfo2 bi = {
-            .sType = VK_STRUCTURE_TYPE_BLIT_IMAGE_INFO_2,
-            .srcImage = s->img, .srcImageLayout = s->layout,
-            .dstImage = d->img, .dstImageLayout = d->layout,
-            .regionCount = 1, .pRegions = &rb, .filter = VK_FILTER_LINEAR };
-        T.vkCmdBlitImage2(cb, &bi);
-        g_back.st.copies++;
-        return;
-    }
     int32_t k = (int32_t)s->scale, kd = (int32_t)d->scale;
     if (k != kd && !(s->aspect & VK_IMAGE_ASPECT_COLOR_BIT)) {
         /* depth at two scales: a blit, which a depth format needn't take */
@@ -2534,7 +2496,6 @@ static void cmd_copy(const HleCmdCopy *c)
             .regionCount = n, .pRegions = br, .filter = VK_FILTER_NEAREST };
         T.vkCmdBlitImage2(cb, &bi);
     }
-    g_back.st.copies++;
 }
 
 /* Texels the CPU wrote into guest memory, into a surface's image at its
@@ -2601,7 +2562,6 @@ static void cmd_upload(const HleCmdUpload *c)
     }
     if (n) {
         hle_surf_written(d);
-        g_back.st.uploads++;
     }
 }
 
@@ -2634,7 +2594,6 @@ static void cmd_zread(const HleCmdZRead *c)
         }
         return;
     }
-    g_back.st.zreads++;
     if (d->zr_src != c->src) {
         hle_log("xbased-hle-back", "zread: texture %u reads depth surface %u (%ux%u fmt %d)",
                 c->dst, c->src, s->w, s->h, (int)s->fmt);
@@ -2850,72 +2809,9 @@ static void dispatch(const HleCmdHdr *h)
     }
 }
 
-#if defined(__aarch64__)
-/* A short low-power wait for a store to *p: WFE on its line (the store
- * clears the exclusive monitor; the timer's event stream bounds it). */
-static void a64_wait_line(const volatile uint32_t *p, uint32_t seen)
-{
-    uint32_t v;
-    __asm__ volatile("ldaxr %w0, [%1]" : "=r"(v) : "r"(p) : "memory");
-    if (v == seen) {
-        __asm__ volatile("wfe" ::: "memory");
-    }
-}
-#else
-#include <cpuid.h>
-#include <x86intrin.h>
-
-/* A short low-power wait for a store to *p (or ~20 us): the CPU's monitor
- * on its line where user mode has one. */
-__attribute__((target("mwaitx"))) static void wait_mwaitx(const volatile uint32_t *p, uint32_t seen)
-{
-    _mm_monitorx((void *)p, 0, 0);
-    if (*p == seen) {
-        _mm_mwaitx(0x2, 0xF0, 20000 * 3);      /* timer enabled: ~20 us of TSC at ~3 GHz */
-    }
-}
-
-__attribute__((target("waitpkg"))) static void wait_umwait(const volatile uint32_t *p, uint32_t seen)
-{
-    _umonitor((void *)p);
-    if (*p == seen) {
-        _umwait(0, __rdtsc() + 20000 * 3);      /* C0.2 */
-    }
-}
-
-static void x86_wait_line(const volatile uint32_t *p, uint32_t seen)
-{
-    static int kind = -1;   /* 0 pause, 1 mwaitx, 2 umwait (the host's: kept for the process) */
-    if (kind < 0) {
-        unsigned a, b, c, d;
-        kind = 0;
-        if (__get_cpuid(0x80000001, &a, &b, &c, &d) && (c & (1u << 29))) {
-            kind = 1;
-        } else if (__get_cpuid_count(7, 0, &a, &b, &c, &d) && (c & (1u << 5))) {
-            kind = 2;
-        }
-        hle_log("xbased-hle-back", "render thread's brief wait: %s",
-                kind == 1 ? "MWAITX" : kind == 2 ? "UMWAIT" : "PAUSE");
-    }
-    if (kind == 1) {
-        wait_mwaitx(p, seen);
-    } else if (kind == 2) {
-        wait_umwait(p, seen);
-    } else {
-        for (int i = 0; i < 64 && *p == seen; i++) {
-            _mm_pause();
-        }
-    }
-}
-#endif
-
 void hle_wait_line(const volatile uint32_t *p, uint32_t seen)
 {
-#if defined(__aarch64__)
-    a64_wait_line(p, seen);
-#else
-    x86_wait_line(p, seen);
-#endif
+    nc_wait_line(p, seen);
 }
 
 /* After draining: up to ~200 us waiting for the producer's next publish, in
@@ -2937,11 +2833,7 @@ static bool ring_wait_brief(HleRing *r, uint32_t seen)
         if (hle_atomic_read(&g_pend.urgent)) {
             return false;
         }
-#if defined(__aarch64__)
-        a64_wait_line(&r->head, seen);
-#else
-        x86_wait_line(&r->head, seen);
-#endif
+        nc_wait_line(&r->head, seen);
         if (hle_now_ns() - t0 > 200000) {
             return false;
         }
@@ -3060,10 +2952,6 @@ static void *render_thread(void *opaque)
             }
         }
         hle_prof_end(HLE_PROF_BACK, t0);
-        uint32_t used = hle_ring_used(r);
-        if (used > g_back.st.ring_hw) {
-            g_back.st.ring_hw = used;
-        }
         reap();
         uint32_t seen = __atomic_load_n(&r->head, __ATOMIC_ACQUIRE);
         if (hle_ring_peek(r) || ring_wait_brief(r, seen)) {
@@ -3102,6 +2990,18 @@ bool hle_back_restart_ok(void)
     return g_hvk.caps.eds2;
 }
 
+/* What of the first picture needs no device, made beside it: the shader
+ * compiler's tables (60 ms here) and the presenter's shaders. The dashboard
+ * waited for them after the device, longer than for anything else of ours
+ * (#831). */
+static void *warm_thread(void *arg)
+{
+    (void)arg;
+    hle_glsl_warm();
+    hle_present_warm();
+    return NULL;
+}
+
 /* Once a process (nc_hle_gpu_init at the app's start, else the first run's
  * hle_back_start): the device, the presenter's readiness, the upload arena,
  * the landing buffer, the ring, the timeline and its watcher, the draw
@@ -3117,6 +3017,8 @@ int hle_back_init(void)
     if (g_back.init_err) {
         return g_back.init_err;         /* (tried: the host can't, the same each time) */
     }
+    HleThread warm;
+    hle_thread_create(&warm, "hle.warm", warm_thread, NULL, HLE_THREAD_DETACHED);
     int r = hle_vk_init();
     if (r) {
         if (r == -1 && !g_hle_unavailable[0]) {
@@ -3188,6 +3090,13 @@ int hle_back_start(void)
     return 0;
 }
 
+void hle_back_warm(void)
+{
+    if (g_back.running && !g_back.title_on) {
+        hle_draw_warm();
+    }
+}
+
 /* (app thread, the decoder gone: the ring is this thread's) a run's end
  * record, waited for */
 static void run_end_post(uint32_t stage)
@@ -3236,7 +3145,7 @@ static void cmd_run_end(const HleCmdRunEnd *c)
     g_vis.nparts = 0;
     g_vis.npend = 0;
     g_vis.blk_first = g_vis.blk_n = 0;
-    g_vis.ring_waits = g_vis.ring_lost = 0;
+    g_vis.ring_lost = 0;
     g_vis.lost = 0;
     g_vis_dbg.all = -1;
     g_vis_dbg.nlog = 0;
@@ -3251,7 +3160,7 @@ static void cmd_run_end(const HleCmdRunEnd *c)
     g_back.pend_clear = false;
     g_back.pend_flags = g_back.pend_s = 0;
     memset(&g_back.vp, 0, sizeof(g_back.vp));
-    g_back.disp_w = g_back.disp_h = g_back.present_id = 0;
+    g_back.present_id = 0;
     g_back.warned_partial = false;
     memset(&g_back.st, 0, sizeof(g_back.st));
     memset(&g_pend, 0, sizeof(g_pend));
@@ -3276,11 +3185,6 @@ static void cmd_run_end(const HleCmdRunEnd *c)
     hle_sem_post(&g_back.ended);
 }
 
-bool hle_back_running(void)
-{
-    return g_back.running;
-}
-
 /* The process about to end (a quit, a relaunch, a state loaded): what the
  * pipeline record and cache hold since their last write (once a second, once
  * a minute) written now. On the Xbox the cache's write also keeps Dozen's
@@ -3293,6 +3197,7 @@ void hle_back_save_caches(void)
     const int64_t t0 = g_get_monotonic_time();
     hle_pipe_flush(true);
     hle_pcache_save(true);
+    hle_pcache_own_save();
     hle_log("xbased-hle-pipe", "caches written at the end in %.0f ms",
             (g_get_monotonic_time() - t0) / 1000.0);
 }

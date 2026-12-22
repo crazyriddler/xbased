@@ -75,6 +75,30 @@ static void clock_init(void)
     g_tsc_ok = true;
 }
 
+/* KUSER_SHARED_DATA's InterruptTime (100 ns, since boot), stepped at the
+ * clock interrupt (1 ms with timeBeginPeriod(1)), as Linux's coarse clock
+ * steps at the tick: what the kernel caches its time by (ke.c nc_ke_now_ns)
+ * changes no oftener than that. */
+uint64_t nc_coarse_ns(void)
+{
+    volatile const uint32_t *it = (volatile const uint32_t *)(uintptr_t)0x7FFE0008u;
+    uint32_t hi1, lo, hi2;
+    do {
+        hi1 = it[1];
+        lo = it[0];
+        hi2 = it[2];
+    } while (hi1 != hi2);
+    return ((uint64_t)hi1 << 32 | lo) * 100;
+}
+
+uint64_t nc_monotonic_ns(void)
+{
+    if (g_tsc_ok) {
+        return g_ns_base + (uint64_t)(((unsigned __int128)(rdtsc_now() - g_tsc_base) * g_tsc_mult) >> 32);
+    }
+    return qpc_ns();
+}
+
 int nc_clock_gettime(clockid_t clk, struct timespec *ts)
 {
     uint64_t ns;
@@ -87,18 +111,7 @@ int nc_clock_gettime(clockid_t clk, struct timespec *ts)
         return 0;
     }
     if (clk == CLOCK_MONOTONIC_COARSE) {
-        /* KUSER_SHARED_DATA's InterruptTime (100 ns, since boot), stepped at
-         * the clock interrupt (1 ms with timeBeginPeriod(1)), as Linux's
-         * coarse clock steps at the tick: what the kernel caches its time
-         * by (ke.c nc_ke_now_ns) changes no oftener than that. */
-        volatile const uint32_t *it = (volatile const uint32_t *)(uintptr_t)0x7FFE0008u;
-        uint32_t hi1, lo, hi2;
-        do {
-            hi1 = it[1];
-            lo = it[0];
-            hi2 = it[2];
-        } while (hi1 != hi2);
-        ns = ((uint64_t)hi1 << 32 | lo) * 100;
+        ns = nc_coarse_ns();
         ts->tv_sec = (time_t)(ns / 1000000000ull);
         ts->tv_nsec = (long)(ns % 1000000000ull);
         return 0;
@@ -106,11 +119,7 @@ int nc_clock_gettime(clockid_t clk, struct timespec *ts)
     if (clk != CLOCK_MONOTONIC) {
         return clock_gettime64(clk, (struct _timespec64 *)ts);
     }
-    if (g_tsc_ok) {
-        ns = g_ns_base + (uint64_t)(((unsigned __int128)(rdtsc_now() - g_tsc_base) * g_tsc_mult) >> 32);
-    } else {
-        ns = qpc_ns();
-    }
+    ns = nc_monotonic_ns();
     ts->tv_sec = (time_t)(ns / 1000000000ull);
     ts->tv_nsec = (long)(ns % 1000000000ull);
     return 0;

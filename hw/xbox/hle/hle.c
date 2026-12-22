@@ -10,6 +10,7 @@
 #include "hw/xbox/hle/mem/barrier.h"
 #include "hw/xbox/hle/mem/guestmem.h"
 
+#include "native/core/devenv.h"
 #include "native/core/props.h"
 void nc_log(const char *tag, const char *fmt, ...); /* native/core/log.c: the log file */
 
@@ -46,7 +47,7 @@ static void pch_tick(void *opaque)
         HLE_RUN_STATIC(int64_t, s_reg_pc, -2)   /* XBASED_HLE_PCREG=<hex pc>: its EAX */
         HLE_RUN_STATIC(unsigned, s_reg_n, 0)
         if (s_reg_pc == -2) {
-            const char *e = getenv("XBASED_HLE_PCREG");
+            const char *e = nc_devenv("XBASED_HLE_PCREG");
             s_reg_pc = e ? (int64_t)strtoul(e, NULL, 16) : -1;
         }
         if (s_reg_pc >= 0 && pc == (uint32_t)s_reg_pc && s_reg_n < 8) {
@@ -101,7 +102,7 @@ static void pch_report(void)
 /* XBASED_HLE_PEEK=va:len[,va:len] (debug): guest memory logged each second */
 static void peek_report(void)
 {
-    const char *e = getenv("XBASED_HLE_PEEK");
+    const char *e = nc_devenv("XBASED_HLE_PEEK");
     if (!e || !hle_host_cpu()) {
         return;
     }
@@ -150,7 +151,7 @@ static void diag_tick(void *opaque)
     /* XBASED_HLE_PCLOG=1: where the vCPU is (racy sample, debug only) */
     HLE_RUN_STATIC(int, pclog, -1)
     if (pclog < 0) {
-        pclog = getenv("XBASED_HLE_PCLOG") != NULL;
+        pclog = nc_devenv("XBASED_HLE_PCLOG") != NULL;
     }
     if (pclog && hle_host_cpu()) {
         HleCpu *env = hle_host_cpu();
@@ -186,7 +187,7 @@ double g_hle_prof_ns_per_tick = 1.0;
 
 void hle_prof_init(void)
 {
-    g_hle_prof_on = getenv("XBASED_HLE_PROF") != NULL;
+    g_hle_prof_on = nc_devenv("XBASED_HLE_PROF") != NULL;
     memset(g_hle_prof_ns, 0, sizeof(g_hle_prof_ns));
     memset(g_hle_prof_cnt, 0, sizeof(g_hle_prof_cnt));
     /* the counter's rate: the host's, measured once for the process */
@@ -243,7 +244,7 @@ void hle_init(void)
     if (XBASED_DIAG) {
         g_diag_timer = hle_timer_new(diag_tick, NULL);
         hle_timer_mod(g_diag_timer, hle_now_ms() + 1000);
-        if (getenv("XBASED_HLE_PCHIST")) {
+        if (nc_devenv("XBASED_HLE_PCHIST")) {
             g_pch_timer = hle_timer_new(pch_tick, NULL);
             hle_timer_mod(g_pch_timer, hle_now_ms() + 1);
         }

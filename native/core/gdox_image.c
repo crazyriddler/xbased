@@ -4,6 +4,7 @@
  * time per process, its reads one at a time (a lock), the game partition's
  * sectors through a 64 KiB read-ahead.
  */
+#include "native/core/devenv.h"
 #include "native/core/gdox_image.h"
 #include "native/core/nc.h"
 
@@ -90,7 +91,7 @@ static void nap_ms(unsigned ms)
 
 static const char *fake_path(void)
 {
-    const char *p = getenv("XBASED_GDOX_FAKE");
+    const char *p = nc_devenv("XBASED_GDOX_FAKE");
     return p && *p ? p : NULL;
 }
 
@@ -279,7 +280,7 @@ static bool open_source(Drive *d)
             return false;
         }
         total = (uint64_t)st.st_size / SECTOR;
-        const char *mb = getenv("XBASED_GDOX_FAKE_MBPS");
+        const char *mb = nc_devenv("XBASED_GDOX_FAKE_MBPS");
         d->mbps = mb ? atof(mb) : 0;
     } else {
         gdox_optical_device dev;

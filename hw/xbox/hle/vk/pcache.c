@@ -30,6 +30,7 @@
 #include "hw/xbox/hle/vk/pcache.h"
 #include "hw/xbox/hle/vk/pipeasync.h"
 #include "hw/xbox/hle/vk/vkdev.h"
+#include "native/core/devenv.h"
 
 #define T (g_hvk.t)
 #define SPV_MAGIC   0x56505348u     /* "HSPV" */
@@ -49,6 +50,17 @@ static struct {
     bool on;                        /* the run's title reads and writes the disk caches */
 } g_pc;
 
+/* the interpreters' own (hle_pcache_own_open) */
+static struct {
+    bool opened, on;                /* on: read from the disk and written to it */
+    VkPipelineCache cache;
+    char *blob;
+    uint64_t added, saved;
+    HleMutex mu;                    /* one write at a time */
+} g_own;
+static _Thread_local bool t_own;    /* this thread builds for them */
+
+static void own_pack_open(const char *path);
 static void spv_packs_init(void);
 static void spv_packs_open(void);
 static void spv_title_pack_close(void);
@@ -140,12 +152,90 @@ void hle_pcache_title_end(void)
 
 VkPipelineCache hle_pcache_get(void)
 {
-    return g_pc.cache;
+    return t_own ? g_own.cache : g_pc.cache;
 }
 
 void hle_pcache_compiled(void)
 {
-    hle_atomic_inc(&g_pc.added);       /* the render thread and the pipeline workers */
+    hle_atomic_inc(t_own ? &g_own.added : &g_pc.added);     /* the render thread and the pipeline workers */
+}
+
+/* The files <prefix>* of dir but keep: other versions' */
+static void own_prune(const char *dir, const char *prefix, const char *keep)
+{
+    DIR *d = opendir(dir);
+    if (!d) {
+        return;
+    }
+    for (struct dirent *e; (e = readdir(d));) {
+        if (strncmp(e->d_name, prefix, strlen(prefix)) == 0 && strcmp(e->d_name, keep) != 0) {
+            g_autofree char *p = g_strdup_printf("%s/%s", dir, e->d_name);
+            remove(p);
+        }
+    }
+    closedir(d);
+}
+
+void hle_pcache_own_open(uint64_t key)
+{
+    if (g_own.opened) {
+        return;
+    }
+    g_own.opened = true;
+    hle_pcache_init();
+    hle_mutex_init(&g_own.mu);
+    gchar *data = NULL;
+    gsize len = 0;
+    g_own.on = !hle_pipe_nocache();
+#if XBASED_DIAG
+    g_own.on |= nc_devenv("XBASED_COLD_TITLE") != NULL;    /* (with NOCACHE: the title's alone not cached) */
+#endif
+    if (g_own.on) {
+        const char *base = hle_host_base_path();
+        g_autofree char *pdir = g_strdup_printf("%shle_pipeline_cache", base);
+        g_autofree char *sdir = g_strdup_printf("%shle_spirv%s", base, g_hle_glsl_vk11 ? "-vk11" : "");
+        g_autofree char *bin = g_strdup_printf("interpreters-%08x.bin", (unsigned)(key ^ key >> 32));
+        g_autofree char *pack = g_strdup_printf("interpreters-%08x.pack", (unsigned)(key ^ key >> 32));
+        g_mkdir_with_parents(pdir, 0700);
+        g_mkdir_with_parents(sdir, 0700);
+        own_prune(pdir, "interpreters-", bin);
+        own_prune(sdir, "interpreters-", pack);
+        g_own.blob = g_strdup_printf("%s/%s", pdir, bin);
+        g_file_get_contents(g_own.blob, &data, &len, NULL);
+        g_autofree char *path = g_strdup_printf("%s/%s", sdir, pack);
+        own_pack_open(path);
+    }
+    VkPipelineCacheCreateInfo ci = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+        .initialDataSize = data ? len : 0, .pInitialData = data };
+    if (T.vkCreatePipelineCache(g_hvk.dev, &ci, NULL, &g_own.cache) != VK_SUCCESS && data) {
+        ci.initialDataSize = 0;     /* (another driver's) */
+        ci.pInitialData = NULL;
+        T.vkCreatePipelineCache(g_hvk.dev, &ci, NULL, &g_own.cache);
+    }
+    hle_log("xbased-hle-pipe", "interpreters' pipeline cache: %zu bytes", data ? (size_t)len : 0);
+    g_free(data);
+}
+
+void hle_pcache_own(bool on)
+{
+    t_own = on && g_own.opened;
+}
+
+static void write_cache(VkPipelineCache live, const char *path);
+
+void hle_pcache_own_save(void)
+{
+    if (!g_own.opened || !g_own.blob || !g_own.cache) {
+        return;
+    }
+    hle_mutex_lock(&g_own.mu);
+    const uint64_t n = hle_atomic_read(&g_own.added);
+    if (n != g_own.saved) {
+        g_own.saved = n;
+        write_cache(g_own.cache, g_own.blob);
+    }
+    hle_mutex_unlock(&g_own.mu);
 }
 
 static void write_blob_locked(void);
@@ -162,6 +252,11 @@ static void write_blob(void)
 
 static void write_blob_locked(void)
 {
+    write_cache(g_pc.cache, g_pc.blob);
+}
+
+static void write_cache(VkPipelineCache live, const char *path)
+{
     /* a copy to serialize (Mesa's merge takes references to the entries):
      * the live cache is locked for the merge alone */
     const int64_t t0 = g_get_monotonic_time();
@@ -170,7 +265,7 @@ static void write_blob_locked(void)
     if (T.vkCreatePipelineCache(g_hvk.dev, &ci, NULL, &copy) != VK_SUCCESS) {
         return;
     }
-    const bool merged = T.vkMergePipelineCaches(g_hvk.dev, copy, 1, &g_pc.cache) == VK_SUCCESS;
+    const bool merged = T.vkMergePipelineCaches(g_hvk.dev, copy, 1, &live) == VK_SUCCESS;
     const int64_t t1 = g_get_monotonic_time();
     size_t n = 0;
     void *buf = NULL;
@@ -184,7 +279,7 @@ static void write_blob_locked(void)
     T.vkDestroyPipelineCache(g_hvk.dev, copy, NULL);
     if (buf) {
         const int64_t t2 = g_get_monotonic_time();
-        g_file_set_contents(g_pc.blob, buf, n, NULL);   /* temp file + rename */
+        g_file_set_contents(path, buf, n, NULL);   /* temp file + rename */
         hle_log("xbased-hle-pipe", "pipeline cache saved: %zu bytes (merged in %.1f ms, "
                 "serialized in %.1f ms, written in %.1f ms), spirv hits=%llu misses=%llu", n,
                 (t1 - t0) / 1000.0, (t2 - t1) / 1000.0, (g_get_monotonic_time() - t2) / 1000.0,
@@ -457,6 +552,15 @@ static void pack_close(Pack *p)
     memset(p, 0, sizeof(*p));
 }
 
+static Pack g_own_pack;                 /* the interpreters' (hle_pcache_own_open) */
+
+static void own_pack_open(const char *path)
+{
+    hle_mutex_lock(&g_pack_mx);
+    pack_open(&g_own_pack, path);
+    hle_mutex_unlock(&g_pack_mx);
+}
+
 static void spv_packs_init(void)
 {
     hle_mutex_init(&g_pack_mx);
@@ -499,8 +603,8 @@ static uint32_t *spv_read(HleShaderStage stage, const char *src, size_t *nwords,
     *check_out = check;
     uint32_t *spv = NULL;
     hle_mutex_lock(&g_pack_mx);
-    const Pack *packs[2] = { &g_title_pack, &g_legacy_pack };
-    for (unsigned i = 0; i < 2 && !spv && g_pc.on; i++) {
+    const Pack *packs[2] = { t_own ? &g_own_pack : &g_title_pack, &g_legacy_pack };
+    for (unsigned i = 0; i < (t_own ? 1u : 2u) && !spv && (t_own ? g_own.on : g_pc.on); i++) {
         const PackRec *r = pack_find(packs[i], key);
         if (r && r->src_len == len && r->check == check) {   /* else a collision: a miss */
             spv = g_malloc(4ull * r->nwords);
@@ -536,8 +640,9 @@ uint32_t *hle_spirv_get(HleShaderStage stage, const char *src, size_t *nwords)
     hle_atomic_inc(&g_pc.spv_misses);
     if (spv && *nwords) {
         hle_mutex_lock(&g_pack_mx);
-        if (g_title_pack.path) {
-            pack_add(&g_title_pack, key, check, (uint32_t)strlen(src), spv, (uint32_t)*nwords);
+        Pack *to = t_own ? &g_own_pack : &g_title_pack;
+        if (to->path) {
+            pack_add(to, key, check, (uint32_t)strlen(src), spv, (uint32_t)*nwords);
         }
         hle_mutex_unlock(&g_pack_mx);
     }

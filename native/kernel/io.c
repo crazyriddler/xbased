@@ -14,6 +14,7 @@
  */
 #include "native/kernel/kernel.h"
 #include "native/arcade/chihiro.h"
+#include "native/core/devenv.h"
 #include "native/core/irq.h"
 #include "native/core/xdvdfs.h"
 
@@ -878,7 +879,6 @@ static struct {
     CloseJob *q;
     unsigned cap, head, n;
     bool started;
-    bool running;        /* a job taken, being done (closer_drain) */
     bool stop;           /* the run's end (nc_io_stop): the thread goes once the queue is done */
     pthread_t thread;
 } g_closer = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER};
@@ -915,11 +915,9 @@ static void *closer_thread(void *arg)
         const CloseJob j = g_closer.q[g_closer.head];
         g_closer.head = (g_closer.head + 1) % g_closer.cap;
         g_closer.n--;
-        g_closer.running = true;
         pthread_mutex_unlock(&g_closer.mu);
         close_now(&j);
         pthread_mutex_lock(&g_closer.mu);
-        g_closer.running = false;
     }
     pthread_mutex_unlock(&g_closer.mu);
     return NULL;
@@ -956,21 +954,6 @@ static void closer_queue(const CloseJob *job)
     if (!queued) {
         close_now(&j);
     }
-}
-
-static uint64_t mono_ns(void);
-
-/* Every close queued done, within ms. */
-static void closer_drain(unsigned ms)
-{
-    const uint64_t t0 = mono_ns();
-    pthread_mutex_lock(&g_closer.mu);
-    while ((g_closer.n || g_closer.running) && mono_ns() - t0 < (uint64_t)ms * 1000000) {
-        pthread_mutex_unlock(&g_closer.mu);
-        usleep(1000);
-        pthread_mutex_lock(&g_closer.mu);
-    }
-    pthread_mutex_unlock(&g_closer.mu);
 }
 
 /* A file the title wrote, closed: synced to the disk on the closer thread
@@ -1169,7 +1152,7 @@ static void device_time(int mode)
     g_devtime = mode != 0;
     g_dev_disc = mode >= 2 ? (struct DevRate){500, 6900} : (struct DevRate){125, 27600};
     g_dev_hdd = mode >= 2 ? (struct DevRate){200, 20000} : (struct DevRate){50, 80000};
-    const char *e = getenv("NC_DEVTIME");
+    const char *e = nc_devenv("NC_DEVTIME");
     char v[NC_PROP_VALUE_MAX];
     if (!e && hle_prop_get("debug.xbased.devtime", v) > 0) {
         e = v;
@@ -1591,7 +1574,7 @@ static bool disc_read_later(NcKernel *k, const NcFile *nf, const uint32_t *a, co
                             uint64_t off, uint32_t n, bool sync, uint32_t dev_us, bool write)
 {
     if (g_disc_sync < 0) {
-        g_disc_sync = getenv("NC_DISC_SYNC") != NULL;
+        g_disc_sync = nc_devenv("NC_DISC_SYNC") != NULL;
     }
     if (g_disc_sync) {
         return false;
@@ -1853,24 +1836,6 @@ static unsigned files_let_go(void)
         }
     }
     return n;
-}
-
-void nc_io_release(void)
-{
-    const uint64_t t0 = mono_ns();
-    for (unsigned d = 0; d < 2; d++) {
-        Reader *r = &g_readers[d];
-        pthread_mutex_lock(&r->mu);
-        while (r->started && r->busy > r->ndone && mono_ns() - t0 < 5000000000ull) {
-            pthread_mutex_unlock(&r->mu);
-            usleep(1000);
-            pthread_mutex_lock(&r->mu);
-        }
-        pthread_mutex_unlock(&r->mu);
-    }
-    const unsigned n = files_let_go();
-    closer_drain(10000);
-    nc_log("xbased-native-io", "the title's files let go of: %u open, %.1f ms", n, (double)(mono_ns() - t0) / 1e6);
 }
 
 /* ---------------------------------------------------------------- open */
@@ -2565,7 +2530,7 @@ static uint32_t fs_cache_fill(const NcFile *nf, uint64_t off, uint32_t n)
 static bool can_block(const NcKernel *k)
 {
     if (g_sync_in_place < 0) {
-        g_sync_in_place = getenv("NC_SYNC_IN_PLACE") != NULL;
+        g_sync_in_place = nc_devenv("NC_SYNC_IN_PLACE") != NULL;
     }
     const NcThread *t = k->current;
     return !g_sync_in_place && t && t->state == NC_T_RUNNING && t != k->dpc_thread && t != k->isr_thread && !k->in_isr &&
@@ -4421,7 +4386,7 @@ static uint64_t ObReferenceObjectByName(NcKernel *k, NcFrame *f, const uint32_t 
 
 void nc_io_register(NcKernel *k)
 {
-    g_trace_io = getenv("NC_TRACE_IO") != NULL;
+    g_trace_io = nc_devenv("NC_TRACE_IO") != NULL;
     link_set("\\??\\D:", "\\Device\\CdRom0");
     link_set("\\??\\CdRom0:", "\\Device\\CdRom0");     /* the kernel's own, as on the Xbox (the dashboard's) */
     if (nc_chihiro_on()) {
@@ -4726,6 +4691,24 @@ bool nc_file_state_load(NcRd *r, unsigned v)
                            nf->path);
                 }
             }
+            if (nf->fd < 0 && errno == ENOENT && nf->partition == 1 && device_of(nf->path, &rel) == 1 &&
+                !strncasecmp(rel, "\\CACHE\\LocalCache", 17)) {
+                /* Xbox Live's ticket caches, which an online title keeps open:
+                 * Insignia's Setup Assistant deletes them (Clear Ticket
+                 * Cache), and no state from before would load. Empty, the
+                 * title signs in for new ones, as after clearing them. */
+                char dir[sizeof(nf->host)];
+                snprintf(dir, sizeof(dir), "%s", nf->host);
+                char *cut = strrchr(dir, '/');
+                if (cut) {
+                    *cut = 0;
+                    mkdir(dir, 0775);
+                }
+                nf->fd = open(nf->host, O_RDWR | O_CREAT | O_CLOEXEC, 0664);
+                if (nf->fd >= 0) {
+                    nc_log("xbased-native-state", "%s: cleared since the state was saved; empty", nf->path);
+                }
+            }
             if (nf->fd < 0) {
                 nc_log("xbased-native-state", "%s (%s) can't be opened again: %s", nf->path, nf->host,
                        strerror(errno));
@@ -4858,7 +4841,7 @@ void nc_io_end(void)
     free(g_closer.q);
     g_closer.q = NULL;
     g_closer.cap = g_closer.head = g_closer.n = 0;
-    g_closer.started = g_closer.running = g_closer.stop = false;
+    g_closer.started = g_closer.stop = false;
     /* console timing: the options' and the title's, given again */
     g_devtime = g_devtime_set = false;
     g_devtime_title = 0;

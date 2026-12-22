@@ -27,6 +27,7 @@
 #include "hw/xbox/hle/shader/ffhw.h"
 #include "hw/xbox/hle/shader/vsh.h"
 
+#include "native/core/devenv.h"
 #include "subprojects/nv2a_vsh_cpu/src/nv2a_vsh_emulator.h"
 
 #define XXH_INLINE_ALL
@@ -187,6 +188,9 @@ typedef struct PbObj {
     uint32_t vw0, vwl;                  /* ... its edge pages' counts its own bytes there were
                                            last found unchanged at */
     uint64_t mem_pend;                  /* a copy queued into its memory lands at this value */
+    uint64_t rows_mem;                  /* written when a copy in memory last put its rows into the image
+                                         * too, from its corner (rows_mem_w x _h): memory has those */
+    uint32_t rows_mem_w, rows_mem_h;
     uint64_t copied_w;                  /* written when a copy last went into its memory: the
                                            newer while it stays that (coh_mem_newer) */
     uint64_t absorb_v;                  /* an older image's landing over its memory (its value):
@@ -364,7 +368,7 @@ static struct {
     uint64_t draws, ff, skipped;
     PbTex *tex;                         /* TEX_SLOTS */
     unsigned ntex;
-    uint64_t tex_defs, tex_flushes;
+    uint64_t tex_defs;
 } g_pd;
 
 #define R(m) (g_pd.r[(m) >> 2])
@@ -668,7 +672,6 @@ static void device(uint32_t w, uint32_t h)
     c->disp_w = w;
     c->disp_h = h;
     c->present_id = 0;
-    c->nsurf = 0;
     hle_fe_commit();
     g_pd.device = true;
     g_pd.disp_w = w;
@@ -720,7 +723,7 @@ static void linear_size(uint32_t pitch, uint32_t xfmt, uint32_t sx, uint32_t sy,
      * and never shown */
     HLE_RUN_STATIC(int, tilew, -1) /* debug: XBASED_HLE_PB_TILEW=0, the pitch's width (A/B) */
     if (tilew < 0) {
-        const char *e = getenv("XBASED_HLE_PB_TILEW");
+        const char *e = nc_devenv("XBASED_HLE_PB_TILEW");
         tilew = !e || strcmp(e, "0");
     }
     /* As tall as the display only once it's the video mode's (or a savestate's): a guess from the
@@ -811,6 +814,24 @@ static PbObj *evict_slot(uint32_t keep_lo, uint32_t keep_hi)
         }
     }
     return best;
+}
+
+/* o's slot goes to another target: what its image alone has goes to its
+ * memory first (Thrillville's thumbnails fill the table, and a block its
+ * heap had moved as an image lost its bytes with the slot, #651) */
+static void slot_give(PbObj *o)
+{
+    const uint64_t v = coh_land(o);
+    if (v) {
+        coh_wait(v);
+        coh_adopt();
+        HLE_RUN_STATIC(unsigned, s_logged, 0)
+        if (s_logged++ < 8) {
+            hle_log("xbased-hle-pb", "surface %u (%08x %ux%u): its image into memory, its slot goes to another "
+                    "target (first 8 logged)", o->id, o->d.pa, o->d.w, o->d.h);
+        }
+    }
+    coh_forget(o);
 }
 
 /* Whether a new object takes a free slot: the targets of their own (not a
@@ -1003,7 +1024,7 @@ static uint32_t object(uint32_t pa, uint32_t xfmt, uint32_t pitch, uint32_t w, u
             }
             return 0;
         }
-        coh_forget(o);
+        slot_give(o);
         HleCmdObjDestroy *x = begin(HLE_OP_OBJ_DESTROY, sizeof(*x));
         x->after = 0;
         x->id = o->id;
@@ -1139,7 +1160,7 @@ static bool span_written(uint32_t lo, uint32_t len, const uint64_t h[2])
     const uint32_t hi = lo + len, p0 = lo & ~4095u, pl = (hi - 1) & ~4095u;
     HLE_RUN_STATIC(int, whole, -1) /* debug: XBASED_HLE_PB_RTEDGE=0, every page by its bit (A/B) */
     if (whole < 0) {
-        const char *e = getenv("XBASED_HLE_PB_RTEDGE");
+        const char *e = nc_devenv("XBASED_HLE_PB_RTEDGE");
         whole = e && !strcmp(e, "0");
     }
     if (whole) {
@@ -1323,7 +1344,7 @@ static bool rtlog_on(void)
 {
     HLE_RUN_STATIC(int, on, -1)
     if (on < 0) {
-        on = getenv("XBASED_HLE_PB_RTLOG") != NULL;
+        on = nc_devenv("XBASED_HLE_PB_RTLOG") != NULL;
     }
     return on || g_dlog_left > 0;       /* and among the draw log's draws (debug.xbased.pbdraws) */
 }
@@ -1491,7 +1512,7 @@ static void writeback_reads(uint32_t id, bool reads)
 {
     HLE_RUN_STATIC(int, cpu_wb, -1)
     if (cpu_wb < 0) {
-        const char *e = getenv("XBASED_HLE_PB_CPUWB");
+        const char *e = nc_devenv("XBASED_HLE_PB_CPUWB");
         cpu_wb = !(e && !strcmp(e, "0"));
     }
     const HleSurfDesc *d = id ? object_desc(id) : NULL;
@@ -2131,8 +2152,6 @@ static void sync_rt(void)
             v->w = MIN(cw, w - cx);
             v->h = MIN(ch, h - cy);
         }
-        v->minz = 0.0f;
-        v->maxz = 1.0f;
         int32_t r[4], ex[8][4];
         unsigned nex;
         if (window_clip(swz ? w : cx + cw, swz ? h : cy + ch, r)) {
@@ -2201,7 +2220,7 @@ static void rt_first_write(bool full)
             memset(c, 0, sizeof(*c));
             c->src = t->id;
             c->dst = o->id;
-            c->resolve = HLE_COPY_BYTES;
+            c->bytes = 1;
             hle_fe_commit();
             o->written = ++g_pd.wseq;
             coh_drawn(o);
@@ -2245,6 +2264,40 @@ static float zfloat_scale(bool z24)
         s[z24] = v;
     }
     return s[z24];
+}
+
+/* A depth as the shaders have it (HLE_ZNORM_GLSL), 0 .. 1 */
+static inline float znorm(float z, float zs)
+{
+    return z * zs + z * (zs == 0x1p-24f || zs == 0x1p-16f ? zs * zs : 0.0f);
+}
+
+/* The draw's depth clip range (SET_CLIP_MIN, SET_CLIP_MAX) over the buffer's
+ * depths. The NV2A compares each sample's own depth, the edges in the range:
+ * here the clip volume cuts the primitives, so the range takes a step more at
+ * each end (half a step where a float holds it), for a vertex right on its
+ * edge. Empty or backwards (not set yet, a reset's zeros): the whole depth. */
+static void zrange(HleCmdDraw *d)
+{
+    float lo, hi;
+    const uint32_t l = R(0x0394), h = R(0x0398);
+    memcpy(&lo, &l, 4);
+    memcpy(&hi, &h, 4);
+    d->zmin = 0.0f;
+    d->zmax = 1.0f;
+    if (!(hi > lo)) {
+        return;
+    }
+    const float zs = d->zscale, pad = zs == 0x1p-24f ? 1.0f : zs == 0x1p-16f ? 0.5f : 0.0f;
+    const float a = znorm(lo - pad, zs), b = znorm(hi + pad, zs);
+    d->zmin = a > 0.0f ? MIN(a, 1.0f) : 0.0f;
+    d->zmax = b < 0x1.fffffcp-1f ? MAX(b, 0.0f) : 1.0f;     /* (a float format's far plane: zfloat_scale) */
+    HLE_RUN_STATIC(bool, said, 0)
+    if (!said && (d->zmin > 0.0f || d->zmax < 1.0f)) {
+        said = true;
+        hle_log("xbased-hle-pb", "zrange: a draw's own depth clip range (%.9g to %.9g)", (double)d->zmin,
+                (double)d->zmax);
+    }
 }
 
 /* A float depth buffer's clear value (F24: 8-bit exponent, 16-bit mantissa;
@@ -2540,7 +2593,6 @@ static void swap(void)
     __atomic_store_n(&g_pd.swap_ns, g_pd.kick_ns, __ATOMIC_RELAXED);
     g_pd.vis_unsent = false;                /* a swap submits */
     c->surf = id;
-    c->dump_off = HLE_SWAP_NO_DUMP;
     c->black = g_pd.blank;
     hle_hitch_pb_swap(c->swap_id);          /* before the back end stamps its stages */
     hle_fe_commit();
@@ -2658,7 +2710,6 @@ static void present_at(uint32_t id, uint64_t due_ns)
     c->swap_id = ++g_pd.swap_ids;
     const uint32_t swap_id = c->swap_id;
     c->surf = id;
-    c->dump_off = HLE_SWAP_NO_DUMP;
     c->black = g_pd.blank;
     shown_part(o, ax, ay, &c->src_w, &c->src_h);
     hle_hitch_pb_swap(c->swap_id);
@@ -2927,7 +2978,6 @@ void hle_pbd_gamma(const uint8_t rgb[3][256])
         return;
     }
     HleCmdGamma *c = begin(HLE_OP_GAMMA, sizeof(*c));
-    c->immediate = 1;
     memcpy(c->rgb, rgb, sizeof(c->rgb));
     hle_fe_commit();
     HLE_RUN_STATIC(unsigned, s_logged, 0)
@@ -3058,7 +3108,6 @@ void hle_pbd_overlay(bool show)
         s->value = hle_fe_next_value();
         s->swap_id = ++g_pd.swap_ids;
         s->surf = g_pd.shown_id;
-        s->dump_off = HLE_SWAP_NO_DUMP;
         s->black = g_pd.blank;
         shown_part(obj_of(g_pd.shown_id), g_pd.shown_ax, g_pd.shown_ay, &s->src_w, &s->src_h);
         hle_hitch_pb_swap(s->swap_id);      /* a frame to the monitor, not a gap */
@@ -3430,7 +3479,7 @@ static PbObj *owner_slot(uint32_t lo, uint32_t hi)
     }
     PbObj *o = evict_slot(lo, hi);
     if (o) {
-        coh_forget(o);
+        slot_give(o);
         HleCmdObjDestroy *x = begin(HLE_OP_OBJ_DESTROY, sizeof(*x));
         x->after = 0;
         x->id = o->id;
@@ -3880,6 +3929,24 @@ bool hle_pbd_blit_images(uint32_t sbase, uint32_t sp, uint32_t dbase, uint32_t d
         so = obj_of(src);
         dd = obj_of(dst);
     }
+    /* A source whose bytes the memory has: written there after its last draw
+     * (the CPU, a copy), or put into its image from there. The copy is
+     * memory's: an image's copy would leave the destination's memory
+     * without them. Thrillville keeps its textures and vertices in blocks
+     * its heap moves about with blits, over memory its thumbnails were
+     * rendered in before; a track piece's vertices went from image to image
+     * so, none of it in memory, until one of the images gave its slot to
+     * another target: the next move read old texture there, and the ride
+     * builder drew the track as spikes across the park, or nothing (#651,
+     * #217). */
+    uint32_t mlen;
+    if (units && so->d.pitch && dst != src &&
+        ((coh_managed(so, &mlen) && coh_mem_newer(so)) ||
+         (so->rows_mem && so->rows_mem == so->written && ix + w <= so->rows_mem_w && iy + h <= so->rows_mem_h))) {
+        rt_cpu_sync(src);
+        rt_cpu_sync(dst);
+        return false;
+    }
     /* a target made for the destination is its rows in memory, of a size a surface has (the
      * blit's place and size are the title's, 16 bits each) */
     /* ... and as wide as its pitch (rows wider than it spill under the next: memory's copy) */
@@ -3970,6 +4037,11 @@ void hle_pbd_blit(uint32_t dbase, uint32_t dp, uint32_t bpp, uint32_t ox, uint32
     hle_res_upload(dst, dbase, dp, 1, &r, pt);
     dd->written = ++g_pd.wseq;
     dd->mem_pitch = 0;
+    if (!ox && !oy) {
+        dd->rows_mem = dd->written;
+        dd->rows_mem_w = w;
+        dd->rows_mem_h = h;
+    }
     if (kept) {
         const uint64_t was = dd->synced;
         coh_synced(dd, len);                /* the copy's bytes are the image's too */
@@ -3990,6 +4062,7 @@ static uint32_t hash32(const void *p, size_t n)
 /* skipped draws by reason (debug: the log line) */
 enum {
     SK_EMIT_ARENA,
+    SK_EMIT_NO_PROGRAM,
     SK_DRAW_IMM_ARENA,
     SK_DRAW_INLINE_ARENA,
     SK_DRAW_ARRAYS_SPAN,
@@ -4001,6 +4074,7 @@ enum {
 };
 static const char *const k_skip_name[SK_N] = {
     "emit_arena",
+    "emit_no_program",
     "draw_imm_arena",
     "draw_inline_arena",
     "draw_arrays_span",
@@ -4042,7 +4116,6 @@ static void tex_flush(void)
     }
     memset(g_pd.tex, 0, TEX_SLOTS * sizeof(PbTex));
     g_pd.ntex = 0;
-    g_pd.tex_flushes++;
 }
 
 static int cmp_u64(const void *a, const void *b)
@@ -4709,7 +4782,7 @@ static uint32_t texture(unsigned s, bool *unset, bool *lin, bool *zcol)
      * so the host's filtering and mipmaps blend them as signed values */
     HLE_RUN_STATIC(int, nosign, -1) /* debug: XBASED_HLE_TEXSIGN=0 (vk/draw.c), as defined */
     if (nosign < 0) {
-        const char *e = getenv("XBASED_HLE_TEXSIGN");
+        const char *e = nc_devenv("XBASED_HLE_TEXSIGN");
         nosign = e && !strcmp(e, "0");
     }
     unsigned eff;
@@ -4940,7 +5013,7 @@ static void drawlog(const HleCmdDraw *d, bool ff)
     }
     hle_log("xbased-hle-pb", "draw %llu: %s prim %u count %u rt %u ds %u nbind %u stride %u surf "
             "[f%08x c%08x z%08x p%08x clip %08x %08x mask %08x] f0 %08x %08x %08x %08x n %08x at %x/%x/%x bl %x/%08x "
-            "z %x/%x/%x po %x %08x %08x skin %x va01 %08x %08x zclip %08x %08x zmm %x%s",
+            "z %x/%x/%x po %x %08x %08x skin %x va01 %08x %08x at %08x zclip %08x %08x zmm %x%s",
             (unsigned long long)g_pd.draws, ff ? "ff" : "prog", d->prim, d->count, g_pd.rt, g_pd.ds,
             d->nbind, d->bind_stride[0], R(NV097_SET_SURFACE_FORMAT), R(NV097_SET_SURFACE_COLOR_OFFSET),
             R(NV097_SET_SURFACE_ZETA_OFFSET), R(NV097_SET_SURFACE_PITCH),
@@ -4948,6 +5021,7 @@ static void drawlog(const HleCmdDraw *d, bool ff)
             R(0x0A60), R(0x0A64), R(0x0A68), R(0x0A6C), R(0x1E60), R(0x0300), R(0x033C), R(0x0340),
             R(0x0304), R(0x034C), R(0x030C), R(0x035C), R(0x0354), R(0x0338), R(0x0384), R(0x0388), R(0x0328),
             R(NV097_SET_VERTEX_DATA_ARRAY_FORMAT), R(NV097_SET_VERTEX_DATA_ARRAY_FORMAT + 4),
+            R(NV097_SET_VERTEX_DATA_ARRAY_OFFSET),
             R(0x0394), R(0x0398), R(0x1D78), tx);
 }
 
@@ -4973,7 +5047,7 @@ bool hle_pbd_novis(void)
 {
     HLE_RUN_STATIC(int, off, -1)
     if (off < 0) {
-        const char *e = getenv("XBASED_HLE_PB_NOVIS");
+        const char *e = nc_devenv("XBASED_HLE_PB_NOVIS");
         off = e && !strcmp(e, "1");
     }
     return off;
@@ -4985,7 +5059,7 @@ static int64_t kick_interval_ns(void)
 {
     HLE_RUN_STATIC(int64_t, ns, -1)
     if (ns < 0) {
-        const char *e = getenv("XBASED_HLE_PB_KICK_MS");
+        const char *e = nc_devenv("XBASED_HLE_PB_KICK_MS");
         ns = e ? (int64_t)atoi(e) * 1000000 : 4000000;
     }
     return ns;
@@ -5194,6 +5268,21 @@ static struct {
 } g_front;
 static __thread bool t_decoder;         /* the decode thread (hle_pbd_front_serve) */
 
+/* The guest's thread while the decoder does what it asked for at t0 (*word,
+ * still seen, changes then): most often a few microseconds' work, so watched
+ * for a while before it naps, a nap's shortest being half a millisecond on
+ * Windows; kicked again at each nap, in case the decoder had gone to wait. */
+#define DECODER_WATCH_NS 200000
+static void decoder_wait(const uint32_t *word, uint32_t seen, int64_t t0)
+{
+    if (hle_now_ns() - t0 < DECODER_WATCH_NS) {
+        hle_wait_line(word, seen);
+    } else {
+        hle_pb_kick();
+        g_usleep(100);
+    }
+}
+
 static void front_fill(uint32_t pa, uint32_t len)
 {
     if (t_decoder) {
@@ -5203,14 +5292,14 @@ static void front_fill(uint32_t pa, uint32_t len)
     g_front.len = len;
     const uint32_t r = __atomic_add_fetch(&g_front.req, 1, __ATOMIC_ACQ_REL);
     const int64_t t0 = hle_now_ns();
-    while (__atomic_load_n(&g_front.done, __ATOMIC_ACQUIRE) != r) {
+    hle_pb_kick();
+    for (uint32_t d; (d = __atomic_load_n(&g_front.done, __ATOMIC_ACQUIRE)) != r;) {
         if (hle_now_ns() - t0 > 100000000) {
             hle_log("xbased-hle-pb", "front buffer %08x: the decoder did not copy the frame in 100 ms "
                     "(the CPU writes over older memory)", pa);
             return;
         }
-        hle_pb_kick();
-        g_usleep(200);
+        decoder_wait(&g_front.done, d, t0);
     }
 }
 
@@ -5913,8 +6002,8 @@ static void comb_taps(HleCmdDraw *d, uint64_t prog)
  * resolution (obj_native) */
 static bool at_scale(const HleSurfDesc *d)
 {
-    const bool small = !d->role && !d->pitch && !d->parent && d->faces <= 1 && MAX(d->w, d->h) <= 128;
-    const bool half = d->pitch && !d->role && !d->parent && d->w <= 360 && d->h <= 288;
+    const bool small = !d->pitch && !d->parent && d->faces <= 1 && MAX(d->w, d->h) <= 128;
+    const bool half = d->pitch && !d->parent && d->w <= 360 && d->h <= 288;
     return !d->native && !small && !half && MAX(d->w, d->h) <= 2048;
 }
 
@@ -6169,6 +6258,10 @@ static void emit(HleCmdDraw *d)
     bool cur = true;
     if (!ff) {
         prog = program();
+        if (!prog) {                    /* (its start past the program memory: nothing to run) */
+            skip(SK_EMIT_NO_PROGRAM);
+            return;
+        }
         if (g_pd.vuse_ok) {
             cur = (g_pd.vuse.inputs & ~arrays & 0xFFFFu) != 0;
             if (!g_pd.vuse.rel) {
@@ -6302,6 +6395,7 @@ static void emit(HleCmdDraw *d)
      * a float format's own (zfloat_scale) */
     d->zscale = (R(NV097_SET_CONTROL0) & 0x1000u) ? zfloat_scale(zf == 2) : zf == 1 ? 1.0f / 65536.0f
                                                                            : 1.0f / 16777216.0f;
+    zrange(d);
     /* A viewport of MinZ = MaxZ (its z scale c[58].z 0, a program whose z
      * is the viewport transform's): every vertex has the depth c[59].z, one
      * value to the NV2A's depth test. Shenmue II draws its sky in three
@@ -6322,8 +6416,7 @@ static void emit(HleCmdDraw *d)
         const int zc = zvp ? (VPSCL + 1) * 4 + 2 : g_pd.vuse.zc;
         float z;
         memcpy(&z, &g_pd.consts[zc >> 2][zc & 3], sizeof(z));
-        const float zs = d->zscale;
-        const float zn = z * zs + z * (zs == 0x1p-24f || zs == 0x1p-16f ? zs * zs : 0.0f);
+        const float zn = znorm(z, d->zscale);
         d->zconst = zn >= 0.0f && zn <= 1.0f ? zn : -1.0f;  /* (past the planes: culled, as before) */
         HLE_RUN_STATIC(bool, said, 0)
         if (!said && d->zconst >= 0.0f) {
@@ -6332,7 +6425,6 @@ static void emit(HleCmdDraw *d)
                     "as their depth range", (double)d->zconst);
         }
     }
-    d->ff_ubo = HLE_DRAW_NO_UBO;
     drawlog(d, ff);
     HleCmdDraw *c = begin(HLE_OP_DRAW, sizeof(*c));
     *c = *d;
@@ -6425,6 +6517,16 @@ static void draw_inline(void)
     g_inl.vsize = vsize;
     emit(&d);
     g_inl.dst = NULL;
+    for (uint32_t v = 0; g_dlog_left > 0 && v < n && v < 4; v++) {  /* debug: its corners */
+        char t[256];
+        int k = 0;
+        for (uint32_t w = 0; w < vsize / 4 && w < 12; w++) {
+            float f;
+            memcpy(&f, dst + v * vsize + w * 4, 4);
+            k += snprintf(t + k, sizeof(t) - (size_t)k, " %.6g", (double)f);
+        }
+        hle_log("xbased-hle-pb", "  vertex %u:%s", v, t);
+    }
 }
 
 /* The decode thread, between methods: a guest store waits for `value` (the
@@ -6450,7 +6552,7 @@ static void vbrace(uint32_t from, uint32_t len, uint32_t stride, int posoff, con
 {
     HLE_RUN_STATIC(int, on, -1)
     if (on < 0) {
-        const char *e = getenv("XBASED_HLE_PB_VBRACE");
+        const char *e = nc_devenv("XBASED_HLE_PB_VBRACE");
         on = e && atoi(e) > 0;
     }
     if (!on) {
@@ -8111,7 +8213,7 @@ static struct {
     uint32_t pa, len;
     bool read;
     uint64_t v;
-    int state;                              /* FILL_* (atomic) */
+    uint32_t state;                         /* FILL_* (atomic) */
     int busy;                               /* a guest thread's request in flight */
 } g_fill;
 
@@ -8131,8 +8233,9 @@ static uint64_t coh_fill(uint32_t pa, uint32_t len, bool read)
     hle_pb_boundary_request(1);
     const int64_t t0 = hle_now_ns();
     uint64_t v = 0;
+    hle_pb_kick();
     for (;;) {
-        int s = __atomic_load_n(&g_fill.state, __ATOMIC_ACQUIRE);
+        uint32_t s = __atomic_load_n(&g_fill.state, __ATOMIC_ACQUIRE);
         if (s == FILL_DONE) {
             v = g_fill.v;
             break;
@@ -8144,8 +8247,7 @@ static uint64_t coh_fill(uint32_t pa, uint32_t len, bool read)
                     "(the guest reads older memory)", pa);
             break;
         }
-        hle_pb_kick();
-        g_usleep(100);
+        decoder_wait(&g_fill.state, s, t0);
     }
     __atomic_store_n(&g_fill.state, FILL_IDLE, __ATOMIC_RELEASE);
     __atomic_store_n(&g_fill.busy, 0, __ATOMIC_RELEASE);
@@ -8154,7 +8256,7 @@ static uint64_t coh_fill(uint32_t pa, uint32_t len, bool read)
 
 static void coh_serve(void)
 {
-    int s = FILL_ASKED;
+    uint32_t s = FILL_ASKED;
     if (__atomic_load_n(&g_fill.state, __ATOMIC_ACQUIRE) != FILL_ASKED ||
         !__atomic_compare_exchange_n(&g_fill.state, &s, FILL_TAKEN, false, __ATOMIC_ACQ_REL,
                                      __ATOMIC_ACQUIRE)) {
