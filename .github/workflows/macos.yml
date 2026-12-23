@@ -1,0 +1,83 @@
+# The Mac package (Apple Silicon), built by hand from the Actions tab when a
+# version is released: the same zip tools/release/package_macos.sh makes on a
+# Mac. It ends up in the run's artifacts.
+
+name: Mac package
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: xbased
+
+      - name: Tools
+        run: |
+          brew install ninja
+          clang --version | head -1
+          cmake --version | head -1
+          cargo --version
+
+      - name: Dependencies kept from an earlier run
+        id: deps
+        uses: actions/cache/restore@v4
+        with:
+          path: deps
+          key: deps-macos-${{ hashFiles('xbased/tools/fetch_deps.sh') }}
+
+      - name: Fetch the dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: |
+          bash xbased/tools/fetch_deps.sh "$GITHUB_WORKSPACE/deps"
+          rm -rf deps/librashader-src/target
+          test -f deps/librashader/librashader.dylib
+
+      - name: Keep the dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: deps
+          key: deps-macos-${{ hashFiles('xbased/tools/fetch_deps.sh') }}
+
+      - name: Configure
+        run: |
+          cmake -S xbased/native -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DXBASED_LTO=ON -DNC_DEPS="$GITHUB_WORKSPACE/deps"
+          grep -E '^(CMAKE_BUILD_TYPE|XBASED_LTO|XBASED_DEVCTL)[:=]' build/CMakeCache.txt
+
+      - name: Build
+        run: ninja -C build xbased
+
+      - name: Package
+        run: |
+          bash xbased/tools/release/package_macos.sh "$GITHUB_WORKSPACE/build" "$GITHUB_WORKSPACE/dist"
+          cd dist
+          unzip -q ./*.zip -d check
+          codesign --verify --deep --strict -v check/*/xbased.app
+          for f in check/*/xbased.app/Contents/MacOS/* check/*/xbased.app/Contents/Frameworks/*.dylib; do
+            echo "$f: $(lipo -archs "$f"), macOS $(otool -l "$f" | awk '/minos|^ *version /{print $2; exit}')"
+          done
+          shasum -a 256 ./*.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64
+          path: dist/*.zip
+          retention-days: 7
+          if-no-files-found: error
