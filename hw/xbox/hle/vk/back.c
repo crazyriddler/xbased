@@ -2478,6 +2478,18 @@ static void cmd_copy(const HleCmdCopy *c)
         return;
     }
     VkCommandBuffer cb = cb_get();
+    if (c->mix) {
+        const char *no = s->aspect & VK_IMAGE_ASPECT_COLOR_BIT ? hle_mix_pass(cb, g_back.cur, s, d, n, br, c->mix) :
+                                                                "depth";
+        if (no) {
+            if (g_back.st.copy_skips++ < 8) {
+                hle_log("xbased-hle-back", "copy %u -> %u skipped: not mixed (%s)", c->src, c->dst, no);
+            }
+            return;
+        }
+        hle_surf_written(d);
+        return;
+    }
     hle_surf_transition(cb, s, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     hle_surf_level_dst(cb, d, d->d.parent ? 0 : c->dst_level);    /* (a level of its own: mips_of_targets) */
     hle_surf_written(d);

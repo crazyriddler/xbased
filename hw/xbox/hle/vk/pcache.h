@@ -20,6 +20,11 @@ void hle_pcache_title(void);
  * and the title's pack let go of (VK_NULL_HANDLE till the next title). */
 void hle_pcache_title_end(void);
 VkPipelineCache hle_pcache_get(void);
+/* n builds of the run ending go on past it (their results let go of as they
+ * end, each with hle_pcache_orphan_done): its cache stays till the last.
+ * Before hle_pcache_title_end; any thread. */
+void hle_pcache_orphans(unsigned n);
+void hle_pcache_orphan_done(void);
 /* The interpreters' own caches (vk/draw.c g_ub), the process's, the same for
  * every title: their pipelines and SPIR-V in files of their own, named by
  * their texts (key); another version's files are removed. */

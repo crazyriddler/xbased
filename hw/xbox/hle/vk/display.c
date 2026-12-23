@@ -39,7 +39,8 @@ static struct {
     bool present_late;          /* hle_disp_present_late */
     uint32_t want;              /* ... the latest swap presented before it was written */
     uint64_t want_due;          /* ... and when it is due */
-    uint32_t fronts;            /* frames made front so far (hle_disp_wait_front) */
+    uint32_t fronts;            /* frames made front so far (hle_disp_wait_front), */
+    int64_t fronts_ns;          /* the last when */
     unsigned behind;            /* frames in a row the GPU ended after their flip (gpu_ended), */
     int64_t behind_ns;          /* ... at least this long after it (0: not looked at) */
 } g_disp;
@@ -280,6 +281,14 @@ VkImage hle_disp_image(int slot)
     return g_disp.s[slot].img;
 }
 
+/* A frame for the presenter, which may be waiting for it (hle_disp_wait_front) */
+static void one_more_front(void)
+{
+    g_disp.fronts++;
+    g_disp.fronts_ns = hle_now_ns();
+    hle_cond_broadcast(&g_disp.cond);
+}
+
 /* Slot i (holding swap_id) becomes the front image; the front one before
  * and older frames not shown are let go. Under the lock. The presenter
  * takes it once its copy is submitted (hle_disp_end_write), so a front
@@ -300,8 +309,7 @@ static void to_front(int i, uint32_t swap_id)
     g_disp.s[i].front_ns = hle_now_ns();
     g_disp.st.presented++;
     if (g_disp.s[i].written && !g_disp.s[i].early) {
-        g_disp.fronts++;
-        hle_cond_broadcast(&g_disp.cond);   /* a presenter waiting for it (hle_disp_wait_front) */
+        one_more_front();
     }
     hle_hitch_frame(swap_id, HLE_FR_FRONT);
 }
@@ -392,8 +400,7 @@ void hle_disp_end_write(int slot)
     s->written = true;
     s->early = s->state == SLOT_PENDING && early_now();
     if (s->state == SLOT_FRONT || s->early) {
-        g_disp.fronts++;                  /* presented while it was written: shown now */
-        hle_cond_broadcast(&g_disp.cond);
+        one_more_front();                 /* presented while it was written: shown now */
     }
     hle_mutex_unlock(&g_disp.lock);
 }
@@ -561,6 +568,14 @@ uint32_t hle_disp_gamma_seq(void)
 uint32_t hle_disp_fronts(void)
 {
     return hle_atomic_load_acquire(&g_disp.fronts);
+}
+
+int64_t hle_disp_front_age(void)
+{
+    hle_mutex_lock(&g_disp.lock);
+    const int64_t at = g_disp.fronts_ns;
+    hle_mutex_unlock(&g_disp.lock);
+    return at ? hle_now_ns() - at : 0;
 }
 
 bool hle_disp_wait_front(uint32_t seen, int ms)

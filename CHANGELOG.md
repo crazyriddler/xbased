@@ -1,5 +1,37 @@
 # xbased changelog
 
+## 1.4.7 (2026-12)
+
+### New
+- Fast forward speeds up the whole console to four times its speed, so it
+  works in videos, menus and loading screens too (#871).
+- On Xbox Series, games can load from a folder shared on your home network.
+  It's Network folder in Add games, and the Xbox guide has the steps.
+
+### Changes
+- Smoother frame pacing with V-Sync on Windows, Linux and Xbox Series, on
+  variable refresh rate displays and on the rest.
+- The animations into a game and back take half the time (#869).
+- On Windows with AMD graphics, games start sooner and savestates load
+  faster.
+- Leaving a game or loading a savestate no longer waits for shaders that
+  are still compiling.
+- When xbased crashes on Linux, Android or Mac, the log says where (#876).
+
+### Fixes
+- 007 From Russia With Love ran at half its speed at higher resolutions on
+  slower graphics cards (#874).
+- Fireblade's thermal camera showed a still picture (#221).
+- The CRT filters had no scanlines in games that run at 720p or 1080i
+  (#869).
+- Loading a savestate stretched the picture for a moment (#860).
+- Import from xemu left the saves of Serious Sam II, NASCAR Thunder 2004,
+  Spy vs Spy and Gotcha! damaged (#646).
+- On Xbox Series, things could be missing from the picture while a game's
+  shaders compiled.
+- On Android, USB drives didn't show up until xbased was closed and opened
+  again (#851).
+
 ## 1.4.6 (2026-12)
 
 ### New

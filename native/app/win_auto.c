@@ -153,6 +153,10 @@ static void act(const char *a, const char *label)
         nc_win_card_toggle();
         return;
     }
+    if (!_stricmp(a, "ff")) {
+        nc_win_ff_toggle();
+        return;
+    }
     if (!_stricmp(a, "menu")) {
         g_auto.menu = true;
         return;

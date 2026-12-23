@@ -383,8 +383,8 @@ public class XbasedActivity extends SDLActivity {
     }
 
     /** native (dash_browse.c): the SD cards and USB drives mounted, a line each with its
-     *  folder, its name and xbased's own folder on it, tabs between (most phones don't let
-     *  /storage be listed) */
+     *  folder (none: it can't be opened), its name and xbased's own folder on it, tabs between
+     *  (most phones don't let /storage be listed), then what Android told of it, for the log */
     public String xbasedVolumes() {
         final StringBuilder sb = new StringBuilder();
         try {
@@ -392,7 +392,13 @@ public class XbasedActivity extends SDLActivity {
             final File[] own = getExternalFilesDirs(null);
             for (StorageVolume v : sm.getStorageVolumes()) {
                 final String st = v.getState();
-                if (v.isPrimary() || !(Environment.MEDIA_MOUNTED.equals(st) || Environment.MEDIA_MOUNTED_READ_ONLY.equals(st))) {
+                if (v.isPrimary()) {
+                    continue;
+                }
+                final String told = " (" + st + ", id " + v.getUuid() + (XbasedPaths.allFiles(this) ? "" : ", no access to all files")
+                    + (XbasedPaths.usbOpen() ? "" : ", USB drives not open to this process") + ")";
+                if (!(Environment.MEDIA_MOUNTED.equals(st) || Environment.MEDIA_MOUNTED_READ_ONLY.equals(st))) {
+                    sb.append('\t').append(v.getDescription(this)).append("\t\t").append(told).append('\n');
                     continue;
                 }
                 String dir = Build.VERSION.SDK_INT >= 30 && v.getDirectory() != null ? v.getDirectory().getAbsolutePath() : null;
@@ -415,9 +421,8 @@ public class XbasedActivity extends SDLActivity {
                         dir = usb.getPath();
                     }
                 }
-                if (dir != null) {
-                    sb.append(dir).append('\t').append(v.getDescription(this)).append('\t').append(mine).append('\n');
-                }
+                sb.append(dir != null ? dir : "").append('\t').append(v.getDescription(this)).append('\t').append(mine)
+                    .append('\t').append(told).append('\n');
             }
         } catch (RuntimeException e) {
             /* (none told: /storage's listing is still tried) */

@@ -181,9 +181,13 @@ uint64_t nc_cpu_host_cycles(void)
 #endif
 }
 
-uint64_t nc_cpu_guest_cycles(NcCpu *cpu)
+uint64_t nc_cpu_guest_cycles(NcCpu *cpu, uint64_t at)
 {
-    return nc_cpu_host_cycles() - cpu->cycle_offset;
+    return at - cpu->cycle_offset;
+}
+
+void nc_cpu_tsc_rate(NcCpu *cpu, unsigned n)
+{
 }
 
 void nc_cpu_guest_cycles_set(NcCpu *cpu, uint64_t ticks)

@@ -215,6 +215,8 @@ typedef struct PbObj {
                                            pages cleaned then (z_sum_ok): more since, the CPU wrote
                                            there after it */
     bool z_sum_ok;
+    bool zw_due;                        /* bound over a colour target's memory: its words not
+                                           looked at yet (zwrite_due) */
 } PbObj;
 
 /* A texture the stage registers described: the back end's image of it,
@@ -1652,6 +1654,21 @@ static void zwrite_from_colour(uint32_t ds)
     }
 }
 
+/* ... once something takes the depth buffer's contents (o; NULL: none): a
+ * draw that tests depth or stencil, a clear of either, a texture. Bound, it
+ * may be no more than what D3D left there: 007 From Russia With Love asks
+ * for each of its lights' halos how much of the light is in sight by some
+ * points drawn into a colour target, no test on, the depth buffer bound the
+ * same memory. Converted at each bind, 9 passes over the whole target at the
+ * render scale, some 30 halos a frame took a Radeon 890M to 12 fps (#874). */
+static void zwrite_due(PbObj *o)
+{
+    if (o && o->zw_due) {
+        o->zw_due = false;
+        zwrite_from_colour(o->id);
+    }
+}
+
 /* The stencil drawn through a colour target over the depth buffer's own
  * memory: a 32-bit colour target at the bound D24S8 buffer's address, blue
  * alone written, is the words' low byte, the stencil, to the NV2A. Scaler
@@ -1690,6 +1707,7 @@ static void zalias(void)
     if (g_pd.za_rt == ro->id && g_pd.za_ds == zo->id) {
         return;
     }
+    zwrite_due(g_pd.ds_obj);
     zalias_store();
     HleCmdZRead *z = begin(HLE_OP_ZREAD, sizeof(*z));
     z->dst = ro->id;
@@ -2051,10 +2069,8 @@ static void sync_rt(void)
             if (g_pd.objs[i].id == ds && g_pd.objs[i].z_vread) {
                 z_snap(&g_pd.objs[i]);
             }
+            g_pd.objs[i].zw_due |= g_pd.objs[i].id == ds && ds != g_pd.ds;
         }
-    }
-    if (ds && ds != g_pd.ds) {
-        zwrite_from_colour(ds);
     }
     PbObj *ro = rt && ds ? obj_of(rt) : NULL;
     if (ro) {
@@ -2318,6 +2334,9 @@ static float zfloat_clear(uint32_t v, bool z24)
 static void clear(uint32_t flags)
 {
     sync_rt();
+    if (flags & 3) {
+        zwrite_due(g_pd.ds_obj);
+    }
     zalias_store();
     uint32_t hr = R(NV097_SET_CLEAR_RECT_HORIZONTAL), vr = R(NV097_SET_CLEAR_RECT_VERTICAL);
     /* the rect in logical pixels, the surface's scaled by its antialiasing */
@@ -3852,7 +3871,8 @@ static const HleSurfDesc *object_desc(uint32_t id)
  * copies, the character came back on red, a black band over its head (the
  * copy's 4096 x 64 rows into the 256 x 256 target). */
 bool hle_pbd_blit_images(uint32_t sbase, uint32_t sp, uint32_t dbase, uint32_t dp, uint32_t bpp,
-                         uint32_t ix, uint32_t iy, uint32_t ox, uint32_t oy, uint32_t w, uint32_t h)
+                         uint32_t ix, uint32_t iy, uint32_t ox, uint32_t oy, uint32_t w, uint32_t h,
+                         uint32_t mix)
 {
     if (!g_pd.on || !g_pd.device) {
         return false;
@@ -3875,6 +3895,21 @@ bool hle_pbd_blit_images(uint32_t sbase, uint32_t sp, uint32_t dbase, uint32_t d
         dst = fit ? fit->id : 0;
     }
     PbObj *so = obj_of(src), *dd = obj_of(dst);
+    /* Mixed with a target's image, which its memory may not have (a frame
+     * buffer's never lands): the GPU's always, a source that is no target's
+     * pixels made one of its memory first. */
+    const HleFmtInfo *di = mix && dd && dd->d.pitch ? hle_fmt_info(dd->d.xfmt) : NULL;
+    const bool on_image = di && di->bpp == bpp * 8 && dst != src && sp && ix + w <= sp / bpp && iy + h <= 4096 &&
+                          (uint64_t)sbase + (uint64_t)sp * (iy + h) <= hle_ram_size();
+    if (on_image && (!so || so->d.pitch != sp || hle_fmt_info(so->d.xfmt)->bpp != bpp * 8 ||
+                     ix + w > so->d.w || iy + h > so->d.h)) {
+        src = object(sbase, dd->d.xfmt, sp, sp / bpp, iy + h);
+        so = obj_of(src);
+        dd = obj_of(dst);                   /* (a slot may have gone to it) */
+    }
+    if (on_image && so) {
+        rt_cpu_sync(src);                   /* its memory's pixels, where they are the newer */
+    }
     /* The blit's pixels the source's own, or the copy is a block of bytes
      * to the 2D engine (Y8 rows over a 32-bit target), memory's below.
      * Morrowind copies each 64 x 64 tile of its world map (16 KiB) as
@@ -3889,8 +3924,8 @@ bool hle_pbd_blit_images(uint32_t sbase, uint32_t sp, uint32_t dbase, uint32_t d
      * a frame before; from the images' corners, the vertices were pixels */
     const bool units = si && si->bpp == bpp * 8 && so->d.pitch == sp;
     if (g_dlog_left > 0) {
-        hle_log("xbased-hle-pb", "blit %08x/%u -> %08x/%u bpp %u %ux%u from %u,%u to %u,%u objects %u -> %u",
-                sbase, sp, dbase, dp, bpp, w, h, ix, iy, ox, oy, src, dst);
+        hle_log("xbased-hle-pb", "blit %08x/%u -> %08x/%u bpp %u %ux%u from %u,%u to %u,%u objects %u -> %u mix %x",
+                sbase, sp, dbase, dp, bpp, w, h, ix, iy, ox, oy, src, dst, mix);
     }
     /* A swizzled target's whole block of bytes, as they are, into memory of
      * the same size: the same image there (its bytes in their order), into
@@ -3900,7 +3935,7 @@ bool hle_pbd_blit_images(uint32_t sbase, uint32_t sp, uint32_t dbase, uint32_t d
      * copy waited behind the target's landing, which the free dropped, and
      * the logo it held for two seconds was black. */
     const uint32_t slen = si && so && !so->d.pitch ? so->d.w * so->d.h * (si->bpp / 8) : 0;
-    if (slen && bpp && !ix && !iy && !ox && !oy && (uint64_t)w * bpp * h == slen &&
+    if (slen && !mix && bpp && !ix && !iy && !ox && !oy && (uint64_t)w * bpp * h == slen &&
         (h == 1 || (sp == w * bpp && dp == w * bpp)) && sbase == so->d.pa &&
         (uint64_t)dbase + slen <= hle_ram_size() &&
         (!dd || (!dd->d.pitch && dd->d.xfmt == so->d.xfmt && dd->d.w == so->d.w && dd->d.h == so->d.h))) {
@@ -3940,7 +3975,7 @@ bool hle_pbd_blit_images(uint32_t sbase, uint32_t sp, uint32_t dbase, uint32_t d
      * builder drew the track as spikes across the park, or nothing (#651,
      * #217). */
     uint32_t mlen;
-    if (units && so->d.pitch && dst != src &&
+    if (units && !on_image && so->d.pitch && dst != src &&
         ((coh_managed(so, &mlen) && coh_mem_newer(so)) ||
          (so->rows_mem && so->rows_mem == so->written && ix + w <= so->rows_mem_w && iy + h <= so->rows_mem_h))) {
         rt_cpu_sync(src);
@@ -3951,7 +3986,7 @@ bool hle_pbd_blit_images(uint32_t sbase, uint32_t sp, uint32_t dbase, uint32_t d
      * blit's place and size are the title's, 16 bits each) */
     /* ... and as wide as its pitch (rows wider than it spill under the next: memory's copy) */
     const uint32_t nw = bpp && ox + w <= dp / bpp ? dp / bpp : 0, nh = oy + h;
-    if (units && so->d.pitch && !dd && dp && nw && nw <= 8192 && nh <= 8192 &&
+    if (units && !mix && so->d.pitch && !dd && dp && nw && nw <= 8192 && nh <= 8192 &&
         (uint64_t)dbase + (uint64_t)dp * nh <= hle_ram_size()) {
         dst = object(dbase, so->d.xfmt, dp, nw, nh);
         so = obj_of(src);                   /* (a slot may have gone to it) */
@@ -3963,10 +3998,11 @@ bool hle_pbd_blit_images(uint32_t sbase, uint32_t sp, uint32_t dbase, uint32_t d
         return false;
     }
     coh_first_write(so, false);
-    coh_first_write(dd, !ox && !oy && ox + w >= dd->d.w && oy + h >= dd->d.h);
+    coh_first_write(dd, !mix && !ox && !oy && ox + w >= dd->d.w && oy + h >= dd->d.h);
     HleCmdCopy *c = begin(HLE_OP_COPY, sizeof(*c));
     c->src = src;
     c->dst = dst;
+    c->mix = mix;
     c->nrects = 1;
     c->rect[0] = (HleRect){ (int32_t)ix, (int32_t)iy, (int32_t)(ix + w), (int32_t)(iy + h) };
     c->x[0] = (int32_t)ox;
@@ -4205,9 +4241,9 @@ static uint32_t zread(uint32_t pa, uint32_t w, uint32_t h, uint32_t pitch, const
     if (pitch < w * bpp) {
         pitch = w * bpp;
     }
-    const PbObj *src = NULL;
+    PbObj *src = NULL;
     for (unsigned i = 0; i < g_pd.nobjs; i++) {
-        const PbObj *o = &g_pd.objs[i];
+        PbObj *o = &g_pd.objs[i];
         /* (its first h rows: Tomb Raider Legend's water reads its 640 x 480
          * depth buffer as a 640 x 448 texture, which came from memory the
          * GPU never wrote. Or a texture taller than the buffer, its rows past
@@ -4312,6 +4348,7 @@ static uint32_t zread(uint32_t pa, uint32_t w, uint32_t h, uint32_t pitch, const
             span_edges_set(pa, len, g_pd.zr[i].edge_hash);
         }
     }
+    zwrite_due(src);
     g_pd.zr[i].src = src->id;
     g_pd.zr[i].used = ++g_pd.zr_clock;
     HleCmdZRead *z = begin(HLE_OP_ZREAD, sizeof(*z));
@@ -4763,6 +4800,7 @@ static uint32_t texture(unsigned s, bool *unset, bool *lin, bool *zcol)
         }
     }
     if (best) {
+        zwrite_due(best);
         rt_cpu_sync(best->id);
     }
     if (fi && (fi->flags & HLE_FI_LIN) && !want_depth && !dxt && (!best || best->d.pitch)) {
@@ -6313,6 +6351,9 @@ static void emit(HleCmdDraw *d)
         g_pd.blk_gen = g_pd.cgen;
         g_pd.blk_curgen = g_pd.curgen;
         g_pd.blk_value = hle_fe_last_value();   /* after arena(): it may have kicked */
+    }
+    if (R(0x030C) || R(0x032C)) {       /* the depth test, the stencil's */
+        zwrite_due(g_pd.ds_obj);
     }
     zalias();
     rt_first_write(false);
@@ -8098,9 +8139,10 @@ static bool copy_covers(const PbObj *o, uint32_t len, uint32_t dlo, uint32_t dp,
  * as noted in g_coh_rows), at its scale. The copy comes after the landings
  * in flight over either range, the copies queued into either, and those
  * queued from its destination (they read it as they land); queued, the
- * guest's first write to its source waits for it too. */
+ * guest's first write to its source waits for it too. mix: the destination
+ * is read as well, whole, and the copy never queued. */
 uint64_t hle_pbd_copy_begin(uint32_t slo, uint32_t sp, uint32_t dlo, uint32_t dp, uint32_t row,
-                            uint32_t rows, uint32_t dbase)
+                            uint32_t rows, uint32_t dbase, bool mix)
 {
     g_coh_rows.id = 0;
     if (!g_pd.on || !rows || !row) {
@@ -8139,8 +8181,9 @@ uint64_t hle_pbd_copy_begin(uint32_t slo, uint32_t sp, uint32_t dlo, uint32_t dp
                 continue;
             }
             const bool src = o->d.pa < s1 && o->d.pa + len > s0;
-            const bool dst = o->d.pa < d1 && o->d.pa + len > d0 && !copy_covers(o, len, dlo, dp, row, rows, d0, d1);
-            if (src || (dst && (pass || o != rd))) {
+            const bool dst = o->d.pa < d1 && o->d.pa + len > d0 &&
+                             (mix || !copy_covers(o, len, dlo, dp, row, rows, d0, d1));
+            if (src || (dst && (mix || pass || o != rd))) {
                 v = MAX(v, coh_land(o));
             }
         }
@@ -8156,8 +8199,8 @@ uint64_t hle_pbd_copy_begin(uint32_t slo, uint32_t sp, uint32_t dlo, uint32_t dp
         kick();                             /* (a writeback in the open submission: sent, so a
                                                wait for the copy never waits on the decoder) */
     }
-    if (v && !hle_tl_land_copy(v, slo, sp, dlo, dp, row, rows, NULL, 0)) {
-        coh_wait(v);                        /* no room in the queue: made now, after its landings */
+    if (v && (mix || !hle_tl_land_copy(v, slo, sp, dlo, dp, row, rows, NULL, 0))) {
+        coh_wait(v);                        /* mixed, or no room in the queue: made now, after its landings */
         coh_adopt();
         v = 0;
     }

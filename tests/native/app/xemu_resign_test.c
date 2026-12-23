@@ -15,6 +15,11 @@
  *   locked to that console; it comes out encrypted for this one's.
  *   Scarface (#646): 8 KiB blocks, each its data and its signature.
  *   007 Nightfire (#806): at 9, over [29, end).
+ *   Serious Sam II (#646): [0, 12) at 12, then blocks of the size at 4, each
+ *   with its signature after it.
+ *   Places none of the finders knows (#646): NASCAR Thunder 2004's, one at 13
+ *   over what follows it but the last 20 bytes, those the signature of the
+ *   first and what it covers; and one like Spy vs Spy's, at 4 over part of the rest.
  * And the folder import with no BIOS: the retail key (a stand-in here). */
 #include "native/app/ui/xemu_import.c"
 
@@ -238,6 +243,74 @@ int main(void)
         size_t m = 0;
         uint8_t *o = read_all("resign_test/UDATA/4d530004/000000000001/save", &m);
         CHECK(o && m == n && sig_ok(o, 9, k_zero, 29, n), "Nightfire: its signature at 9");
+        SDL_free(o);
+    }
+    /* Serious Sam II: 98304 bytes, a 12-byte header and its signature, then 8 KiB blocks with theirs */
+    {
+        const uint32_t n = 98304, bs = 8192;
+        uint8_t *d = calloc(1, n);
+        for (uint32_t i = 0; i < n; i++) {
+            d[i] = (uint8_t)(i * 11 + 1);
+        }
+        wr32(d, 20), wr32(d + 4, bs), wr32(d + 8, 1);
+        put_sig(d, 12, k_xemu, 0, 12);
+        for (uint32_t a = 32; a < n; a += bs + 20) {
+            const uint32_t e = n - a > bs + 20 ? a + bs : n - 20;
+            put_sig(d, e, k_xemu, a, e);
+        }
+        save("resign_test/UDATA/4d530004/000000000001/save", d, n);
+        run_resign(dir, "UDATA/4d530004/000000000001/save", 0x4d530004);
+        size_t m = 0;
+        uint8_t *o = read_all("resign_test/UDATA/4d530004/000000000001/save", &m);
+        CHECK(o && m == n && sig_ok(o, 12, k_zero, 0, 12), "Serious Sam II: its header");
+        for (uint32_t a = 32; o && a < n; a += bs + 20) {
+            const uint32_t e = n - a > bs + 20 ? a + bs : n - 20;
+            CHECK(sig_ok(o, e, k_zero, a, e), "Serious Sam II: the block at %u", a);
+        }
+        SDL_free(o);
+        free(d);
+    }
+    /* NASCAR Thunder 2004: 9709 bytes, a 13-byte name, the signature of [33, end - 20), the last 20 that of [13, end - 20) */
+    {
+        const uint32_t n = 9709;
+        uint8_t *d = calloc(1, n);
+        for (uint32_t i = 0; i < 6000; i++) {
+            d[i] = (uint8_t)(i * 23 + 5);
+        }
+        put_sig(d, 13, k_xemu, 33, n - 20);
+        put_sig(d, n - 20, k_xemu, 13, n - 20);
+        save("resign_test/UDATA/4d530004/000000000001/save", d, n);
+        run_resign(dir, "UDATA/4d530004/000000000001/save", 0x4d530004);
+        size_t m = 0;
+        uint8_t *o = read_all("resign_test/UDATA/4d530004/000000000001/save", &m);
+        CHECK(o && m == n && sig_ok(o, 13, k_zero, 33, n - 20), "NASCAR: the signature at 13");
+        CHECK(o && m == n && sig_ok(o, n - 20, k_zero, 13, n - 20), "NASCAR: the last one, over the first");
+        SDL_free(o);
+        /* the two over the same bytes */
+        put_sig(d, 13, k_xemu, 33, n - 20);
+        put_sig(d, n - 20, k_xemu, 34, n - 20);
+        save("resign_test/UDATA/4d530004/000000000001/save", d, n);
+        run_resign(dir, "UDATA/4d530004/000000000001/save", 0x4d530004);
+        o = read_all("resign_test/UDATA/4d530004/000000000001/save", &m);
+        CHECK(o && m == n && sig_ok(o, 13, k_zero, 33, n - 20) && sig_ok(o, n - 20, k_zero, 34, n - 20),
+              "two signatures over nearly the same bytes");
+        SDL_free(o);
+        free(d);
+    }
+    /* Spy vs Spy: 4128 bytes, the length of its data, the signature at 4 of the 4096 from 24 on */
+    {
+        const uint32_t n = 4128;
+        uint8_t d[4128] = {0};
+        for (uint32_t i = 0; i < 1000; i++) {
+            d[i] = (uint8_t)(i * 31 + 17);
+        }
+        wr32(d, 4096);
+        put_sig(d, 4, k_xemu, 24, 24 + 4096);
+        save("resign_test/UDATA/4d530004/000000000001/save", d, n);
+        run_resign(dir, "UDATA/4d530004/000000000001/save", 0x4d530004);
+        size_t m = 0;
+        uint8_t *o = read_all("resign_test/UDATA/4d530004/000000000001/save", &m);
+        CHECK(o && m == n && sig_ok(o, 4, k_zero, 24, 24 + 4096), "Spy vs Spy: its signature at 4");
         SDL_free(o);
     }
     /* Neversoft (Tony Hawk): the whole 98304 bytes signed at 0, that place zeros while signed */

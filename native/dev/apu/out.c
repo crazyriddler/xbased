@@ -94,7 +94,7 @@ int apu_out_queued(void)
     return (int)(apu_ld_acq(&g_out.head) - apu_ld_acq(&g_out.tail));
 }
 
-void apu_out_push(const void *frame, int bytes)
+static void push(const void *frame, int bytes)
 {
     const uint64_t head = g_out.head;
     assert(head + (uint64_t)bytes - apu_ld_acq(&g_out.tail) <= g_out.cap);
@@ -103,6 +103,60 @@ void apu_out_push(const void *frame, int bytes)
     memcpy(g_out.buf + at, frame, first);
     memcpy(g_out.buf, (const uint8_t *)frame + first, (uint32_t)bytes - first);
     apu_st_rel(&g_out.head, head + (uint64_t)bytes);
+}
+
+/* The console sped up n times (nc_speed): a frame out for every n of its
+ * own, its sound as fast without going up in pitch. Pieces of it of 2 *
+ * FAST_HOP samples, each n hops after the one before in the sound and one in
+ * what is heard, cross faded (overlap and add). */
+#define FAST_FRAME 256
+#define FAST_HOP   1024
+#define FAST_KEEP  32768                /* a power of 2, over 2 * FAST_HOP * (16 - 1) */
+
+static struct {
+    unsigned n;
+    uint64_t in, out;                   /* samples taken, given */
+    int16_t s[FAST_KEEP][6];
+} g_fast;
+
+static void push_fast(const int16_t *frame, unsigned n)
+{
+    const int ch = g_apu_out_channels;
+    if (g_fast.n != n) {
+        g_fast.n = n;
+        g_fast.in = g_fast.out = 0;
+    }
+    for (unsigned i = 0; i < FAST_FRAME; i++) {
+        memcpy(g_fast.s[(g_fast.in + i) % FAST_KEEP], frame + i * ch, 2 * (size_t)ch);
+    }
+    g_fast.in += FAST_FRAME;
+    if (g_fast.in < (g_fast.out + FAST_FRAME) * n) {
+        return;
+    }
+    int16_t o[FAST_FRAME * 6];
+    for (unsigned i = 0; i < FAST_FRAME; i++, g_fast.out++) {
+        const uint64_t piece = g_fast.out / FAST_HOP;
+        const int at = (int)(g_fast.out % FAST_HOP);
+        const int16_t *a = g_fast.s[(piece * FAST_HOP * n + (uint64_t)at) % FAST_KEEP];
+        const int16_t *b = piece ? g_fast.s[((piece - 1) * FAST_HOP * n + FAST_HOP + (uint64_t)at) % FAST_KEEP] : NULL;
+        for (int c = 0; c < ch; c++) {
+            o[i * (unsigned)ch + (unsigned)c] =
+                (int16_t)((a[c] * at + (b ? b[c] : 0) * (FAST_HOP - at)) / FAST_HOP);
+        }
+    }
+    push(o, FAST_FRAME * 2 * ch);
+}
+
+/* The frame thread's, a frame of 256 samples */
+void apu_out_push(const void *frame, int bytes)
+{
+    const unsigned n = nc_speed();
+    if (n > 1) {
+        push_fast(frame, n);
+        return;
+    }
+    g_fast.n = 1;
+    push(frame, bytes);
 }
 
 static int pop(uint8_t *out, int bytes)

@@ -1820,6 +1820,7 @@ uint64_t nc_kernel_pause_cycles(void)
 
 void nc_kernel_pause_point(NcKernel *k, NcFrame *f, bool idle)
 {
+    nc_ke_speed_take(k);
     if (!nc_paused() || host_stop_asked()) {
         return;                         /* (a run the host ends doesn't pause on the way out) */
     }

@@ -129,13 +129,19 @@ typedef struct HleCaps {
                                    cache only (vk/draw.c, asynchronous builds) */
     bool swapchain;             /* the window's surface and VK_KHR_swapchain: the window's
                                    presenter (vk/swapchain.c) */
-    bool present_wait;          /* Linux: VK_KHR_present_id and VK_KHR_present_wait, the
-                                   display's vsyncs from the presents (vk/swapchain.c) */
+    int present_wait;           /* which pictures have been on the display, asked of the
+                                   driver (vk/swapchain.c): 1 by VK_KHR_present_id and _wait,
+                                   2 by _id2 and _wait2, 0 it doesn't tell */
     bool lod_bias;              /* samplers take a LOD bias, else the shaders add it
                                    (shader/ff.h hle_glsl_lod_bias; bindless off with it) */
     float max_lod_bias;         /* maxSamplerLodBias */
     float max_aniso;            /* maxSamplerAnisotropy (0: no anisotropic filtering) */
 } HleCaps;
+
+/* Where present_wait is looked for */
+#if (defined(__linux__) && !defined(__ANDROID__)) || (defined(_WIN32) && !defined(XBASED_UWP))
+#define PRESENT_WAIT 1
+#endif
 
 typedef struct HleVk {
     VkInstance inst;

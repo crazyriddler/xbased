@@ -50,6 +50,15 @@ static struct {
     bool on;                        /* the run's title reads and writes the disk caches */
 } g_pc;
 
+/* The builds a run's end left going (hle_pcache_orphans), and the caches of
+ * those runs, which they may be writing to */
+static struct {
+    HleMutex mu;
+    unsigned n;
+    VkPipelineCache cache[16];
+    unsigned ncache;
+} g_orphan;
+
 /* the interpreters' own (hle_pcache_own_open) */
 static struct {
     bool opened, on;                /* on: read from the disk and written to it */
@@ -84,6 +93,7 @@ void hle_pcache_init(void)
     }
     g_pc.inited = true;
     hle_mutex_init(&g_pc.wmu);
+    hle_mutex_init(&g_orphan.mu);
     spv_packs_init();
 }
 
@@ -130,19 +140,42 @@ void hle_pcache_title(void)
     spv_packs_open();
 }
 
-/* The run's end (nc_hle_end: nothing builds pipelines or compiles shaders
- * any more): what the title's cache holds written, after any write of the
- * worker's, then the cache and the title's pack let go of. */
+void hle_pcache_orphans(unsigned n)
+{
+    hle_mutex_lock(&g_orphan.mu);
+    g_orphan.n += n;
+    hle_mutex_unlock(&g_orphan.mu);
+}
+
+void hle_pcache_orphan_done(void)
+{
+    hle_mutex_lock(&g_orphan.mu);
+    if (!--g_orphan.n) {                /* (the last) */
+        while (g_orphan.ncache) {
+            T.vkDestroyPipelineCache(g_hvk.dev, g_orphan.cache[--g_orphan.ncache], NULL);
+        }
+    }
+    hle_mutex_unlock(&g_orphan.mu);
+}
+
+/* The run's end (nc_hle_end: none of its builds going but the orphans): what
+ * the title's cache holds written, after any write of the worker's, then the
+ * cache and the title's pack let go of. */
 void hle_pcache_title_end(void)
 {
     while (hle_atomic_read(&g_pc.busy)) {
         g_usleep(1000);                 /* (the worker's write of this title's blob) */
     }
     hle_pcache_save(true);
-    if (g_pc.cache) {
-        T.vkDestroyPipelineCache(g_hvk.dev, g_pc.cache, NULL);
-        g_pc.cache = VK_NULL_HANDLE;
+    const VkPipelineCache cache = g_pc.cache;
+    g_pc.cache = VK_NULL_HANDLE;        /* (what a build that asks for it now gets: none) */
+    hle_mutex_lock(&g_orphan.mu);
+    if (!g_orphan.n) {
+        T.vkDestroyPipelineCache(g_hvk.dev, cache, NULL);
+    } else if (cache && g_orphan.ncache < ARRAY_SIZE(g_orphan.cache)) {
+        g_orphan.cache[g_orphan.ncache++] = cache;
     }
+    hle_mutex_unlock(&g_orphan.mu);
     g_free(g_pc.blob);
     g_pc.blob = NULL;
     g_pc.added = g_pc.saved = 0;

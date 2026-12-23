@@ -70,6 +70,18 @@ uint64_t nc_irq_rise_ns(unsigned line)
     return line < NC_IRQ_LINES ? __atomic_load_n(&g_up_ns[line], __ATOMIC_ACQUIRE) : 0;
 }
 
+static unsigned g_speed = 1;
+
+void nc_speed_set(unsigned n)
+{
+    __atomic_store_n(&g_speed, n < 1 ? 1u : n > 16 ? 16u : n, __ATOMIC_RELEASE);
+}
+
+unsigned nc_speed(void)
+{
+    return __atomic_load_n(&g_speed, __ATOMIC_ACQUIRE);
+}
+
 uint64_t nc_irq_now_ns(void)
 {
     return mono_ns();

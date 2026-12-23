@@ -42,6 +42,10 @@
 #define NV_CLASS_PATTERN    0x44u
 #define NV_CLASS_SURFACES2D 0x62u
 #define NV_CLASS_BLIT       0x9Fu
+#define NV_CLASS_BETA       0x12u
+#define BLIT_BLEND_AND      2u                  /* NV09F SET_OPERATION: mixed by beta */
+#define BLIT_SRCCOPY        3u
+#define S2D_BETA            (0x3FCu >> 2)       /* in s2d, a method NV062 hasn't: PGRAPH's beta (0-255) */
 #define PGRAPH_INTR_ERROR            (1u << 20)
 #define PGRAPH_NSOURCE_NOTIFICATION  1u
 #define NV_PRAMIN                    0x700000u
@@ -570,13 +574,68 @@ static uint32_t ctx_base(uint32_t handle)
     return inst ? dma_base(inst) : 0;
 }
 
+/* How blit r (bpp-byte pixels, the surfaces' format fmt) mixes with its
+ * destination: HleCmdCopy.mix, 0 a copy; false: nothing of the source shows.
+ * FireBlade's thermal camera mixes three quarters of the frame on screen into
+ * each new one (CopyRects' BLEND_AND), hot things leaving a trail: copied
+ * whole, the frame on screen went over every new one and the picture stood
+ * still as long as the camera was on (#221). */
+static bool blit_mix(const uint32_t *r, uint32_t fmt, uint32_t *mix)
+{
+    const uint32_t op = r[0x2FC >> 2] & 7, beta = g_pb.s2d[S2D_BETA] & HLE_MIX_BETA;
+    *mix = 0;
+    if (op != BLIT_BLEND_AND) {
+        HLE_RUN_STATIC(unsigned, s_seen, 1u << BLIT_SRCCOPY)
+        if (!(s_seen & 1u << op)) {
+            s_seen |= 1u << op;
+            hle_log("xbased-hle-pb", "blit: operation %u, done as a copy (each logged once)", op);
+        }
+        return true;
+    }
+    if (fmt < 2 || fmt == 5 || fmt > 10) {
+        return true;                        /* luminance: no colours to mix */
+    }
+    const bool alpha = fmt == 10;           /* A8R8G8B8: its pixels' alpha counts */
+    if (beta != HLE_MIX_BETA || alpha) {
+        *mix = beta | (alpha ? HLE_MIX_ALPHA : 0);
+    }
+    return beta != 0;
+}
+
+/* n pixels of s mixed into d's (blit_mix), of the 2D surfaces' format fmt */
+static void mix_row(uint8_t *d, const uint8_t *s, uint32_t n, uint32_t fmt, uint32_t mix)
+{
+    const uint32_t beta = mix & HLE_MIX_BETA;
+    if (fmt > 5) {
+        for (uint32_t i = 0; i < 4 * n; i += 4) {
+            const uint32_t w = mix & HLE_MIX_ALPHA ? (beta * s[i + 3] + 127) / 255 : beta;
+            for (uint32_t c = 0; c < 4; c++) {
+                const uint32_t v = c < 3 ? s[i + c] : 255;
+                d[i + c] = (uint8_t)((v * w + d[i + c] * (255 - w) + 127) / 255);
+            }
+        }
+        return;
+    }
+    const uint32_t gbits = fmt == 4 ? 6 : 5, gmax = (1u << gbits) - 1;     /* R5G6B5, X1R5G5B5 */
+    for (uint32_t i = 0; i < n; i++) {
+        uint16_t a, b;
+        memcpy(&a, s + 2 * i, 2);
+        memcpy(&b, d + 2 * i, 2);
+        const uint32_t lo = ((a & 31) * beta + (b & 31) * (255 - beta) + 127) / 255;
+        const uint32_t g = ((a >> 5 & gmax) * beta + (b >> 5 & gmax) * (255 - beta) + 127) / 255;
+        const uint32_t hi = ((a >> (5 + gbits) & 31) * beta + (b >> (5 + gbits) & 31) * (255 - beta) + 127) / 255;
+        b = (uint16_t)((fmt == 4 ? 0 : a & 0x8000) | hi << (5 + gbits) | g << 5 | lo);
+        memcpy(d + 2 * i, &b, 2);
+    }
+}
+
 /* NV09F SIZE: the blit between the 2D surfaces' memory (source and
  * destination offsets in their DMA objects, pitches, format) */
 static void blit(const uint32_t *r)
 {
     static const uint8_t k_bpp[16] = { 0, 1, 2, 2, 2, 2, 4, 4, 4, 4, 4, 4 };
     const uint32_t *s = g_pb.s2d;
-    const uint32_t bpp = k_bpp[s[0x300 >> 2] & 0xF];
+    const uint32_t fmt = s[0x300 >> 2] & 0xF, bpp = k_bpp[fmt];
     const uint32_t pin = r[0x300 >> 2], pout = r[0x304 >> 2], size = r[0x308 >> 2];
     uint32_t w = size & 0xFFFF, h = size >> 16;
     const uint32_t sp = s[0x304 >> 2] & 0xFFFF, dp = s[0x304 >> 2] >> 16;
@@ -609,13 +668,17 @@ static void blit(const uint32_t *r)
         g_pb.copies_skipped++;
         return;
     }
+    uint32_t mix;
+    if (!blit_mix(r, fmt, &mix)) {
+        return;
+    }
     /* between linear render targets, their images' copy (a render target's
      * pixels are in its image); else the copy in memory, now or queued behind
      * the landings of the images it reads (pbdraw.c hle_pbd_copy_begin),
      * the images over it following */
-    if (!hle_pbd_blit_images(sbase, sp, dbase, dp, bpp, ix, iy, ox, oy, w, h)) {
+    if (!hle_pbd_blit_images(sbase, sp, dbase, dp, bpp, ix, iy, ox, oy, w, h, mix)) {
         const uint32_t slo = sbase + iy * sp + ix * bpp, dlo = dbase + oy * dp + ox * bpp;
-        const uint64_t dep = hle_pbd_copy_begin(slo, sp, dlo, dp, row, h, dbase);
+        const uint64_t dep = hle_pbd_copy_begin(slo, sp, dlo, dp, row, h, dbase, mix != 0);
         for (uint32_t y = 0; !dep && y < h; y++) {
             const uint32_t so = slo + y * sp, d = dlo + y * dp;
             uint8_t *sr = hle_pa_ptr(so, row), *dr = hle_pa_ptr(d, row);
@@ -623,7 +686,11 @@ static void blit(const uint32_t *r)
                 g_pb.copies_skipped++;
                 return;
             }
-            memmove(dr, sr, row);
+            if (mix) {
+                mix_row(dr, sr, w, fmt, mix);
+            } else {
+                memmove(dr, sr, row);
+            }
             hle_mem_mark_written(d, row);
         }
         hle_pbd_copy_done(dlo, dp, row, h, dep);
@@ -645,7 +712,7 @@ static void m2mf(const uint32_t *r)
         return;
     }
     /* now, or queued behind the landings of the images it reads */
-    const uint64_t dep = hle_pbd_copy_begin(in, (uint32_t)pin, out, (uint32_t)pout, len, lines, 0);
+    const uint64_t dep = hle_pbd_copy_begin(in, (uint32_t)pin, out, (uint32_t)pout, len, lines, 0, false);
     for (uint32_t y = 0; !dep && y < lines; y++) {
         uint8_t *s = hle_pa_ptr(in + y * pin, len), *d = hle_pa_ptr(out + y * pout, len);
         if (!s || !d) {
@@ -673,6 +740,11 @@ static void method_2d(unsigned subch, uint32_t m, uint32_t v)
         break;
     case NV_CLASS_SURFACES2D:
         g_pb.s2d[m >> 2] = v;
+        break;
+    case NV_CLASS_BETA:
+        if (m == 0x300) {                   /* signed, 31 bits of fraction: 8 kept, 0 below 0 */
+            g_pb.s2d[S2D_BETA] = v & 0x80000000u ? 0 : v >> 23;
+        }
         break;
     case NV_CLASS_BLIT:
         if (m == 0x308) {

@@ -71,6 +71,13 @@ void nc_irq_ram_written(uint32_t pa, uint32_t len);
  * nc_irq_take_work says whether any was posted since it last asked. */
 void nc_irq_post_work(void);
 bool nc_irq_take_work(void);
+/* The console's speed, 1 its own (fast forward: n times as fast, #871): its
+ * clocks (the kernel's, RDTSC), its vblanks, its sound's frames and its
+ * drives' time all go by it, so whatever a title paces itself by goes as
+ * fast, as far as the computer keeps up. Any thread; the devices look at it
+ * as they go, the guest's clocks change at the guest CPU's next kernel entry. */
+void nc_speed_set(unsigned n);
+unsigned nc_speed(void);
 /* The emulation paused or resumed (the front end's pause). The
  * guest's CPU stops at its next kernel entry (nc_kernel_pause_point); a
  * device thread that runs on its own checks nc_paused and waits in

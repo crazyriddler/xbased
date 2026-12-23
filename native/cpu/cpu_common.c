@@ -259,14 +259,28 @@ void nc_cpu_cycle_offset_add(NcCpu *cpu, uint64_t ticks)
     nc_cpu_frame(cpu)->cycle_offset += ticks;
 }
 
-uint64_t nc_cpu_guest_cycles(NcCpu *cpu)
+/* The guest's RDTSC's speed (nc_cpu_tsc_rate) */
+static uint64_t tsc_rate(NcCpu *cpu)
 {
-    return nc_cpu_host_cycles() - nc_cpu_frame(cpu)->cycle_offset;
+    const uint64_t one = nc_tsc_ratio_q32();
+    return (nc_cpu_frame(cpu)->tsc_ratio + one / 2) / one;
+}
+
+uint64_t nc_cpu_guest_cycles(NcCpu *cpu, uint64_t at)
+{
+    return (at - nc_cpu_frame(cpu)->cycle_offset) * tsc_rate(cpu);
 }
 
 void nc_cpu_guest_cycles_set(NcCpu *cpu, uint64_t ticks)
 {
-    nc_cpu_frame(cpu)->cycle_offset = nc_cpu_host_cycles() - ticks;
+    nc_cpu_frame(cpu)->cycle_offset = nc_cpu_host_cycles() - ticks / tsc_rate(cpu);
+}
+
+void nc_cpu_tsc_rate(NcCpu *cpu, unsigned n)
+{
+    const uint64_t c = nc_cpu_guest_cycles(cpu, nc_cpu_host_cycles());
+    nc_cpu_frame(cpu)->tsc_ratio = nc_tsc_ratio_q32() * n;
+    nc_cpu_guest_cycles_set(cpu, c);
 }
 
 /* ----------------------------------------------------- interrupts, hooks */

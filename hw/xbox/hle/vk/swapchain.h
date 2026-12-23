@@ -29,6 +29,34 @@ bool hle_present_front_new(void);
 /* Each refresh wants its own picture: a shader preset to take up, or the
  * tube's subframes. */
 bool hle_present_each_refresh(void);
+/* The pictures go out by the vsyncs (V-Sync on or adaptive), with no
+ * subframes of their own: the caller may send one for each refresh. */
+bool hle_present_vsynced(void);
+/* The caller sends n presents a vblank, one for each refresh (0: each picture
+ * once): the images that takes, one more than n for the one on the display. */
+void hle_present_set_repeats(unsigned n);
+/* The last present, by its number (0: none, or the driver doesn't tell of
+ * them), and whether one of the last went on the display, with repeats: when
+ * (CLOCK_MONOTONIC ns; 0: the driver didn't say). */
+uint64_t hle_present_id(void);
+bool hle_present_on(uint64_t id, uint64_t *when);
+/* Whether the next one would wait for its image, the display's queue full */
+bool hle_present_waits(void);
+/* The swapchain, by its number (from 1; another size or full screen makes
+ * a new one) */
+unsigned hle_present_chain(void);
+/* The GPU done with the last present's picture: its value, and whether it
+ * is, waited for timeout_ns at most. */
+uint64_t hle_present_last(void);
+bool hle_present_done(uint64_t picture, uint64_t timeout_ns);
+/* The next present goes to the display then (CLOCK_MONOTONIC ns; 0: at once),
+ * its pass to the GPU at once all the same: hle_present_held hands over those
+ * whose instant has come, hle_present_held_next tells the next one's (0: none
+ * waits). The last pass's instant to the GPU. */
+void hle_present_at(uint64_t ns);
+void hle_present_held(uint64_t now);
+uint64_t hle_present_held_next(void);
+uint64_t hle_present_sent(void);
 /* When the subframes start again without a new frame (CLOCK_MONOTONIC ns),
  * for the loop to look then: 0 while none wait for it. */
 int64_t hle_present_subframes_at(void);
@@ -49,6 +77,9 @@ bool hle_present_begin(HleWindow *win, uint32_t *w, uint32_t *h);
 /* frame: the front frame, held until a newer one is taken; its size, false
  * when there is none yet. */
 bool hle_present_frame(uint32_t *w, uint32_t *h);
+/* Whether it is the last picture of the run before this one, kept on the
+ * screen till this one's first (hle_disp_run_end). */
+bool hle_present_frame_kept(void);
 /* end: the frame drawn into the window's middle (sx, sy: its half size in
  * clip space, 1 the whole window), the rest black, through the display's
  * gamma ramp, and presented. fxaa: FXAA over each new frame first; average:

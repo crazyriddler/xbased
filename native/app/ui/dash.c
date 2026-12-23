@@ -2605,8 +2605,8 @@ void states_dir(const LibGame *g, char *out, size_t n)
  * closing up (the launch's sound backwards). The screen's
  * picture: a layer of the window's size (drawn into, the frame the launch
  * was asked in; each frame on the way back). */
-#define GO_OUT 1.1          /* seconds: as long as the launch's sound (sound.c) */
-#define GO_BACK 1.1         /* the launch's break backwards, as long */
+#define GO_OUT 0.55         /* seconds: as long as the launch's sound (sound.c) */
+#define GO_BACK 0.55        /* the launch's break backwards, as long */
 static struct {
     bool on;                /* breaking */
     double t0;              /* since (< 0: the screen's picture not taken yet) */

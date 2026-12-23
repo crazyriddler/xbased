@@ -175,6 +175,11 @@ typedef struct HleCmdClear {
     HleRect rect[HLE_CMD_MAX_RECTS];
 } HleCmdClear;
 
+/* HleCmdCopy.mix, a 2D blit's BLEND_AND: beta (1-255) of the source and the
+ * rest of the destination; HLE_MIX_ALPHA: beta times the source pixel's alpha */
+#define HLE_MIX_BETA  0xFFu
+#define HLE_MIX_ALPHA 0x100u
+
 /* CopyRects: rectangle i of surface src (pixels, clipped to both surfaces)
  * goes to dst with its top-left at (x[i], y[i]). */
 typedef struct HleCmdCopy {
@@ -184,6 +189,8 @@ typedef struct HleCmdCopy {
                                    resolution: pb/pbdraw.c byte_twin) */
     uint32_t dst_level;         /* the destination's level, where it has levels of its
                                    own (pb/pbdraw.c mips_of_targets) */
+    uint32_t mix;               /* 0: copied; else HLE_MIX_*: colours mixed with the
+                                   destination's */
     uint32_t nrects;
     HleRect rect[HLE_CMD_MAX_RECTS];
     int32_t x[HLE_CMD_MAX_RECTS], y[HLE_CMD_MAX_RECTS];

@@ -1399,7 +1399,7 @@ static void *reader_thread(void *arg)
         r->n--;
         r->cur = &j;
         pthread_mutex_unlock(&r->mu);
-        const uint64_t due = mono_ns() + (uint64_t)j.dev_us * 1000;
+        const uint64_t due = mono_ns() + (uint64_t)j.dev_us * 1000 / nc_speed();
         /* console timing: the bytes read ahead, into memory once the drive's
          * time is out (no room: straight in, as without it) */
         uint32_t total = 0, got = 0;

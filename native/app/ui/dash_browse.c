@@ -26,6 +26,7 @@
 #include <unistd.h>
 #ifdef __ANDROID__
 #include "native/compat/android/android_app.h"
+#include "native/core/nc.h"
 #include <dirent.h>
 #endif
 #ifdef __APPLE__
@@ -576,14 +577,22 @@ static void mount_space(const char *path, const char *fs, char *sub, size_t cap)
  * (/storage/<id>), with the access to all files (android/: XbasedSetup).
  * The cards are Android's to tell: most phones don't let /storage be
  * listed. Without the access to all files, a card's own folder for
- * xbased (Android/data/...), what's copied there. */
+ * xbased (Android/data/...), what's copied there. Then any other mount of
+ * a disk's file system this process can read (a maker's own place for USB
+ * drives). What Android told goes to the log when it changes (#851). */
 static void drives(void)
 {
     char sub[160];
     mount_space("/storage/emulated/0", NULL, sub, sizeof(sub));
     place_add("/storage/emulated/0", T(S_BR_PHONE), sub, PK_DISK, 2);
-    static char vols[4096];     /* "<its folder>\t<its name>\t<xbased's folder on it>\n" each */
+    /* "<its folder>\t<its name>\t<xbased's folder on it>\t<what Android told>\n" each */
+    static char vols[4096], was[4096] = "?";
     nc_android_string("xbasedVolumes", vols, sizeof(vols));
+    const bool log = strcmp(vols, was) != 0;
+    snprintf(was, sizeof(was), "%s", vols);
+    if (log && !vols[0]) {
+        nc_log("xbased-app", "storage: no SD card or USB drive told by Android");
+    }
     for (char *l = vols, *next; *l; l = next) {
         next = strchr(l, '\n');
         next = next ? (*next = 0, next + 1) : l + strlen(l);
@@ -595,10 +604,18 @@ static void drives(void)
         if (own) {
             *own++ = 0;
         }
+        char *told = own ? strchr(own, '\t') : NULL;
+        if (told) {
+            *told++ = 0;
+        }
         const char *at = access(l, R_OK | X_OK) == 0 ? l : own && own[0] && access(own, R_OK | X_OK) == 0 ? own : NULL;
         if (at) {
             mount_space(at, NULL, sub, sizeof(sub));
             place_add(at, name, sub, PK_REMOVABLE, 2);
+        }
+        if (log) {
+            nc_log("xbased-app", "storage: %s at %s%s%s", name, l[0] ? l : "no folder", told ? told : "",
+                   at ? "" : ": can't be read");
         }
     }
     DIR *d = opendir("/storage");
@@ -617,6 +634,40 @@ static void drives(void)
     }
     if (d) {
         closedir(d);
+    }
+    static const char *const k_disk[] = {"vfat", "exfat", "sdfat", "texfat", "ntfs", "ntfs3", "tntfs", "ufsd", "fuseblk"};
+    FILE *f = fopen("/proc/self/mounts", "r");
+    char line[2048];
+    while (f && fgets(line, sizeof(line), f)) {
+        char dev[512], mnt[1024], fs[64];
+        if (sscanf(line, "%511s %1023s %63s", dev, mnt, fs) != 3 ||
+            (strncmp(mnt, "/mnt/", 5) && strncmp(mnt, "/storage/", 9))) {
+            continue;
+        }
+        bool disk = false;
+        for (size_t i = 0; i < sizeof(k_disk) / sizeof(k_disk[0]); i++) {
+            disk |= !strcmp(fs, k_disk[i]);
+        }
+        if (!disk) {
+            continue;
+        }
+        unescape(mnt);
+        const bool open = access(mnt, R_OK | X_OK) == 0;
+        if (log) {
+            nc_log("xbased-app", "storage: a %s mount at %s%s", fs, mnt, open ? "" : ": can't be read");
+        }
+        bool have = !open;
+        for (int i = 0; i < B.nplaces && !have; i++) {
+            /* (the same drive at /storage/<id> and at /mnt/media_rw/<id>) */
+            have = !strcmp(base_name(B.places[i].path), base_name(mnt));
+        }
+        if (!have) {
+            mount_space(mnt, NULL, sub, sizeof(sub));
+            place_add(mnt, base_name(mnt), sub, PK_REMOVABLE, 2);
+        }
+    }
+    if (f) {
+        fclose(f);
     }
 }
 #elif defined(__APPLE__)
@@ -713,6 +764,12 @@ static void drives(void)
 #endif
 #endif
 
+#ifdef XBASED_UWP
+/* The Xbox has no picker of the system's to type a network path in: its
+ * place opens the on-screen keyboard (scr_browse) */
+#define NET_FOLDER "::network"
+#endif
+
 static void places_load(void)
 {
     B.nplaces = 0;
@@ -726,6 +783,9 @@ static void places_load(void)
      * nor a system picker there; Android: its storage (the picker's answers
      * are content: addresses, not paths) */
     drives();
+#ifdef XBASED_UWP
+    place_add(NET_FOLDER, T(S_BR_NET_FOLDER), "\\\\PC\\Xbox", PK_NETWORK, 3);
+#endif
 #else
     user_folder(SDL_FOLDER_HOME, S_BR_HOME, PK_HOME);
     user_folder(SDL_FOLDER_DESKTOP, S_BR_DESKTOP, PK_FOLDER);
@@ -1340,6 +1400,51 @@ static void choose_dir(const char *path)
     }
 }
 
+#ifdef XBASED_UWP
+/* the path typed starts at a computer already in the library, if any */
+static void net_folder_edit(void)
+{
+    const char *v[16];
+    char at[PATH_MAX_B] = "\\\\";
+    const int n = cfg_all(&D.global, "gamedir", v, 16);
+    for (int i = 0; i < n; i++) {
+        const char *e = !strncmp(v[i], "\\\\", 2) ? strchr(v[i] + 2, '\\') : NULL;
+        if (e) {
+            snprintf(at, sizeof(at), "%.*s", (int)(e + 1 - v[i]), v[i]);
+        }
+    }
+    dash_edit_begin(NET_FOLDER, at);
+}
+
+/* the keyboard over the screen; Done opens the folder typed */
+static void net_folder_panel(In *osk, bool started)
+{
+    if (started) {
+        /* (the press that chose the place isn't a key's) */
+        memset(osk, 0, sizeof(*osk));
+        osk->mx = osk->my = -1;
+        osk->pad = D.in.pad;
+    }
+    const bool done = dash_text_panel(osk, T(S_BR_NET_FOLDER));
+    for (char *c = D.edit_tmp; *c; c++) {
+        *c = *c == '/' ? '\\' : *c;     /* (the keyboard's one slash) */
+    }
+    if (done) {
+        char p[PATH_MAX_B];
+        snprintf(p, sizeof(p), "%s", D.edit_tmp);
+        tidy(p);
+        dash_edit_end();
+        const char *share = !strncmp(p, "\\\\", 2) ? strchr(p + 2, '\\') : NULL;
+        if (share && share[1]) {
+            open_dir(p, NULL);
+        }
+        return;
+    }
+    D.in = *osk;    /* the hints' glyphs: the input's own */
+    dash_text_hints(osk);
+}
+#endif
+
 static void choose_file(const char *path)
 {
     if (B.games) {
@@ -1362,6 +1467,14 @@ void scr_browse(void)
     sys_poll();
     draw_header(B.title, B.cwd[0] ? B.cwd : T(S_BR_PLACES));
     const bool asked = D.ask != NULL;
+#ifdef XBASED_UWP
+    const bool typing = D.edit_key && !strcmp(D.edit_key, NET_FOLDER);
+    In osk = D.in;
+    if (typing) {
+        dash_text_take(&osk);
+        dash_edit_keys();       /* (a keyboard's typing) */
+    }
+#endif
     In in = D.in;
     if (asked) {
         memset(&in, 0, sizeof(in));
@@ -1447,6 +1560,10 @@ void scr_browse(void)
                 B.psel = i;
                 if (pl->kind == PK_SYSTEM) {
                     sys_pick();
+#ifdef XBASED_UWP
+                } else if (!strcmp(pl->path, NET_FOLDER)) {
+                    net_folder_edit();
+#endif
                 } else {
                     open_dir(pl->path, NULL);
                 }
@@ -1585,6 +1702,13 @@ void scr_browse(void)
             return;
         }
     }
+
+#ifdef XBASED_UWP
+    if (D.edit_key && !strcmp(D.edit_key, NET_FOLDER)) {
+        net_folder_panel(&osk, !typing);
+        return;
+    }
+#endif
 
     /* the hints: what A does where it is */
     const char *a = T(S_SELECT);

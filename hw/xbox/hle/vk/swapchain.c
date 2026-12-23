@@ -132,6 +132,11 @@ static struct {
     VkExtent2D ext, wsize;      /* the images' (in the window's orientation), the window's */
     bool tube;                  /* Android: made for a preset that draws into them (g_tube_on) */
     uint32_t nimg, idx;
+    uint32_t repeats, want_imgs; /* hle_present_set_repeats, and the images they take */
+    unsigned chain;             /* hle_present_chain */
+#ifdef PRESENT_WAIT
+    PFN_vkWaitForPresent2KHR wait2;
+#endif
     VkImage *img;               /* nimg each */
     VkImageView *view;
     VkSemaphore *drawn;         /* its pass done: what its present waits for */
@@ -324,7 +329,9 @@ static const char k_fs_slin[] =
  * unless its options were changed, #805). extra.y: the render scale (the
  * console's lines are the frame's / it). Lines under ~2 window pixels each
  * fade to flat: finer, they'd beat with the pixel rows into waves where
- * the tube curves. */
+ * the tube curves. A high definition picture's (720p, 1080i) go by twos or
+ * more instead (extra.z, crt_group), as many as make one thick enough: the
+ * beam's shape over the picture as it is, none of its detail lost (#869). */
 static const char k_fs_crt[] =
     "void main() {\n"
     "  float scan = g.crt.x, maskk = g.crt.y, curve = g.crt.z;\n"
@@ -333,7 +340,8 @@ static const char k_fs_crt[] =
     "  cc *= 1.0 + curve * dot(cc, cc) * vec2(1.0, 1.25);\n"
     "  uv = cc * 0.5 + 0.5;\n"
     "  if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) { o = vec4(0.0, 0.0, 0.0, 1.0); return; }\n"
-    "  vec2 size = vec2(textureSize(u_tex, 0)) / vec2(1.0, max(pc.extra.y, 1.0));\n"
+    "  float group = max(pc.extra.z, 1.0);\n"
+    "  vec2 size = vec2(textureSize(u_tex, 0)) / vec2(1.0, max(pc.extra.y, 1.0) * group);\n"
     "  float y = uv.y * size.y - 0.5;\n"
     "  float dy = fwidth(y);\n"
     "  scan *= smoothstep(1.2, 2.2, 1.0 / max(dy, 1e-4));\n"
@@ -351,7 +359,9 @@ static const char k_fs_crt[] =
     "    float ys = y + dy * t;\n"
     "    float fy = fract(ys);\n"
     "    vec2 at0 = vec2(uv.x, (floor(ys) + 0.5) / size.y), at1 = at0 + vec2(0.0, 1.0 / size.y);\n"
-    "    vec3 c0 = texture(u_tex, at0).rgb, c1 = texture(u_tex, at1).rgb;\n"
+    "    vec3 c0, c1;\n"
+    "    if (group > 1.5) c0 = c1 = texture(u_tex, vec2(uv.x, (ys + 0.5) / size.y)).rgb;\n"
+    "    else { c0 = texture(u_tex, at0).rgb; c1 = texture(u_tex, at1).rgb; }\n"
     "    vec3 w0 = exp(-pow(fy / (0.32 + 0.22 * c0), vec3(2.0)) * 2.0);\n"
     "    vec3 w1 = exp(-pow((1.0 - fy) / (0.32 + 0.22 * c1), vec3(2.0)) * 2.0);\n"
     "    vec3 cm = mix(c0, c1, fy), sm = 0.32 + 0.22 * cm;\n"
@@ -889,11 +899,30 @@ static bool init(void)
     return g_ps.fs[P_BILINEAR] != VK_NULL_HANDLE;
 }
 
+/* Presents with an instant to go to the display at, their passes with the GPU
+ * (hle_present_at) */
+#define HELD_MOST 16
+static struct { uint64_t at, id; uint32_t idx; } g_held[HELD_MOST];
+static unsigned g_nheld;
+static uint64_t g_at, g_sent;
+/* The presents' numbers, which grow from one swapchain to the next: the last
+ * one's, the last handed over's, and the swapchain's first */
+static uint64_t g_pid, g_out, g_pid_first;
+static VkResult hand_over(uint32_t idx, uint64_t id);
+
+static uint64_t mono_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
 /* Every submit of the presenter's done (the timeline), and with the queue
  * idle its presents' waits too: what a swapchain or image being replaced
  * may still be used by. */
 static void idle(void)
 {
+    g_nheld = 0;                        /* (their swapchain goes with them) */
     if (hle_vk_lost()) {
         return;                         /* nothing runs on it any more */
     }
@@ -907,30 +936,73 @@ static void idle(void)
     hle_vk_check(r, "vkQueueWaitIdle (present)");
 }
 
-#ifdef __linux__
-/* Linux: the display's vsyncs, as the presents' completions have them. The
- * vblank kept to none there and ran on the console's clock (59.94 Hz) beside
- * the display's (60 Hz on most): every 17 s a frame was shown twice, and as
- * the two clocks passed each other the frames' presents fell around the
- * vsync for seconds at a time, shown for one refresh or two in turn (Tony
- * Hawk's Pro Skater 3 juddering now and then at 60 fps, #645). Windows has
- * the compositor's (app/vsync.c), the Xbox its display output's. With V-Sync
- * on, each present goes on screen at a vsync: a thread waits for the newest
- * (VK_KHR_present_wait) and hands the instant it went on to the vblank
+#ifdef PRESENT_WAIT
+/* Which pictures have been on the display, asked of the driver: each present
+ * has a number, which grows from one swapchain to the next. */
+static VkResult wait_present(VkSwapchainKHR sc, uint64_t id, uint64_t ns)
+{
+    if (g_hvk.caps.present_wait == 1) {
+        return T.vkWaitForPresentKHR(g_hvk.dev, sc, id, ns);
+    }
+    const VkPresentWait2InfoKHR wi = { .sType = VK_STRUCTURE_TYPE_PRESENT_WAIT_2_INFO_KHR, .presentId = id, .timeout = ns };
+    return g_ps.wait2(g_hvk.dev, sc, &wi);
+}
+
+/* The second version asks for them as the swapchain is made, where the
+ * window's surface has them */
+static VkSwapchainCreateFlagsKHR present_wait_flags(void)
+{
+    if (g_hvk.caps.present_wait != 2) {
+        return 0;
+    }
+    VkSurfaceCapabilitiesPresentId2KHR ci = { .sType = VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_PRESENT_ID_2_KHR };
+    VkSurfaceCapabilitiesPresentWait2KHR cw = { .sType = VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_PRESENT_WAIT_2_KHR,
+                                                .pNext = &ci };
+    VkSurfaceCapabilities2KHR c2 = { .sType = VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_2_KHR, .pNext = &cw };
+    const VkPhysicalDeviceSurfaceInfo2KHR si = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SURFACE_INFO_2_KHR,
+                                                 .surface = g_ps.surf };
+    g_ps.wait2 = (PFN_vkWaitForPresent2KHR)vkGetDeviceProcAddr(g_hvk.dev, "vkWaitForPresent2KHR");
+    if (!g_ps.wait2 || !vkGetPhysicalDeviceSurfaceCapabilities2KHR ||
+        vkGetPhysicalDeviceSurfaceCapabilities2KHR(g_hvk.phys, &si, &c2) != VK_SUCCESS ||
+        !ci.presentId2Supported || !cw.presentWait2Supported) {
+        g_hvk.caps.present_wait = 0;
+        return 0;
+    }
+    return VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR | VK_SWAPCHAIN_CREATE_PRESENT_WAIT_2_BIT_KHR;
+}
+
+/* ---- when a present went on the display ----
+ * A thread waits for them, one at a time, for the caller that sends one for
+ * each refresh (hle_present_on) or for the vblank.
+ *
+ * The caller's: every one, in turn. Asked for the pictures alone, or from two
+ * threads at once, AMD's driver told of one only as the next went on.
+ *
+ * The vblank's, on Linux: the display's vsyncs, as the presents' completions
+ * have them. The vblank kept to none there and ran on the console's clock
+ * (59.94 Hz) beside the display's (60 Hz on most): every 17 s a frame was
+ * shown twice, and as the two clocks passed each other the frames' presents
+ * fell around the vsync for seconds at a time, shown for one refresh or two
+ * in turn (Tony Hawk's Pro Skater 3 juddering now and then at 60 fps, #645).
+ * Windows has the compositor's (app/vsync.c), the Xbox its display output's.
+ * With V-Sync on, each present goes on screen at a vsync: the thread waits
+ * for the newest and hands the instant it went on to the vblank
  * (hle_host_display_vsync), which keeps to them when a frame is a whole
  * number of their refreshes (native/dev/nv2a.c). On a 60 Hz FIFO display
- * simulated beside the presents, running free left 4 refreshes a minute
- * with no new frame and spells of a frame behind (Pro Skater 3 at 60 fps);
- * kept to them, none at 60 fps and none at 30 (Warrior Within, each frame
- * two refreshes). */
+ * simulated beside the presents, running free left 4 refreshes a minute with
+ * no new frame and spells of a frame behind (Pro Skater 3 at 60 fps); kept to
+ * them, none at 60 fps and none at 30 (Warrior Within, each frame two
+ * refreshes). */
+#define PW_KEPT 32              /* the last ones' instants */
 static struct {
     pthread_mutex_t mu;
     pthread_cond_t cv;
     bool started;
     VkSwapchainKHR sc;          /* the swapchain whose presents are waited for (none: no waits) */
-    uint64_t id, done;          /* its newest present's id; the newest waited for */
+    uint64_t id, done;          /* its newest present; the last waited for */
+    uint64_t on[PW_KEPT];       /* when each went on (0: not known), by its number */
+    bool vblank;                /* the vblank's: only the newest */
     VkSwapchainKHR busy;        /* the one a wait is on now */
-    uint64_t next;              /* the next present's id (any swapchain's: they only grow) */
 } g_pw = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
 
 #define PW_WAIT_NS 50000000ull  /* a wait's longest: a swapchain made again waits that long at most */
@@ -945,22 +1017,23 @@ static void *pw_thread(void *arg)
             pthread_cond_wait(&g_pw.cv, &g_pw.mu);
         }
         const VkSwapchainKHR sc = g_pw.sc;
-        const uint64_t id = g_pw.id;    /* the newest: one vsync's instant a wait */
+        const bool vblank = g_pw.vblank;
+        const uint64_t id = vblank ? g_pw.id : g_pw.done + 1;
         g_pw.busy = sc;
         pthread_mutex_unlock(&g_pw.mu);
-        const VkResult r = T.vkWaitForPresentKHR(g_hvk.dev, sc, id, PW_WAIT_NS);
-        struct timespec ts;
-        clock_gettime(CLOCK_MONOTONIC, &ts);
+        const VkResult r = wait_present(sc, id, PW_WAIT_NS);
+        const uint64_t now = mono_ns();
         pthread_mutex_lock(&g_pw.mu);
         g_pw.busy = VK_NULL_HANDLE;
         const bool same = g_pw.sc == sc;
         if (same && r != VK_TIMEOUT) {
             g_pw.done = id;             /* (an error: that one left out) */
+            g_pw.on[id % PW_KEPT] = r == VK_SUCCESS ? now : 0;
         }
         pthread_cond_broadcast(&g_pw.cv);
         pthread_mutex_unlock(&g_pw.mu);
-        if (same && r == VK_SUCCESS) {
-            hle_host_display_vsync((uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec);
+        if (same && vblank && r == VK_SUCCESS) {
+            hle_host_display_vsync(now);
             if (!fed++) {
                 hle_log("xbased-hle-back", "present: the display's vsyncs from the presents (present wait), "
                         "for the vblank");
@@ -970,39 +1043,25 @@ static void *pw_thread(void *arg)
     return NULL;
 }
 
-/* The id for a present into the swapchain (0: none, nothing waited for) */
-static uint64_t pw_id(void)
+/* The present id, handed over: to wait for */
+static void pw_ask(uint64_t id, bool vblank)
 {
-#ifdef __ANDROID__
-    return 0;                           /* (its vsyncs: the Choreographer's, app/vsync.c) */
-#endif
-    if (!g_hvk.caps.present_wait || !g_ps.sc || g_ps.vmode != 1) {
-        return 0;
-    }
     pthread_mutex_lock(&g_pw.mu);
     if (!g_pw.started) {
         pthread_t t;
-        g_pw.started = true;
-        if (pthread_create(&t, NULL, pw_thread, NULL) == 0) {
-            pthread_detach(t);
-        } else {
-            g_hvk.caps.present_wait = false;
+        if (pthread_create(&t, NULL, pw_thread, NULL) != 0) {
+            pthread_mutex_unlock(&g_pw.mu);
+            return;
         }
+        g_pw.started = true;
+        pthread_detach(t);
     }
-    const uint64_t id = ++g_pw.next;
-    pthread_mutex_unlock(&g_pw.mu);
-    return g_hvk.caps.present_wait ? id : 0;
-}
-
-/* ... presented: the newest to wait for */
-static void pw_presented(uint64_t id)
-{
-    pthread_mutex_lock(&g_pw.mu);
-    if (g_pw.sc != g_ps.sc) {
+    if (g_pw.sc != g_ps.sc || (g_pw.vblank && !vblank)) {
         g_pw.sc = g_ps.sc;
         g_pw.done = id - 1;
     }
     g_pw.id = id;
+    g_pw.vblank = vblank;
     pthread_cond_broadcast(&g_pw.cv);
     pthread_mutex_unlock(&g_pw.mu);
 }
@@ -1095,7 +1154,7 @@ static bool make_swapchain(uint32_t w, uint32_t h)
     }
     /* A driver may make more images than asked for, so the arrays are sized
      * from what the swapchain reports. */
-    uint32_t n = MAX(caps.minImageCount, 3u);
+    uint32_t n = MAX(MAX(caps.minImageCount, 3u), g_ps.want_imgs);
     if (caps.maxImageCount) {
         n = MIN(n, caps.maxImageCount);
     }
@@ -1171,11 +1230,11 @@ static bool make_swapchain(uint32_t w, uint32_t h)
     VkSwapchainKHR old = g_ps.sc;
     if (old) {
         idle();
+        pw_forget(old);         /* (AMD's driver lets it go as the new one is made) */
 #ifdef XBASED_UWP
         /* a CoreWindow takes one swapchain at a time (DXGI's): the old one
          * gone before the new one is made */
         drop_images();
-        pw_forget(old);
         T.vkDestroySwapchainKHR(g_hvk.dev, old, NULL);
         old = g_ps.sc = VK_NULL_HANDLE;
 #endif
@@ -1190,11 +1249,14 @@ static bool make_swapchain(uint32_t w, uint32_t h)
         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
         .preTransform = tf, .compositeAlpha = ca,
         .presentMode = pm, .clipped = VK_TRUE, .oldSwapchain = old };
+#ifdef PRESENT_WAIT
+    ci.flags = present_wait_flags();
+    g_pid_first = g_pid + 1;
+#endif
     VkSwapchainKHR sc = VK_NULL_HANDLE;
     VkResult r = T.vkCreateSwapchainKHR(g_hvk.dev, &ci, NULL, &sc);
     drop_images();
     if (old) {
-        pw_forget(old);
         T.vkDestroySwapchainKHR(g_hvk.dev, old, NULL);
     }
     g_ps.sc = sc;
@@ -1241,6 +1303,7 @@ static bool make_swapchain(uint32_t w, uint32_t h)
         T.vkCreateSemaphore(g_hvk.dev, &sci, NULL, &g_ps.drawn[i]);
     }
     g_ps.nimg = ni;
+    g_ps.chain++;
     g_ps.ext = (VkExtent2D){ w, h };
 #ifdef PS_TURNS
     if (g_turn & 1) {
@@ -1390,6 +1453,14 @@ void hle_present_set_vsync(int mode)
     /* (hle_present_begin makes the swapchain again when it was made for
      * another: set and set back before it looks, it stays) */
     g_vsync = mode < 0 || mode > 2 ? 1 : mode;
+}
+
+/* The console's lines that make one of the filter's: 1, but for a high
+ * definition picture's, which are too thin for one each in the window's px
+ * (a TV of the time showed no more than 576) */
+static float crt_group(float lines, float px)
+{
+    return lines > 600.0f && px > 0.0f ? ceilf(2.2f * lines / px) : 1.0f;
 }
 
 void hle_present_set_crt(int kind)
@@ -2020,6 +2091,98 @@ bool hle_present_unchanged(HleWindow *win, uint64_t key)
     return !hle_present_front_new();
 }
 
+bool hle_present_vsynced(void)
+{
+    return g_ps.vmode != 0 && g_ps.vmode == vsync_now() && !hle_present_each_refresh() &&
+           __atomic_load_n(&g_sl.nsub, __ATOMIC_RELAXED) <= 1;
+}
+
+void hle_present_set_repeats(unsigned n)
+{
+    g_ps.repeats = n;
+    if (n && n + 1 > g_ps.want_imgs) {
+        g_ps.want_imgs = n + 1;
+        g_ps.stale |= g_ps.nimg && g_ps.nimg < n + 1;
+    }
+}
+
+unsigned hle_present_chain(void)
+{
+    return g_ps.chain;
+}
+
+uint64_t hle_present_id(void)
+{
+#ifdef PRESENT_WAIT
+    return g_hvk.caps.present_wait && g_ps.sc && g_pid >= g_pid_first ? g_pid : 0;
+#else
+    return 0;
+#endif
+}
+
+bool hle_present_on(uint64_t id, uint64_t *when)
+{
+    *when = 0;
+#ifdef PRESENT_WAIT
+    pthread_mutex_lock(&g_pw.mu);
+    const bool ours = g_pw.sc && g_pw.sc == g_ps.sc && id >= g_pid_first, told = !ours || g_pw.done >= id;
+    if (ours && told && g_pw.done < id + PW_KEPT) {
+        /* (told of only along with the next, as AMD's driver does now and
+         * then: it went on a refresh before) */
+        const uint64_t on = g_pw.on[id % PW_KEPT], next = g_pw.done > id ? g_pw.on[(id + 1) % PW_KEPT] : 0;
+        *when = next && next - on < 1000000 ? 0 : on;
+    }
+    pthread_mutex_unlock(&g_pw.mu);
+    return told;
+#else
+    (void)id;
+    return true;
+#endif
+}
+
+bool hle_present_waits(void)
+{
+    /* one on the display, one to draw, the rest on their way */
+    uint64_t when;
+    return hle_present_id() && g_pid >= g_pid_first + g_ps.nimg - 2 && !hle_present_on(g_pid - (g_ps.nimg - 2), &when);
+}
+
+uint64_t hle_present_last(void)
+{
+    return g_ps.submitted;
+}
+
+bool hle_present_done(uint64_t picture, uint64_t timeout_ns)
+{
+    return picture && hle_tl_sem_wait(g_ps.tl, picture, timeout_ns) == VK_SUCCESS;
+}
+
+void hle_present_at(uint64_t ns)
+{
+    g_at = ns;
+}
+
+uint64_t hle_present_sent(void)
+{
+    return g_sent;
+}
+
+uint64_t hle_present_held_next(void)
+{
+    return g_nheld ? g_held[0].at : 0;
+}
+
+void hle_present_held(uint64_t now)
+{
+    while (g_nheld && g_held[0].at <= now) {
+        const uint32_t idx = g_held[0].idx;
+        const uint64_t id = g_held[0].id;
+        memmove(&g_held[0], &g_held[1], --g_nheld * sizeof(g_held[0]));
+        hand_over(idx, id);
+    }
+}
+
+
 bool hle_present_each_refresh(void)
 {
     /* a preset to take up, or the tube's refreshes each presented, or the
@@ -2110,6 +2273,13 @@ bool hle_present_begin(HleWindow *win, uint32_t *w, uint32_t *h)
     if (!wait_value(f->value)) {
         return false;
     }
+    while (g_nheld && g_nheld + 2 > g_ps.nimg) {
+        /* an image free for this one: the first of them on, at its instant */
+        const uint64_t at = g_held[0].at;
+        const struct timespec ts = {(time_t)(at / 1000000000ull), (long)(at % 1000000000ull)};
+        clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL);
+        hle_present_held(at);
+    }
     const int64_t ta0 = hle_now_ns();
     g_wait_ns += ta0 - tw0;
     VkResult r = T.vkAcquireNextImageKHR(g_hvk.dev, g_ps.sc, 100000000ull, f->acquired, VK_NULL_HANDLE,
@@ -2169,6 +2339,11 @@ bool hle_present_frame(uint32_t *w, uint32_t *h)
         *h = g_ps.f.h;
     }
     return g_ps.have;
+}
+
+bool hle_present_frame_kept(void)
+{
+    return g_ps.f.swap_id == 0;
 }
 
 /* Image t at w x h (FXAA's at the frame's size, FSR's at the frame's in the
@@ -3375,6 +3550,46 @@ static void wait_brief(uint64_t value)
     }
 }
 
+/* An image drawn, to the display */
+static VkResult hand_over(uint32_t idx, uint64_t id)
+{
+    VkPresentInfoKHR pi = { .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+                            .waitSemaphoreCount = hle_quirk(HLE_QUIRK_PRESENT_CPU_WAIT) ? 0 : 1,
+                            .pWaitSemaphores = &g_ps.drawn[idx], .swapchainCount = 1,
+                            .pSwapchains = &g_ps.sc, .pImageIndices = &idx };
+#ifdef PRESENT_WAIT
+    const VkPresentIdKHR id1 = { .sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR, .swapchainCount = 1, .pPresentIds = &id };
+    const VkPresentId2KHR id2 = { .sType = VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR, .swapchainCount = 1, .pPresentIds = &id };
+    if (g_hvk.caps.present_wait) {
+        pi.pNext = g_hvk.caps.present_wait == 1 ? (const void *)&id1 : &id2;
+    }
+#endif
+    hle_vk_queue_lock();
+    const int64_t t0 = hle_now_ns();
+    const VkResult r = T.vkQueuePresentKHR(g_hvk.queue, &pi);
+    g_present_ns += hle_now_ns() - t0;
+    hle_vk_queue_unlock();
+    g_out = id;
+#ifdef PRESENT_WAIT
+#ifdef __linux__
+    const bool vblank = !g_ps.repeats && g_ps.vmode == 1;
+#else
+    const bool vblank = false;
+#endif
+    if ((r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) && g_hvk.caps.present_wait && (g_ps.repeats || vblank)) {
+        pw_ask(id, vblank);
+    }
+#endif
+    if (r == VK_ERROR_OUT_OF_DATE_KHR || (r == VK_SUBOPTIMAL_KHR && g_ps.follows)) {
+        g_ps.stale = true;
+    } else if (r == VK_ERROR_SURFACE_LOST_KHR) {
+        lose_window();
+    } else if (r == VK_ERROR_DEVICE_LOST) {
+        hle_vk_lose(r, "vkQueuePresentKHR");
+    }
+    return r;
+}
+
 void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, int down, uint64_t key)
 {
     g_ps.shown = false;
@@ -3599,6 +3814,7 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, i
         p = P_CRT;
         pc[4] = (float)crt;
         pc[5] = sl ? 1.0f : (float)(dw ? down : hle_host_render_scale());   /* the console's lines: the frame's over it */
+        pc[6] = crt_group((float)fh / pc[5], vh);
         from = src;
     }
     /* the overlay: its textures first, the picture as one under a cover */
@@ -3765,16 +3981,6 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, i
                          .pWaitSemaphoreInfos = &wait, .commandBufferInfoCount = 1,
                          .pCommandBufferInfos = &cbi, .signalSemaphoreInfoCount = cpu_wait ? 1 : 2,
                          .pSignalSemaphoreInfos = sig };
-    VkPresentInfoKHR pi = { .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = cpu_wait ? 0 : 1,
-                            .pWaitSemaphores = &g_ps.drawn[g_ps.idx], .swapchainCount = 1,
-                            .pSwapchains = &g_ps.sc, .pImageIndices = &g_ps.idx };
-#ifdef __linux__
-    const uint64_t pw = pw_id();
-    VkPresentIdKHR pidi = { .sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR, .swapchainCount = 1, .pPresentIds = &pw };
-    if (pw) {
-        pi.pNext = &pidi;
-    }
-#endif
     hle_vk_queue_lock();
     const int64_t ts0 = hle_now_ns();
     VkResult r = T.vkQueueSubmit2(g_hvk.queue, 1, &si, VK_NULL_HANDLE);
@@ -3796,33 +4002,28 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, i
     VkResult pr = r;
     if (r == VK_SUCCESS) {
         const int64_t tw0 = hle_now_ns();
+        g_sent = mono_ns();
         if (cpu_wait) {
             wait_value(value);          /* (timed out: presented all the same, or the image stays ours) */
         } else if (g_by_vsync) {
             wait_brief(value);
         }
         g_wait_ns += hle_now_ns() - tw0;
-        hle_vk_queue_lock();
-        const int64_t tp0 = hle_now_ns();
-        pr = T.vkQueuePresentKHR(g_hvk.queue, &pi);
-        g_present_ns += hle_now_ns() - tp0;
-        hle_vk_queue_unlock();
+        const uint64_t at = g_at;
+        g_at = 0;
+        g_pid++;
+        if (at > mono_ns() && g_nheld < HELD_MOST) {
+            g_held[g_nheld].at = at;
+            g_held[g_nheld].id = g_pid;
+            g_held[g_nheld++].idx = g_ps.idx;
+        } else {
+            hle_present_held(UINT64_MAX);
+            pr = hand_over(g_ps.idx, g_pid);
+        }
     }
     if (pr == VK_SUCCESS || pr == VK_SUBOPTIMAL_KHR) {
         g_ps.shown = true;
         g_ps.shown_key = key;
-#ifdef __linux__
-        if (pw) {
-            pw_presented(pw);
-        }
-#endif
-    }
-    if (pr == VK_ERROR_OUT_OF_DATE_KHR || (pr == VK_SUBOPTIMAL_KHR && g_ps.follows)) {
-        g_ps.stale = true;
-    } else if (pr == VK_ERROR_SURFACE_LOST_KHR) {
-        lose_window();
-    } else if (pr == VK_ERROR_DEVICE_LOST) {
-        hle_vk_lose(pr, "vkQueuePresentKHR");
     }
     g_ps.cur = (g_ps.cur + 1) % PS_FRAMES;
     static int64_t s_t0;

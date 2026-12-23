@@ -1239,47 +1239,171 @@ static bool find_sig_zeroed(int fi, const uint8_t *d, uint32_t n, const uint8_t 
     return found;
 }
 
-/* A save in blocks of a power of two, each its data and then its signature
- * over it, the last one shorter (Scarface: 8 KiB blocks, its profile
- * "damaged" after the import, #646). The first block's tells the size; each
- * block whose signature is there is one hit. Into *hits (grown); how many. */
+/* A save in blocks, from at on: each len bytes of data and then the
+ * signature over them, the last block shorter. Each whose signature is there
+ * is one hit, none when the first one's isn't. Into *hits (grown); how many. */
+static int find_blocks_at(int fi, const uint8_t *d, uint32_t n, const uint8_t auth[16], const uint8_t hd[16],
+                          uint32_t at, uint32_t len, Hit **hits, int nh, int *cap)
+{
+    uint8_t sig[2][20];
+    if (at >= n || len < 4 || len > n - at || n - at - len < 20) {
+        return 0;
+    }
+    hmac(auth, 16, d + at, len, sig[ROAM]);
+    hmac(hd, 16, sig[ROAM], 20, sig[NOROAM]);
+    if (memcmp(d + at + len, sig[ROAM], 20) && memcmp(d + at + len, sig[NOROAM], 20)) {
+        return 0;
+    }
+    const uint32_t bs = len + 20;
+    const int blocks = (int)((n - at + bs - 1) / bs);
+    Hit *t = realloc(*hits, (size_t)(*cap + blocks) * sizeof(Hit));     /* (the room there was is the other files') */
+    if (!t) {
+        return 0;
+    }
+    *hits = t;
+    *cap += blocks;
+    int k = 0;
+    for (uint32_t a = at; a < n; a += bs) {
+        const uint32_t e = n - a > bs ? a + bs : n;
+        if (e - a <= 20) {
+            break;
+        }
+        hmac(auth, 16, d + a, e - 20 - a, sig[ROAM]);
+        hmac(hd, 16, sig[ROAM], 20, sig[NOROAM]);
+        for (int kind = 0; kind < 2; kind++) {
+            if (!memcmp(d + e - 20, sig[kind], 20)) {
+                (*hits)[nh + k++] = (Hit){fi, a, e - 20, kind, -1, e - 20};
+                break;
+            }
+        }
+    }
+    return k;
+}
+
+/* Blocks of a power of two with their signatures from the file's start
+ * (Scarface: 8 KiB, its profile "damaged" after the import, #646) */
 static int find_block_chain(int fi, const uint8_t *d, uint32_t n, const uint8_t auth[16], const uint8_t hd[16],
                             Hit **hits, int nh, int *cap)
 {
     for (uint32_t bs = 256; bs <= (1u << 16) && bs < n; bs <<= 1) {
-        uint8_t sig[2][20];
-        hmac(auth, 16, d, bs - 20, sig[ROAM]);
-        hmac(hd, 16, sig[ROAM], 20, sig[NOROAM]);
-        if (memcmp(d + bs - 20, sig[ROAM], 20) && memcmp(d + bs - 20, sig[NOROAM], 20)) {
-            continue;
+        const int k = find_blocks_at(fi, d, n, auth, hd, 0, bs - 20, hits, nh, cap);
+        if (k) {
+            return k;
         }
-        const int blocks = (int)((n + bs - 1) / bs);
-        if (nh + blocks > *cap) {
-            Hit *t = realloc(*hits, (size_t)(nh + blocks + *cap) * sizeof(Hit));
-            if (!t) {
-                return 0;
+    }
+    return 0;
+}
+
+/* Blocks after a header signed at hdr, of a size it holds (Serious Sam II:
+ * 12 bytes, 8192 one of its words, their signature, then blocks of 8192 with
+ * theirs after each: the header's alone was replaced, the save "damaged",
+ * #646) */
+static int find_header_chain(int fi, const uint8_t *d, uint32_t n, const uint8_t auth[16], const uint8_t hd[16],
+                             uint32_t hdr, Hit **hits, int nh, int *cap)
+{
+    for (uint32_t o = 0; o + 4 <= hdr; o += 4) {
+        const uint32_t v = rd32le(d + o);
+        const int k = v >= 64 ? find_blocks_at(fi, d, n, auth, hd, hdr + 20, v, hits, nh, cap) : 0;
+        if (k) {
+            return k;
+        }
+    }
+    return 0;
+}
+
+/* The last look, when no place above holds one (NASCAR Thunder 2004's saves,
+ * Spy vs Spy's and Gotcha!'s among those left the other console's, #646): a
+ * signature anywhere in the file over data that starts in its first 64 bytes
+ * and ends at any 4-byte step, or in a file over 64 KiB at a 512-byte one, a
+ * length its first bytes hold, or near its end. The data is hashed once from
+ * each start, the signature worked out at every end from there and looked
+ * for among the file's bytes. *left: bytes an import may still hash so. Into
+ * hits (up to max); how many. */
+#define DEEP_FILE  (1u << 20)
+#define DEEP_BYTES (2ull << 30)
+static int find_sig_deep(int fi, const uint8_t *d, uint32_t n, const uint8_t auth[16], const uint8_t hd[16], Hit *hits,
+                         int max, uint64_t *left)
+{
+    if (n < 44 || n > DEEP_FILE) {
+        return 0;
+    }
+    /* where each 4 bytes are: chains by their hash */
+    enum { HB = 16 };
+    int32_t *head = malloc(sizeof(int32_t) << HB), *next = malloc(sizeof(int32_t) * n);
+    if (!head || !next) {
+        free(head);
+        free(next);
+        return 0;
+    }
+    memset(head, 0xFF, sizeof(int32_t) << HB);
+    for (uint32_t i = 0; i + 20 <= n; i++) {
+        const uint32_t h = rd32le(d + i) * 2654435761u >> (32 - HB);
+        next[i] = head[h];
+        head[h] = (int32_t)i;
+    }
+    NcSha1 in, out, hin, hout;          /* the two keys' first blocks */
+    uint8_t pad[4][64];
+    for (int i = 0; i < 64; i++) {
+        const uint8_t a = i < 16 ? auth[i] : 0, h = i < 16 ? hd[i] : 0;
+        pad[0][i] = a ^ 0x36, pad[1][i] = a ^ 0x5C, pad[2][i] = h ^ 0x36, pad[3][i] = h ^ 0x5C;
+    }
+    NcSha1 *const ks[4] = {&in, &out, &hin, &hout};
+    for (int i = 0; i < 4; i++) {
+        nc_sha1_init(ks[i]);
+        nc_sha1_update(ks[i], pad[i], 64);
+    }
+    const bool small = n <= (1u << 16);
+    int k = 0;
+    for (uint32_t a = 0; a < 64 && k < max; a += n <= (1u << 14) ? 1 : 4) {
+        NcSha1 run = in;
+        uint32_t at = a;
+        for (uint32_t e = a + 4; e <= n && k < max; e++) {
+            bool cut = n - e <= 64 || (small ? !(e & 3) || !((n - e) & 3) : !(e & 511) || !((e - a) & 511));
+            for (uint32_t o = 0; !cut && !small && o < 64; o += 4) {
+                const uint32_t v = rd32le(d + o);
+                cut = e == v || e - a == v || (e > o + 4 && e - o - 4 == v);
             }
-            *hits = t;
-            *cap += nh + blocks;
-        }
-        int k = 0;
-        for (uint32_t a = 0; a < n; a += bs) {
-            const uint32_t e = n - a > bs ? a + bs : n;
-            if (e - a <= 20) {
+            if (!cut) {
+                continue;
+            }
+            const uint64_t cost = (e - at) + 320;
+            if (*left < cost) {
+                a = 64;
                 break;
             }
-            hmac(auth, 16, d + a, e - 20 - a, sig[ROAM]);
-            hmac(hd, 16, sig[ROAM], 20, sig[NOROAM]);
-            for (int kind = 0; kind < 2; kind++) {
-                if (!memcmp(d + e - 20, sig[kind], 20)) {
-                    (*hits)[nh + k++] = (Hit){fi, a, e - 20, kind, -1, e - 20};
+            *left -= cost;
+            nc_sha1_update(&run, d + at, e - at);
+            at = e;
+            uint8_t sig[2][20];
+            NcSha1 t = run, u = out;
+            nc_sha1_final(&t, sig[ROAM]);
+            nc_sha1_update(&u, sig[ROAM], 20);
+            nc_sha1_final(&u, sig[ROAM]);
+            t = hin, u = hout;
+            nc_sha1_update(&t, sig[ROAM], 20);
+            nc_sha1_final(&t, sig[NOROAM]);
+            nc_sha1_update(&u, sig[NOROAM], 20);
+            nc_sha1_final(&u, sig[NOROAM]);
+            for (int kind = 0; kind < 2 && k < max; kind++) {
+                for (int32_t i = head[rd32le(sig[kind]) * 2654435761u >> (32 - HB)]; i >= 0; i = next[i]) {
+                    bool taken = (uint32_t)i + 20 > a && (uint32_t)i < e;
+                    if (memcmp(d + i, sig[kind], 20) || taken) {
+                        continue;
+                    }
+                    for (int j = 0; j < k; j++) {
+                        taken |= hits[j].off == (uint32_t)i;
+                    }
+                    if (!taken) {
+                        hits[k++] = (Hit){fi, a, e, kind, -1, (uint32_t)i};
+                    }
                     break;
                 }
             }
         }
-        return k;
     }
-    return 0;
+    free(head);
+    free(next);
+    return k;
 }
 
 /* Hit h's data signed under key (its roaming signature): [a, b) of d, and
@@ -1382,6 +1506,7 @@ static void resign(Run *r, const char *root, Keys *k, XiReport *rep, bool to_xem
     int cap = r->nfiles * 6 + 1;
     Hit *hits = calloc((size_t)cap, sizeof(Hit));
     int nh = 0;
+    uint64_t deep = DEEP_BYTES;
     bool nokey[MAX_TITLES] = {0};
     for (int fi = 0; hits && fi < r->nfiles; fi++) {
         if (r->again && !r->nosig[fi]) {
@@ -1437,6 +1562,7 @@ static void resign(Run *r, const char *root, Keys *k, XiReport *rep, bool to_xem
         Hit h;
         const uint8_t *auth = to_xemu ? k_zero : k->auth[ti], *hd = to_xemu ? k->dst_hd : k->src_hd;
         bool found = find_sig(r, root, fi, d, (uint32_t)n, auth, hd, &h);
+        const int heads = nh;
         const int nhead = find_header_sigs(fi, d, (uint32_t)n, auth, hd, found ? &h : NULL, hits + nh);
         for (int i = 0; i < nhead; i++) {
             hits[nh + i].title = ti;
@@ -1475,9 +1601,39 @@ static void resign(Run *r, const char *root, Keys *k, XiReport *rep, bool to_xem
         }
         nerf += nblk;
         nh += nblk;
+        int nchain = 0;
+        for (int i = 0; i < nhead && !nchain; i++) {
+            nchain = find_header_chain(fi, d, (uint32_t)n, auth, hd, hits[heads + i].off, &hits, nh, &cap);
+        }
+        for (int i = 0; i < nchain; i++) {
+            hits[nh + i].title = ti;
+        }
+        if (nchain) {
+            LOG("%s: %s signatures of %d blocks of %u bytes after its header\n", rel,
+                hits[nh].kind == NOROAM ? "console" : "roaming", nchain, hits[nh].b - hits[nh].a + 20);
+        }
+        nh += nchain;
         if (!found && !nhead && !nerf) {
             found = find_sig_zeroed(fi, d, (uint32_t)n, auth, hd, &h) || find_sig_wide(fi, d, (uint32_t)n, auth, hd, &h);
             h.title = ti;
+        }
+        if (!found && !nerf && nh == heads + nhead) {   /* (or its header's alone) */
+            const int nd = find_sig_deep(fi, d, (uint32_t)n, auth, hd, hits + nh, 4, &deep);
+            for (int i = 0, at = nh; i < nd; i++) {
+                bool have = false;
+                for (int j = heads; j < heads + nhead; j++) {
+                    have |= hits[j].off == hits[at + i].off;
+                }
+                if (have) {
+                    continue;
+                }
+                hits[nh] = hits[at + i];
+                hits[nh].title = ti;
+                LOG("%s: %s signature of [%u, %u) at %u\n", rel, hits[nh].kind == NOROAM ? "console" : "roaming",
+                    hits[nh].a, hits[nh].b, hits[nh].off);
+                nh++;
+                nerf++;
+            }
         }
         if (found) {
             hits[nh++] = h;

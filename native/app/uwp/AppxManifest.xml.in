@@ -49,6 +49,9 @@
     <Capability Name="codeGeneration" />
     <uap:Capability Name="removableStorage" />
     <rescap:Capability Name="broadFileSystemAccess" />
+    <!-- shared folders of the network (\\server\folder): a console in Developer
+         Mode refuses every such path to an app without this -->
+    <rescap:Capability Name="developmentModeNetwork" />
     <DeviceCapability Name="microphone" />
   </Capabilities>
 </Package>

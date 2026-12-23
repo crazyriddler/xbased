@@ -1939,7 +1939,7 @@ static void fx_out(void)
     }
     const double t0 = ui_time();
     for (;;) {
-        const float k = g_fx ? (float)((ui_time() - t0) / 0.5) : 1.0f;
+        const float k = g_fx ? (float)((ui_time() - t0) / 0.25) : 1.0f;
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
         }
@@ -2019,7 +2019,7 @@ static void overlay_tick(void)
         /* the game's image read into memory before it boots (#696): how far */
         ui_begin();
         if (g_hold) {
-            ui_fill(g_hold, UI_WHITE);
+            ui_fill_at(g_hold, g_hold_at, g_hold_clip[0], g_hold_clip[1], UI_WHITE);
             ui_rect(0, 0, ui_w(), ui_h(), (UiColor){0, 0, 0, 150});
         }
         const float w = 420, x = (ui_w() - w) / 2, y = ui_h() - 120;
@@ -2059,7 +2059,7 @@ static void overlay_tick(void)
             g_boot = 1;
             g_boot_t0 = now;
         }
-        const double len = g_hold ? 0.3 : 0.42;
+        const double len = g_hold ? 0.3 : 0.21;
         if (g_boot == 1 && now - g_boot_t0 < len && (g_hold || g_fx)) {
             const float k = (float)((now - g_boot_t0) / len);
             ui_begin();
@@ -2801,6 +2801,9 @@ static void log_setup(bool console)
     freopen(path, "a", stderr);
 #endif
     setvbuf(stderr, NULL, _IONBF, 0);
+#ifndef _WIN32
+    nc_crash_install();
+#endif
 }
 
 /* The file dialog's answer (SDL calls back on a thread of its own). */
@@ -2958,20 +2961,41 @@ static SDL_Keymod mods_held(SDL_Keymod m)
 }
 
 /* Fast forward: its shortcut held, or the toggle's on (#404), never in
- * online mode (the console's pace only): frames as fast as they come, its
- * sign in the picture's corner; off, the run's frame rate setting again */
+ * online mode or a network game (the others' consoles go at theirs): the
+ * console FF_SPEED times as fast, whatever it is at (nc_speed_set, #871: the
+ * frame rate lifted alone, before, sped up only the games that go by their
+ * frames), its sign in the picture's corner. The frame rate's limit goes
+ * meanwhile. */
+#define FF_SPEED 4
 static bool g_ff_hold, g_ff_on;
 
 static void ff_apply(void)
 {
-    const bool on = (g_ff_hold || g_ff_on) && !g_online;
+    const bool on = (g_ff_hold || g_ff_on) && !g_online && !nc_net_in_play();
     if (!g_online) {
-        nc_prop_set("debug.xbased.uncap", on || g_uncap ? "1" : "0");
         char cap[16];
         snprintf(cap, sizeof(cap), "%d", on ? 0 : g_fps_cap);
         nc_prop_set("debug.xbased.fpscap", cap);
     }
+    nc_speed_set(on ? FF_SPEED : 1);
     hle_present_set_ff(on);
+}
+
+/* Each pass of the window's loop: off once a network game begins */
+static void ff_tick(void)
+{
+    if (nc_speed() > 1 && nc_net_in_play()) {
+        nc_log("xbased-app", "fast forward off: a network game");
+        g_ff_hold = g_ff_on = false;
+        ff_apply();
+    }
+}
+
+void nc_win_ff_toggle(void)
+{
+    g_ff_on = !g_ff_on && !g_online;
+    nc_log("xbased-app", "fast forward %s", g_ff_on ? "on" : "off");
+    ff_apply();
 }
 
 /* The frame rate's counter by its shortcut (#468): each press its next
@@ -3043,9 +3067,7 @@ static void hotkey_do(SDL_Window *win, int h, bool down, int slot, bool *paused,
         ff_apply();
         break;
     case IM_HK_TURBO_TOGGLE:
-        g_ff_on = !g_ff_on && !g_online;
-        nc_log("xbased-app", "fast forward %s", g_ff_on ? "on" : "off");
-        ff_apply();
+        nc_win_ff_toggle();
         break;
     case IM_HK_SHOT:
 #ifndef XBASED_UWP
@@ -3276,6 +3298,7 @@ static void run_reset(void)
     g_notice[0] = g_notice_file[0] = 0;
     g_notice_held = false;
     g_ff_hold = g_ff_on = false;
+    nc_speed_set(1);
     g_dc_player = 0;
     g_front = true;
     g_pad_held_hk = -1;
@@ -3551,7 +3574,7 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
         char xbe[MAX_PATH * 2];
         g_disc_fd = open(nc_fold_xbe_path(g_disc, xbe, sizeof(xbe)) ? xbe : g_disc, O_RDONLY | O_BINARY);
         if (g_disc_fd < 0) {
-            nc_log("xbased-app", "can't open the disc %s", g_disc);
+            nc_log("xbased-app", "can't open the disc %s (%s)", g_disc, strerror(errno));
         }
     } else {
         /* the controls as a game's (game_options), xbased.ini's alone: left
@@ -4022,6 +4045,7 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
         }
         play_pointer_tick();
         nc_auto_tick();
+        ff_tick();
 #ifdef XBASED_DEVCTL
         nc_devctl_tick(&paused, minimized);
 #endif

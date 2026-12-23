@@ -32,6 +32,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -638,6 +639,43 @@ bool nc_cache_state_save(NcBuf *b)
     return ok;
 }
 
+/* The file at path begins with the size bytes of this hash: what a game
+ * added after them cut off. A title that goes on filling its cache (Dead or
+ * Alive 2 copies its disc there while it runs) had 155 MiB unpacked and
+ * written again by each load, half a second of its black screen; reading
+ * them takes a tenth of it. */
+static bool cut_back(const char *path, uint64_t size, const uint8_t hash[16])
+{
+    const int fd = open(path, O_RDWR | O_CLOEXEC);
+    uint8_t *buf = malloc(CHUNK);
+    XXH3_state_t *st = XXH3_createState();
+    bool ok = fd >= 0 && buf && st && XXH3_128bits_reset(st) == XXH_OK;
+    for (uint64_t left = size; ok && left;) {
+        const ssize_t n = read(fd, buf, left < CHUNK ? (size_t)left : CHUNK);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        ok = n > 0;
+        if (ok) {
+            XXH3_128bits_update(st, buf, (size_t)n);
+            left -= (uint64_t)n;
+        }
+    }
+    if (ok) {
+        XXH128_canonical_t c;
+        XXH128_canonicalFromHash(&c, XXH3_128bits_digest(st));
+        ok = !memcmp(c.digest, hash, 16) && ftruncate(fd, (off_t)size) == 0;
+    }
+    if (st) {
+        XXH3_freeState(st);
+    }
+    free(buf);
+    if (fd >= 0) {
+        close(fd);
+    }
+    return ok;
+}
+
 static bool in_dirs(const NcCacheDir *dirs, unsigned n, const char *path)
 {
     for (unsigned i = 0; i < n; i++) {
@@ -662,6 +700,71 @@ static const NcCacheFile *in_files(const NcCacheFile *files, unsigned n, const c
 {
     const int i = in_files_at(files, n, path);
     return i >= 0 ? &files[i] : NULL;
+}
+
+/* The files a drive takes from the store, several at a time: unpacking is
+ * most of it, and a title's cache can be large (Halo 2's 18 files, 1.4 GiB
+ * once another game used its drives, took 4 seconds one after another). */
+#define CP_THREADS 6
+
+typedef struct CopyJob {
+    const NcCacheFile *f;
+    char full[960], blob[700];
+    int kind;
+    int err;                    /* errno where it failed, else 0 */
+} CopyJob;
+
+typedef struct CopyRun {
+    CopyJob *job;
+    unsigned n;
+    atomic_uint next;
+    atomic_bool failed;
+} CopyRun;
+
+static void *copy_run(void *arg)
+{
+    CopyRun *c = arg;
+    for (unsigned i; !atomic_load(&c->failed) && (i = atomic_fetch_add(&c->next, 1)) < c->n;) {
+        CopyJob *j = &c->job[i];
+        errno = 0;
+        if (!copy_blob(j->blob, j->kind, j->f->size, j->full)) {
+            j->err = errno ? errno : EIO;
+            atomic_store(&c->failed, true);
+        }
+    }
+    return NULL;
+}
+
+static void copy_all(CopyJob *job, unsigned n)
+{
+    CopyRun c = {.job = job, .n = n};
+    pthread_t th[CP_THREADS - 1];
+    unsigned nth = 0;
+    while (nth < CP_THREADS - 1 && nth + 1 < n && pthread_create(&th[nth], NULL, copy_run, &c) == 0) {
+        nth++;
+    }
+    copy_run(&c);
+    while (nth) {
+        pthread_join(th[--nth], NULL);
+    }
+}
+
+/* the file's time as the state has it, and the index told what it holds */
+static void restored(int p, const NcCacheFile *f, const char *full)
+{
+    char key[264];
+    snprintf(key, sizeof(key), "%d/%s", p, f->path);
+    const struct timespec ts[2] = {{0, UTIME_OMIT},
+                                   {(time_t)(f->mtime_ns / 1000000000ull), (long)(f->mtime_ns % 1000000000ull)}};
+    utimensat(AT_FDCWD, full, ts, 0);
+    struct stat now;
+#ifdef _WIN32
+    uint64_t ct_ns = 0;
+    index_set(key, f->size, f->mtime_ns, stat(full, &now) == 0 && !nc_stat_ns(full, NULL, &ct_ns) ? ct_ns : 0,
+              f->hash);
+#else
+    index_set(key, f->size, f->mtime_ns, stat(full, &now) == 0 ? ts_ns(&now.st_ctim) : 0, f->hash);
+#endif
 }
 
 /* Partition p's folder made what the state lists: what isn't in it goes,
@@ -694,11 +797,18 @@ static bool restore_drive(int p, const NcCacheDir *dirs, unsigned ndirs, const N
         mkdir(full, 0775);
     }
     bool ok = true;
+    unsigned njob = 0;
+    CopyJob *job = nfiles ? calloc(nfiles, sizeof(*job)) : NULL;
+    if (nfiles && !job) {
+        nc_state_fail("no memory for the game's cache files");
+        ok = false;
+    }
     for (unsigned i = 0; ok && i < nfiles; i++) {
         const NcCacheFile *f = &files[i];
-        char key[264], full[960], blob[700];
+        CopyJob *j = &job[njob];
+        char key[264];
         snprintf(key, sizeof(key), "%d/%s", p, f->path);
-        snprintf(full, sizeof(full), "%s/%s", proot, f->path);
+        snprintf(j->full, sizeof(j->full), "%s/%s", proot, f->path);
         const int at = in_files_at(cur.files, cur.nfiles, f->path);
         const IndexEntry *e = index_find(key);
         /* as saved: the index says it held this content, and nothing touched
@@ -707,31 +817,36 @@ static bool restore_drive(int p, const NcCacheDir *dirs, unsigned ndirs, const N
             e->mtime_ns == cur.files[at].mtime_ns && e->ctime_ns == cur.ctime[at]) {
             continue;
         }
-        const int kind = blob_find(bdir, f->hash, f->size, blob, sizeof(blob));
-        if (kind == BLOB_NONE) {
-            nc_log("xbased-native-state", "cache: %s's copy (%s[.gz]) is missing", full, blob);
+        if (at >= 0 && cur.files[at].size >= f->size && cut_back(j->full, f->size, f->hash)) {
+            restored(p, f, j->full);
+            continue;
+        }
+        j->f = f;
+        j->kind = blob_find(bdir, f->hash, f->size, j->blob, sizeof(j->blob));
+        if (j->kind == BLOB_NONE) {
+            nc_log("xbased-native-state", "cache: %s's copy (%s[.gz]) is missing", j->full, j->blob);
             nc_state_fail("the state's copy of the game's cache is missing (%s)", f->path);
             ok = false;
             break;
         }
-        ok = copy_blob(blob, kind, f->size, full);
-        if (ok) {
-            const struct timespec ts[2] = {{0, UTIME_OMIT},
-                                           {(time_t)(f->mtime_ns / 1000000000ull), (long)(f->mtime_ns % 1000000000ull)}};
-            utimensat(AT_FDCWD, full, ts, 0);
-            struct stat now;
-#ifdef _WIN32
-            uint64_t ct_ns = 0;
-            index_set(key, f->size, f->mtime_ns, stat(full, &now) == 0 && !nc_stat_ns(full, NULL, &ct_ns) ? ct_ns : 0,
-                      f->hash);
-#else
-            index_set(key, f->size, f->mtime_ns, stat(full, &now) == 0 ? ts_ns(&now.st_ctim) : 0, f->hash);
-#endif
-            *copied += f->size;
-        } else {
-            nc_state_fail("the game's cache file %s can't be written back (%s)", f->path, strerror(errno));
+        njob++;
+    }
+    if (ok && njob) {
+        copy_all(job, njob);
+        for (unsigned i = 0; i < njob; i++) {
+            const CopyJob *j = &job[i];
+            if (j->err) {
+                nc_state_fail("the game's cache file %s can't be written back (%s)", j->f->path, strerror(j->err));
+                ok = false;
+                break;
+            }
+        }
+        for (unsigned i = 0; ok && i < njob; i++) {
+            restored(p, job[i].f, job[i].full);
+            *copied += job[i].f->size;
         }
     }
+    free(job);
     walk_free(&cur);
     return ok;
 }

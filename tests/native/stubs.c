@@ -208,3 +208,9 @@ void nc_ram_image_end(void)
 void nc_memscan_end(void)
 {
 }
+
+/* the console at its own speed: no fast forward (core/irq.c) */
+unsigned nc_speed(void)
+{
+    return 1;
+}

@@ -114,6 +114,10 @@ bool hle_gamma_pass(VkCommandBuffer cb, unsigned slot, const uint8_t ramp[3][256
 bool hle_overlay_key_pass(VkCommandBuffer cb, unsigned slot, HleVkSurf *frame, uint32_t sw, uint32_t sh,
                           VkImageView ov, const int32_t s[4], const int32_t d[4], const float key[3],
                           const float tol[3], VkImage dst, uint32_t dw, uint32_t dh);
+/* gamma.c: regions r[0..n) of colour surface s mixed into d (HleCmdCopy.mix),
+ * outside a render pass; slot: the frame's command buffer. NULL, or why not */
+const char *hle_mix_pass(VkCommandBuffer cb, unsigned slot, HleVkSurf *s, HleVkSurf *d, uint32_t n,
+                         const VkImageBlit2 *r, uint32_t mix);
 /* zread.c: depth-stencil surface src into colour surface dst as its 32-bit
  * words (HleCmdZRead), outside a pass; slot: the frame's command buffer.
  * NULL = done, else why not. */

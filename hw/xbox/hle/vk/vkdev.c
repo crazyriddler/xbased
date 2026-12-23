@@ -196,9 +196,16 @@ static bool caps_off(const char *name)
  * GPUs, whose driver has no such extension.
  *
  * VK_EXT_extended_dynamic_state: before 100.9684 the vertex strides set with
- * it are wrong (ANGLE's notes, anglebug.com/42266992). */
+ * it are wrong (ANGLE's notes, anglebug.com/42266992).
+ *
+ * AMD's driver for Windows keeps no pipeline made with dynamic vertex input,
+ * neither in its own files nor in a VkPipelineCache (52 bytes, its header):
+ * each start compiled all of a title's again, 1100 of Dead or Alive 2's in 2
+ * seconds of every core of an 890M (26.x, 0x8001a0). With the layout in the
+ * pipeline they take 0.4 ms each from the second run on, 140 before.
+ * vids_uncached: that one, the extension itself right. */
 typedef struct DriverBans {
-    bool vids, eds1;
+    bool vids, eds1, vids_uncached;
 } DriverBans;
 
 static DriverBans driver_bans(const VkPhysicalDeviceProperties *p)
@@ -210,6 +217,7 @@ static DriverBans driver_bans(const VkPhysicalDeviceProperties *p)
         b.vids = rel < 101 || (rel == 101 && build < 7092);
         b.eds1 = rel < 100 || (rel == 100 && build < 9684);
     }
+    b.vids_uncached = p->vendorID == 0x1002;
 #else
     (void)p;
 #endif
@@ -218,6 +226,7 @@ static DriverBans driver_bans(const VkPhysicalDeviceProperties *p)
     if (e) {
         b.vids = strstr(e, "vids") != NULL;
         b.eds1 = strstr(e, "eds1") != NULL;
+        b.vids_uncached = strstr(e, "uncached") != NULL;
     }
     return b;
 }
@@ -331,6 +340,9 @@ static int vk_init_one(void)
     vkEnumerateInstanceExtensionProperties(NULL, &nie, iext);
     const char *iexts[8];
     uint32_t nix = 0;
+#ifdef PRESENT_WAIT
+    bool surface2 = false;          /* VK_KHR_get_surface_capabilities2 */
+#endif
 #ifndef _WIN32
     /* Linux: the window system's surface extensions as SDL asks for them
      * (X11's or Wayland's), when the instance has them all */
@@ -348,6 +360,12 @@ static int vk_init_one(void)
         has_ext(iext, nie, VK_KHR_WIN32_SURFACE_EXTENSION_NAME)) {
         iexts[nix++] = VK_KHR_SURFACE_EXTENSION_NAME;
         iexts[nix++] = VK_KHR_WIN32_SURFACE_EXTENSION_NAME;
+#ifdef PRESENT_WAIT
+        if (has_ext(iext, nie, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME)) {
+            iexts[nix++] = VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME;    /* (present wait 2's) */
+            surface2 = true;
+        }
+#endif
     }
 #endif
     VkInstanceCreateFlags iflags = 0;
@@ -431,6 +449,12 @@ static int vk_init_one(void)
     if (e_vids && bans.vids) {
         e_vids = false;
         hle_log("xbased-hle-back", "vk: this driver's dynamic vertex input is wrong: the vertex layout in the pipelines");
+    }
+    const bool vi_uncached = e_vids && bans.vids_uncached;
+    if (vi_uncached) {
+        e_vids = false;
+        hle_log("xbased-hle-back", "vk: this driver keeps no pipeline with dynamic vertex input: the vertex "
+                "layout in the pipelines");
     }
     bool e_lva = e_vids && has_ext(ext, ne, HLE_LEGACY_VATTR_EXT);     /* (it needs the other) */
     bool e_eds2 = has_ext(ext, ne, VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME);
@@ -524,7 +548,7 @@ static int vk_init_one(void)
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT };
     VkPhysicalDevicePipelineCreationCacheControlFeatures q_pcc = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_CREATION_CACHE_CONTROL_FEATURES };
-#ifdef __linux__
+#ifdef PRESENT_WAIT
     const bool e_pw = has_ext(ext, ne, VK_KHR_SWAPCHAIN_EXTENSION_NAME) &&
                       has_ext(ext, ne, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
                       has_ext(ext, ne, VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
@@ -532,6 +556,14 @@ static int vk_init_one(void)
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR };
     VkPhysicalDevicePresentWaitFeaturesKHR q_pw = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR };
+    /* the second version, which AMD's Windows driver has alone */
+    const bool e_pw2 = !e_pw && surface2 && has_ext(ext, ne, VK_KHR_SWAPCHAIN_EXTENSION_NAME) &&
+                       has_ext(ext, ne, VK_KHR_PRESENT_ID_2_EXTENSION_NAME) &&
+                       has_ext(ext, ne, VK_KHR_PRESENT_WAIT_2_EXTENSION_NAME);
+    VkPhysicalDevicePresentId2FeaturesKHR q_pid2 = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_2_FEATURES_KHR };
+    VkPhysicalDevicePresentWait2FeaturesKHR q_pw2 = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_2_FEATURES_KHR };
 #endif
     VkBaseOutStructure *tail = v13 ? (VkBaseOutStructure *)&q13 : (VkBaseOutStructure *)&q;
     if (!v13) {
@@ -558,10 +590,14 @@ static int vk_init_one(void)
     if (e_gpl) chain(&tail, &q_gpl);
     if (e_lr) chain(&tail, &q_lr);
     if (e_fbl) chain(&tail, &q_fbl);
-#ifdef __linux__
+#ifdef PRESENT_WAIT
     if (e_pw) {
         chain(&tail, &q_pid);
         chain(&tail, &q_pw);
+    }
+    if (e_pw2) {
+        chain(&tail, &q_pid2);
+        chain(&tail, &q_pw2);
     }
 #endif
     vkGetPhysicalDeviceFeatures2(v->phys, &q);
@@ -702,7 +738,8 @@ static int vk_init_one(void)
               q_eds3.extendedDynamicState3ColorBlendEquation &&
               q_eds3.extendedDynamicState3ColorWriteMask &&
               q_eds3.extendedDynamicState3LogicOpEnable;
-    c->eds3_ub = c->eds3 && c->vids && c->eds1 && c->eds2 && c->fill_lines && c->depth_clamp &&
+    /* (vi_uncached: the interpreters read the arrays themselves, draw.c uber_setup) */
+    c->eds3_ub = c->eds3 && (c->vids || vi_uncached) && c->eds1 && c->eds2 && c->fill_lines && c->depth_clamp &&
                  q_eds3.extendedDynamicState3PolygonMode && q_eds3.extendedDynamicState3DepthClampEnable;
     c->unused_att = c->eds3_ub && e_unu && q_unu.dynamicRenderingUnusedAttachments;
     if (c->eds3_ub) {
@@ -725,14 +762,17 @@ static int vk_init_one(void)
                            : e_pcc && q_pcc.pipelineCreationCacheControl;
     c->occl_precise = q.features.occlusionQueryPrecise;
     c->swapchain = nix && has_ext(ext, ne, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
-#ifdef __linux__
-    c->present_wait = c->swapchain && e_pw && q_pid.presentId && q_pw.presentWait && !nc_devenv("XBASED_HLE_NO_PRESENT_WAIT");
+#ifdef PRESENT_WAIT
+    if (c->swapchain && !nc_devenv("XBASED_HLE_NO_PRESENT_WAIT")) {
+        c->present_wait = e_pw && q_pid.presentId && q_pw.presentWait      ? 1
+                          : e_pw2 && q_pid2.presentId2 && q_pw2.presentWait2 ? 2 : 0;
+    }
 #endif
     VkFormatProperties fp;
     vkGetPhysicalDeviceFormatProperties(v->phys, VK_FORMAT_R16G16_SSCALED, &fp);
     c->sscaled = fp.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT;
     caps_override(c);
-    if (!c->eds3 || !c->vids || !c->eds1 || !c->eds2 || !c->depth_clamp) {     /* (what they need, turned off) */
+    if (!c->eds3 || !(c->vids || vi_uncached) || !c->eds1 || !c->eds2 || !c->depth_clamp) {     /* (what they need, turned off) */
         c->eds3_ub = c->unused_att = c->any_topology = false;
     }
     c->fbfetch = c->fbfetch && c->dyn_render;  /* local read is dynamic rendering's */
@@ -870,12 +910,17 @@ static int vk_init_one(void)
     if (c->gpl) chain(&tail, &f_gpl);
     if (c->fbfetch) chain(&tail, &f_lr);
     if (c->fbloop) chain(&tail, &f_fbl);
-#ifdef __linux__
+#ifdef PRESENT_WAIT
     VkPhysicalDevicePresentIdFeaturesKHR f_pid = { .sType = q_pid.sType, .presentId = VK_TRUE };
     VkPhysicalDevicePresentWaitFeaturesKHR f_pw = { .sType = q_pw.sType, .presentWait = VK_TRUE };
-    if (c->present_wait) {
+    VkPhysicalDevicePresentId2FeaturesKHR f_pid2 = { .sType = q_pid2.sType, .presentId2 = VK_TRUE };
+    VkPhysicalDevicePresentWait2FeaturesKHR f_pw2 = { .sType = q_pw2.sType, .presentWait2 = VK_TRUE };
+    if (c->present_wait == 1) {
         chain(&tail, &f_pid);
         chain(&tail, &f_pw);
+    } else if (c->present_wait == 2) {
+        chain(&tail, &f_pid2);
+        chain(&tail, &f_pw2);
     }
 #endif
 
@@ -931,10 +976,10 @@ static int vk_init_one(void)
     if (c->swapchain) {
         exts[nx++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
     }
-#ifdef __linux__
+#ifdef PRESENT_WAIT
     if (c->present_wait) {
-        exts[nx++] = VK_KHR_PRESENT_ID_EXTENSION_NAME;
-        exts[nx++] = VK_KHR_PRESENT_WAIT_EXTENSION_NAME;
+        exts[nx++] = c->present_wait == 1 ? VK_KHR_PRESENT_ID_EXTENSION_NAME : VK_KHR_PRESENT_ID_2_EXTENSION_NAME;
+        exts[nx++] = c->present_wait == 1 ? VK_KHR_PRESENT_WAIT_EXTENSION_NAME : VK_KHR_PRESENT_WAIT_2_EXTENSION_NAME;
     }
 #endif
 #ifdef __APPLE__

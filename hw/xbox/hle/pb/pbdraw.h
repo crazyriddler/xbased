@@ -87,11 +87,13 @@ void hle_pbd_counts(uint64_t *clears, uint64_t *swaps, unsigned *objects,
 /* A 2D blit (surfaces at sbase / dbase, pitches sp / dp, bpp bytes a pixel;
  * w x h from (ix, iy) to (ox, oy)), decode thread: true if it was a copy
  * of render targets' images (a linear one's into another, or into memory
- * with none: the GPU's, at their scale, the memory left alone); false: the
+ * with none: the GPU's, at their scale, the memory left alone; mix:
+ * HleCmdCopy's); false: the
  * caller copies the memory (hle_pbd_copy_begin, _done), then the images
  * follow (hle_pbd_blit). */
 bool hle_pbd_blit_images(uint32_t sbase, uint32_t sp, uint32_t dbase, uint32_t dp, uint32_t bpp,
-                         uint32_t ix, uint32_t iy, uint32_t ox, uint32_t oy, uint32_t w, uint32_t h);
+                         uint32_t ix, uint32_t iy, uint32_t ox, uint32_t oy, uint32_t w, uint32_t h,
+                         uint32_t mix);
 /* The rows of the linear colour target at pa whose rows are pitch bytes
  * apart (the one bound last), 0 if there is none (decode thread). */
 uint32_t hle_pbd_target_rows(uint32_t pa, uint32_t pitch);
@@ -101,11 +103,11 @@ uint32_t hle_pbd_target_rows(uint32_t pa, uint32_t pitch);
  * queued at on the timeline (vk/timeline.c hle_tl_land_copy: behind the
  * landings of the targets over the source whose images are newer, and the
  * copies queued over either range before it; dbase: a blit's destination
- * surface, 0 for M2MF); then hle_pbd_copy_done: a queued one's destination
+ * surface, 0 for M2MF; mix: it reads its destination too, made now); then hle_pbd_copy_done: a queued one's destination
  * closed to the guest till it lands, the targets over it with their memory
  * newer than their images. */
 uint64_t hle_pbd_copy_begin(uint32_t slo, uint32_t sp, uint32_t dlo, uint32_t dp, uint32_t row,
-                            uint32_t rows, uint32_t dbase);
+                            uint32_t rows, uint32_t dbase, bool mix);
 void hle_pbd_copy_done(uint32_t dlo, uint32_t dp, uint32_t row, uint32_t rows, uint64_t dep);
 /* Counters: targets' images landed, copies queued, decoder waits for them */
 void hle_pbd_coh_counts(uint64_t *lands, uint64_t *copies, uint64_t *waits);

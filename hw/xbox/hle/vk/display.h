@@ -78,6 +78,8 @@ bool hle_disp_front(uint32_t *gen, uint32_t *swap_id);
 /* Frames made front so far, and a wait of up to ms for one more than seen
  * (true: one came). The presenter's, to show a frame as it comes. */
 uint32_t hle_disp_fronts(void);
+/* How long ago the last of them came (ns) */
+int64_t hle_disp_front_age(void);
 /* The presenter, at each look: frames are to come as they are written, not
  * as they are flipped, once the GPU ends each one ns or more after its flip
  * (display.c gpu_ended; 0: always as flipped). */

@@ -2973,14 +2973,28 @@ extern "C" uint64_t nc_cpu_host_cycles(void)
     return rdtsc_now();
 }
 
-extern "C" uint64_t nc_cpu_guest_cycles(NcCpu *cpu)
+/* The guest's RDTSC's speed (nc_cpu_tsc_rate) */
+static uint64_t tsc_rate(NcCpu *cpu)
 {
-    return rdtsc_now() - cpu->frame->cycle_offset;
+    const uint64_t one = tsc_ratio_q32();
+    return (cpu->frame->tsc_ratio + one / 2) / one;
+}
+
+extern "C" uint64_t nc_cpu_guest_cycles(NcCpu *cpu, uint64_t at)
+{
+    return (at - cpu->frame->cycle_offset) * tsc_rate(cpu);
 }
 
 extern "C" void nc_cpu_guest_cycles_set(NcCpu *cpu, uint64_t ticks)
 {
-    cpu->frame->cycle_offset = rdtsc_now() - ticks;
+    cpu->frame->cycle_offset = rdtsc_now() - ticks / tsc_rate(cpu);
+}
+
+extern "C" void nc_cpu_tsc_rate(NcCpu *cpu, unsigned n)
+{
+    const uint64_t c = nc_cpu_guest_cycles(cpu, rdtsc_now());
+    cpu->frame->tsc_ratio = tsc_ratio_q32() * n;
+    nc_cpu_guest_cycles_set(cpu, c);
 }
 
 extern "C" void nc_frame_clear_interrupt(NcFrame *f)

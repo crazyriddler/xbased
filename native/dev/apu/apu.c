@@ -322,7 +322,7 @@ static void throttle(MCPXAPUState *d)
         if (d->pace_gp && d->monitor.fifo_capacity_bytes > 0) {
             int64_t t0 = apu_host_us();
             sleep_until(d, d->next_frame_time_us);
-            d->next_frame_time_us += GP_FRAME_US;
+            d->next_frame_time_us += GP_FRAME_US / (int)nc_speed();
             d->sleep_acc_us += apu_host_us() - t0;
         }
         return;
@@ -366,7 +366,7 @@ static void throttle(MCPXAPUState *d)
             d->next_frame_time_us = now_us;
         }
         sleep_until(d, d->next_frame_time_us);
-        d->next_frame_time_us += EP_FRAME_US - 7 * GP_FRAME_US;
+        d->next_frame_time_us += (EP_FRAME_US - 7 * GP_FRAME_US) / (int)nc_speed();
         d->pace_gp = true;
 
         /* Nudge frame timing based on queue level to avoid drifting

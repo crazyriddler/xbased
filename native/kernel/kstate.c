@@ -88,7 +88,7 @@ bool nc_kern_state_save(NcBuf *b)
     NcKState s = {0};
     nc_ke_state(&s.boot_ns, &s.time_offset, &s.guest_ns);
     /* RDTSC as the pause began: the time paused so far isn't the guest's */
-    s.guest_cycles = nc_cpu_guest_cycles(k->cpu) - (nc_cpu_host_cycles() - nc_kernel_pause_cycles());
+    s.guest_cycles = nc_cpu_guest_cycles(k->cpu, nc_kernel_pause_cycles());
     s.av_saved = nc_kernel_av_saved();
     s.isr_line = nc_intr_isr_line();
     nc_irq_state(&s.irq_enabled, &s.irq_lines);

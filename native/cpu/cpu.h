@@ -180,9 +180,12 @@ void nc_cpu_request_interrupt(NcCpu *cpu);
 void nc_cpu_cycle_offset_add(NcCpu *cpu, uint64_t ticks);
 /* The host cycle counter (CNTVCT), the ticks nc_cpu_cycle_offset_add takes. */
 uint64_t nc_cpu_host_cycles(void);
+/* The guest CPU's thread: its RDTSC goes n times as fast from now on. */
+void nc_cpu_tsc_rate(NcCpu *cpu, unsigned n);
 /* The guest's RDTSC count in host counter ticks (the host's less the time
- * left out), and setting it (a savestate's: the count goes on from there). */
-uint64_t nc_cpu_guest_cycles(NcCpu *cpu);
+ * left out, by its rate) as the host's counter was at `at`, and setting it (a
+ * savestate's: the count goes on from there). */
+uint64_t nc_cpu_guest_cycles(NcCpu *cpu, uint64_t at);
 void nc_cpu_guest_cycles_set(NcCpu *cpu, uint64_t ticks);
 /* Inside a system op: the request was taken. */
 void nc_frame_clear_interrupt(NcFrame *f);
