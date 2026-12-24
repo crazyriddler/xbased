@@ -243,11 +243,14 @@ static uint32_t nt_delete(const char *path)
     return (uint32_t)call("NtDeleteFile", a);
 }
 
-static uint32_t nt_dir_entry(uint32_t handle, bool restart, char *out, size_t cap)
+static uint32_t nt_dir_entry(uint32_t handle, bool restart, char *out,
+                             size_t cap)
 {
     g_at = SCRATCH;
     const uint32_t iosb = take(8), info = take(0x80), mask = astr("*");
-    const uint32_t a[10] = {handle, 0, 0, 0, iosb, info, 0x80, 1, mask, restart};
+    const uint32_t a[10] = {
+        handle, 0, 0, 0, iosb, info, 0x80, 1, mask, restart
+    };
     const uint32_t st = (uint32_t)call("NtQueryDirectoryFile", a);
     if (st == ST_OK) {
         uint32_t len = rd(info + 0x3C);
@@ -327,15 +330,20 @@ static void test_files(void)
 static void test_ansi_names(void)
 {
     const int before = g_fail;
-    static const char guest[] = "donn\xE9" "es du jeu";
-    static const char utf8[] = "donn\xC3\xA9" "es du jeu";
-    static const char old_guest[] = "ancien\xE9" ".txt";
-    static const char old_host[] = "ancien\xE9" ".txt";
+    static const char guest[] = "donn\xE9"
+                                "es du jeu";
+    static const char utf8[] = "donn\xC3\xA9"
+                               "es du jeu";
+    static const char old_guest[] = "ancien\xE9"
+                                    ".txt";
+    static const char old_host[] = "ancien\xE9"
+                                   ".txt";
     char path[512], host[1400];
     uint32_t h, n = 0;
 
     snprintf(path, sizeof(path), P1 "\\saves\\%s", guest);
-    uint32_t st = nt_create(path, GENERIC_WRITE, 0, FILE_CREATE, SYNC | NOT_DIR, &h);
+    uint32_t st =
+        nt_create(path, GENERIC_WRITE, 0, FILE_CREATE, SYNC | NOT_DIR, &h);
     CHECK(st == ST_OK);
     if (st == ST_OK) {
         CHECK(nt_close(h) == ST_OK);
@@ -361,12 +369,14 @@ static void test_ansi_names(void)
     CHECK(st == ST_OK);
     if (st == ST_OK) {
         memset(g_mem + BUF, 0, 16);
-        CHECK(nt_io("NtReadFile", h, BUF, 16, 0, &n) == ST_OK && n == 3 && !memcmp(g_mem + BUF, "old", 3));
+        CHECK(nt_io("NtReadFile", h, BUF, 16, 0, &n) == ST_OK && n == 3 &&
+              !memcmp(g_mem + BUF, "old", 3));
         CHECK(nt_close(h) == ST_OK);
     }
 
     /* Directory enumeration gives the game its original ANSI names. */
-    st = nt_create(P1 "\\saves", GENERIC_READ, 3, FILE_OPEN, OPT_DIR | SYNC, &h);
+    st =
+        nt_create(P1 "\\saves", GENERIC_READ, 3, FILE_OPEN, OPT_DIR | SYNC, &h);
     CHECK(st == ST_OK);
     bool saw_new = false, saw_old = false;
     if (st == ST_OK) {
@@ -386,7 +396,9 @@ static void test_ansi_names(void)
         CHECK(nt_close(h) == ST_OK);
     }
     CHECK(saw_new && saw_old);
-    printf("%s ANSI names become UTF-8 on the host and old raw names still open\n", g_fail == before ? "PASS" : "FAIL");
+    printf(
+        "%s ANSI names become UTF-8 on the host and old raw names still open\n",
+        g_fail == before ? "PASS" : "FAIL");
 }
 
 static void test_dotdot(void)

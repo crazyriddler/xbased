@@ -631,7 +631,8 @@ static size_t host_utf8_char(const unsigned char *s, size_t n, uint32_t *cp)
         }
         c = c << 6 | (s[i] & 0x3F);
     }
-    if ((k == 3 && c < 0x800) || (k == 4 && c < 0x10000) || (c >= 0xD800 && c <= 0xDFFF) || c > 0x10FFFF) {
+    if ((k == 3 && c < 0x800) || (k == 4 && c < 0x10000) ||
+        (c >= 0xD800 && c <= 0xDFFF) || c > 0x10FFFF) {
         return 0;
     }
     *cp = c;
@@ -644,13 +645,15 @@ static void name_from_host(const char *h, char *g, size_t cap)
     size_t i = 0, o = 0;
     while (i < n && o + 1 < cap) {
         int hi, lo;
-        if (h[i] == '=' && i + 2 < n && (hi = hex_digit(h[i + 1])) >= 0 && (lo = hex_digit(h[i + 2])) >= 0) {
+        if (h[i] == '=' && i + 2 < n && (hi = hex_digit(h[i + 1])) >= 0 &&
+            (lo = hex_digit(h[i + 2])) >= 0) {
             g[o++] = (char)(hi << 4 | lo); /* an escaped original ANSI byte */
             i += 3;
             continue;
         }
         uint32_t c;
-        const size_t k = host_utf8_char((const unsigned char *)h + i, n - i, &c);
+        const size_t k =
+            host_utf8_char((const unsigned char *)h + i, n - i, &c);
         if (k) {
             g[o++] = c < 0x100 ? (char)c : '?'; /* back to the Xbox's Latin-1 */
             i += k;
