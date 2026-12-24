@@ -243,6 +243,23 @@ static uint32_t nt_delete(const char *path)
     return (uint32_t)call("NtDeleteFile", a);
 }
 
+static uint32_t nt_dir_entry(uint32_t handle, bool restart, char *out, size_t cap)
+{
+    g_at = SCRATCH;
+    const uint32_t iosb = take(8), info = take(0x80), mask = astr("*");
+    const uint32_t a[10] = {handle, 0, 0, 0, iosb, info, 0x80, 1, mask, restart};
+    const uint32_t st = (uint32_t)call("NtQueryDirectoryFile", a);
+    if (st == ST_OK) {
+        uint32_t len = rd(info + 0x3C);
+        if (len >= cap) {
+            len = (uint32_t)cap - 1;
+        }
+        memcpy(out, g_mem + info + 0x40, len);
+        out[len] = 0;
+    }
+    return st;
+}
+
 static char g_root[256];
 
 static bool exists(const char *fmt, ...)
@@ -305,6 +322,71 @@ static void test_files(void)
     CHECK(nt_create(P1 "\\saves\\none.sav", GENERIC_READ, 1, FILE_OPEN, SYNC, &h) == 0xC0000034u);
     CHECK(nt_create(P1 "\\nowhere\\none.sav", GENERIC_READ, 1, FILE_OPEN, SYNC, &h) == 0xC000003Au);
     printf("%s files are made, written, read and shared\n", g_fail == before ? "PASS" : "FAIL");
+}
+
+static void test_ansi_names(void)
+{
+    const int before = g_fail;
+    static const char guest[] = "donn\xE9" "es du jeu";
+    static const char utf8[] = "donn\xC3\xA9" "es du jeu";
+    static const char old_guest[] = "ancien\xE9" ".txt";
+    static const char old_host[] = "ancien\xE9" ".txt";
+    char path[512], host[1400];
+    uint32_t h, n = 0;
+
+    snprintf(path, sizeof(path), P1 "\\saves\\%s", guest);
+    uint32_t st = nt_create(path, GENERIC_WRITE, 0, FILE_CREATE, SYNC | NOT_DIR, &h);
+    CHECK(st == ST_OK);
+    if (st == ST_OK) {
+        CHECK(nt_close(h) == ST_OK);
+    }
+    CHECK(exists("%s/Partition1/saves/%s", g_root, utf8));
+    CHECK(!exists("%s/Partition1/saves/%s", g_root, guest));
+    st = nt_create(path, GENERIC_READ, 1, FILE_OPEN, SYNC | NOT_DIR, &h);
+    CHECK(st == ST_OK);
+    if (st == ST_OK) {
+        CHECK(nt_close(h) == ST_OK);
+    }
+
+    /* A name written by an older xbased as raw Latin-1 remains readable. */
+    snprintf(host, sizeof(host), "%s/Partition1/saves/%s", g_root, old_host);
+    FILE *f = fopen(host, "wb");
+    CHECK(f != NULL);
+    if (f) {
+        CHECK(fputs("old", f) >= 0);
+        CHECK(fclose(f) == 0);
+    }
+    snprintf(path, sizeof(path), P1 "\\saves\\%s", old_guest);
+    st = nt_create(path, GENERIC_READ, 1, FILE_OPEN, SYNC | NOT_DIR, &h);
+    CHECK(st == ST_OK);
+    if (st == ST_OK) {
+        memset(g_mem + BUF, 0, 16);
+        CHECK(nt_io("NtReadFile", h, BUF, 16, 0, &n) == ST_OK && n == 3 && !memcmp(g_mem + BUF, "old", 3));
+        CHECK(nt_close(h) == ST_OK);
+    }
+
+    /* Directory enumeration gives the game its original ANSI names. */
+    st = nt_create(P1 "\\saves", GENERIC_READ, 3, FILE_OPEN, OPT_DIR | SYNC, &h);
+    CHECK(st == ST_OK);
+    bool saw_new = false, saw_old = false;
+    if (st == ST_OK) {
+        for (unsigned i = 0; i < 16; i++) {
+            char name[64];
+            const uint32_t listed = nt_dir_entry(h, i == 0, name, sizeof(name));
+            if (listed == 0x80000006u) {
+                break;
+            }
+            CHECK(listed == ST_OK);
+            if (listed != ST_OK) {
+                break;
+            }
+            saw_new |= !strcmp(name, guest);
+            saw_old |= !strcmp(name, old_guest);
+        }
+        CHECK(nt_close(h) == ST_OK);
+    }
+    CHECK(saw_new && saw_old);
+    printf("%s ANSI names become UTF-8 on the host and old raw names still open\n", g_fail == before ? "PASS" : "FAIL");
 }
 
 static void test_dotdot(void)
@@ -520,6 +602,7 @@ int main(void)
     nc_io_register(&g_k);
 
     test_files();
+    test_ansi_names();
     test_dotdot();
     test_partitions();
     test_partition0();

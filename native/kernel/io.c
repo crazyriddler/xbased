@@ -582,8 +582,13 @@ static void name_to_host(const char *g, char *h, size_t cap)
         const unsigned char c = (unsigned char)g[i];
         if (c == '=' || i >= keep || (i == 0 && dev)) {
             o += (size_t)snprintf(h + o, cap - o, "=%02X", c);
-        } else {
+        } else if (c < 0x80) {
             h[o++] = (char)c;
+        } else {
+            /* Xbox ANSI is Latin-1, host paths are UTF-8: é is E9 in the
+             * guest and C3 A9 on the host, not a lone invalid E9. */
+            h[o++] = (char)(0xC0 | c >> 6);
+            h[o++] = (char)(0x80 | (c & 0x3F));
         }
     }
     h[o] = 0;
@@ -594,16 +599,65 @@ static int hex_digit(char c)
     return c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10 : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
 }
 
+/* One UTF-8 code point, 0 when the bytes are not valid UTF-8. */
+static size_t host_utf8_char(const unsigned char *s, size_t n, uint32_t *cp)
+{
+    if (!n) {
+        return 0;
+    }
+    uint32_t c = s[0];
+    size_t k;
+    if (c < 0x80) {
+        *cp = c;
+        return 1;
+    } else if (c >= 0xC2 && c <= 0xDF) {
+        k = 2;
+        c &= 0x1F;
+    } else if (c >= 0xE0 && c <= 0xEF) {
+        k = 3;
+        c &= 0x0F;
+    } else if (c >= 0xF0 && c <= 0xF4) {
+        k = 4;
+        c &= 0x07;
+    } else {
+        return 0;
+    }
+    if (n < k) {
+        return 0;
+    }
+    for (size_t i = 1; i < k; i++) {
+        if ((s[i] & 0xC0) != 0x80) {
+            return 0;
+        }
+        c = c << 6 | (s[i] & 0x3F);
+    }
+    if ((k == 3 && c < 0x800) || (k == 4 && c < 0x10000) || (c >= 0xD800 && c <= 0xDFFF) || c > 0x10FFFF) {
+        return 0;
+    }
+    *cp = c;
+    return k;
+}
+
 static void name_from_host(const char *h, char *g, size_t cap)
 {
-    size_t o = 0;
-    for (size_t i = 0; h[i] && o + 1 < cap; i++) {
+    const size_t n = strlen(h);
+    size_t i = 0, o = 0;
+    while (i < n && o + 1 < cap) {
         int hi, lo;
-        if (h[i] == '=' && (hi = hex_digit(h[i + 1])) >= 0 && (lo = hex_digit(h[i + 2])) >= 0) {
-            g[o++] = (char)(hi << 4 | lo);
-            i += 2;
+        if (h[i] == '=' && i + 2 < n && (hi = hex_digit(h[i + 1])) >= 0 && (lo = hex_digit(h[i + 2])) >= 0) {
+            g[o++] = (char)(hi << 4 | lo); /* an escaped original ANSI byte */
+            i += 3;
+            continue;
+        }
+        uint32_t c;
+        const size_t k = host_utf8_char((const unsigned char *)h + i, n - i, &c);
+        if (k) {
+            g[o++] = c < 0x100 ? (char)c : '?'; /* back to the Xbox's Latin-1 */
+            i += k;
         } else {
-            g[o++] = h[i];
+            /* Names written by older xbased held raw ANSI bytes. Keeping
+             * invalid UTF-8 byte-for-byte lets those saves still be found. */
+            g[o++] = h[i++];
         }
     }
     g[o] = 0;
