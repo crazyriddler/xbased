@@ -27,6 +27,14 @@ xbased keeps its settings, saves, states and log in
 `~/Library/Application Support/xbased`. To open that folder in Finder, choose
 **Go > Go to Folder** and paste the path.
 
+## Original Xbox controllers
+
+The Duke and the Controller S work with an adapter from the Xbox's plug to
+USB, with rumble and pressure-sensitive buttons. macOS has no driver for them,
+so xbased reads them itself: plug the controller in and it's in Settings ›
+Controls like any other. Black and White are the right and left shoulder
+buttons there. If an old stick drifts, give it a larger dead zone.
+
 ## If something goes wrong
 
 Open an [issue](https://github.com/crazyriddler/xbased/issues) with the game's
