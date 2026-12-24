@@ -100,6 +100,9 @@
 #include "native/core/props.h"
 #include <unistd.h>
 
+#ifdef __APPLE__
+#include "native/app/mac/og_pad.h"
+#endif
 #include "native/app/desk.h"   /* windows.h, or its few calls over POSIX */
 #ifdef _WIN32
 #include <shellapi.h>
@@ -499,6 +502,9 @@ static _Noreturn void app_exit(int code)
     nc_hle_save_caches();
 #ifdef XBASED_UWP
     dash_save_wait();       /* the settings the in-game menu saved: written */
+#endif
+#ifdef __APPLE__
+    og_pad_stop();
 #endif
     xs_wl_settle();
     fflush(NULL);
@@ -4599,6 +4605,9 @@ int main(int argc, char *argv[])
 #endif
 #if !defined(_WIN32) || defined(XBASED_UWP)
     pad_mappings();
+#endif
+#ifdef __APPLE__
+    og_pad_start();
 #endif
     bool app_type = false;
 #ifdef XBASED_UWP

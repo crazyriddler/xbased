@@ -2,6 +2,9 @@
  * xbased front end — controller mapping (input_map.h).
  */
 #include "native/app/ui/input_map.h"
+#ifdef __APPLE__
+#include "native/app/mac/og_pad.h"
+#endif
 #include "native/arcade/profiles.h"
 #include "native/core/nc.h"
 #include "native/dev/usb.h"
@@ -1783,6 +1786,12 @@ static float pad_pressure(SDL_Gamepad *g, int button)
         [SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER] = 11, [SDL_GAMEPAD_BUTTON_DPAD_UP] = 12,
         [SDL_GAMEPAD_BUTTON_DPAD_DOWN] = 13, [SDL_GAMEPAD_BUTTON_DPAD_LEFT] = 14,
         [SDL_GAMEPAD_BUTTON_DPAD_RIGHT] = 15};
+#ifdef __APPLE__
+    const float og = og_pad_pressure(g, button);
+    if (og >= 0) {
+        return og;
+    }
+#endif
     if (!g || button < 0 || button > SDL_GAMEPAD_BUTTON_DPAD_RIGHT || !k_axis[button] ||
         SDL_GetGamepadType(g) != SDL_GAMEPAD_TYPE_PS3) {
         return -1;
