@@ -8215,6 +8215,20 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
             }
         }
     }
+    /* Z-fail shadow volumes (stencil counted where the depth test fails: Thief: Deadly Shadows) have caps lying
+     * on the surfaces that cast them. There our depth comes out a step either side of the scene's from frame to
+     * frame, so the front face's stencil count and the back face's differ, and what is left in the stencil blacks
+     * out the light's pass over that area (shadows flickering as the camera moves). A small push away from the
+     * eye makes those ties fail the same way every time, as the NV2A's exact ties do. */
+    if (zt && tri && !(dbgf & 4) && !s->rs[RS_ZWRITEENABLE] && s->rs[RS_STENCILENABLE] &&
+        s->rs[RS_ZFUNC] == 0x201) {
+        const uint32_t zfo = s->rs[RS_STENCILZFAIL];
+        if (zfo == 0x1E02 || zfo == 0x1E03 || zfo == 0x8507 || zfo == 0x8508) {
+            zslope = (bias ? zslope : 0.0f) + 1.0f;     /* two steps and one slope step away from the eye */
+            zofs = (bias ? zofs : 0.0f) + 2.0f;
+            bias = true;
+        }
+    }
     /* the slope is per guest pixel; the target has scale pixels to one */
     zslope *= (float)(rt ? rt->scale : ds->scale);
     /* (W-buffering, and the D24 cut on a float image: the pixel stage adds the
