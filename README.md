@@ -498,6 +498,20 @@ here thanks to them.
 - Everyone who reports issues, tests games and shares saves and logs. That's
   how the games on the list got fixed.
 
+## Code signing policy
+
+The Windows versions up to 1.4.8 aren't signed. I've applied to get the next
+ones signed. Free code signing provided by [SignPath.io](https://about.signpath.io),
+certificate by [SignPath Foundation](https://signpath.org).
+
+I'm the only maintainer ([crazyriddler](https://github.com/crazyriddler)), so
+I'm the committer, the reviewer and the approver of every release. The Windows
+files are built from this repository by
+[GitHub Actions](.github/workflows/packages.yml).
+
+The [privacy policy](https://xbased-emu.com/privacy#xbased) says when xbased
+goes online.
+
 ## License
 
 xbased is free software under the GNU General Public License, version 3 or
