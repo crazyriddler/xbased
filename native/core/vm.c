@@ -83,7 +83,8 @@ static bool grp_on(void)
 }
 
 /* Host page hb as its guest pages want it now. */
-/* per guest page, its window view while its host page isn't one block (nc_vm_grp_win) */
+/* per guest page, its window view while its host page isn't one block or is
+ * closed for pages not mapped (nc_vm_grp_win) */
 static uint32_t *g_win;
 
 const uint32_t *nc_vm_grp_win(void)
@@ -96,8 +97,9 @@ uint32_t nc_vm_grp_win_at(uint64_t va)
     return g_win && va < (1ull << 32) ? __atomic_load_n(&g_win[va / NC_PAGE], __ATOMIC_RELAXED) : 0;
 }
 
-/* the window table's entries for host page hb: misfit, each page's view
- * where it is RAM open to loads and stores; else none */
+/* the window table's entries for host page hb: misfit (or closed for the
+ * pages of it not mapped), each page's view where it is RAM open to loads
+ * and stores; else none */
 static void win_set(const NcVm *vm, uint32_t hb, bool misfit)
 {
     if (!g_win) {
@@ -138,11 +140,13 @@ static void blk_make(NcVm *vm, uint32_t hb)
     /* a guest page not mapped: onto RAM kept for this host page (an access
      * there reaches pages no one else has), else every access faults (its
      * faults are the guest's) */
+    bool shut = false;
     for (uint32_t i = 0; fit && holes && i < g_nc_grp; i++) {
         const uint32_t p = base / NC_PAGE + i;
         if ((holes >> i & 1) && (base >= vm->ram_size || g_owner[base >> g_hshift] != hb + 1 ||
                                  !__atomic_load_n(&g_slack[p], __ATOMIC_ACQUIRE))) {
             prot = PROT_NONE;
+            shut = true;
         }
     }
     uint8_t *at = vm->base + ((uint64_t)hb << g_hshift);
@@ -175,7 +179,10 @@ static void blk_make(NcVm *vm, uint32_t hb)
         }
         return;
     }
-    win_set(vm, hb, false);
+    /* closed for the pages not mapped alone (RAM ran short, those kept for it
+     * given back: the top page of a thread's stack, say): its own pages have
+     * their views, as a misfit's */
+    win_set(vm, hb, shut);
     if (g_bpa[hb] != base + 1) {
         if (mmap(at, hsz, prot, MAP_SHARED | MAP_FIXED, vm->ram_fd, base) != at) {
             nc_log("xbased-native", "vm: map of guest %08x onto RAM %08x failed: %s", hb << g_hshift, base,
