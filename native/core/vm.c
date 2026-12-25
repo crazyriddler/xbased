@@ -304,7 +304,7 @@ bool nc_vm_grp_neighbour(const NcVm *vm, uint32_t va, bool write, uint32_t *at)
 
 /* What closes the host page of va, a letter per guest page: n no access
  * (an image newer than memory), t tracked (no store yet), r the title's
- * read-only, - not mapped, o open (for a log line); then the PROT_* each
+ * read-only, w written through another view, - not mapped, o open (for a log line); then the PROT_* each
  * has here and the host page's: out takes 2 * g_nc_grp + 4 */
 void nc_vm_grp_why(NcVm *vm, uint32_t va, char *out)
 {
@@ -315,7 +315,8 @@ void nc_vm_grp_why(NcVm *vm, uint32_t va, char *out)
                : page >= vm->phys_end / NC_PAGE ? 'o'
                : g_na && g_na[page] ? 'n'
                : guest_ro(vp * NC_PAGE) ? 'r'
-               : vm->wp[page] == NC_WP_CLEAN ? 't' : 'o';
+               : vm->wp[page] == NC_WP_CLEAN ? 't'
+               : vm->wp[page] == NC_WP_WRITTEN && !(g_hw[vp] & PROT_WRITE) ? 'w' : 'o';
     }
     /* then the protection each was given here and the host page's (PROT_* bits) */
     out[g_nc_grp] = ' ';
@@ -340,8 +341,14 @@ void nc_vm_grp_stored(NcVm *vm, uint32_t va, void (*stored)(uint32_t pa, uint32_
     __atomic_store_n(&g_bhot[hb], 0, __ATOMIC_RELAXED);
     for (uint32_t i = 0; i < g_nc_grp; i++) {
         const uint32_t vp = hb * g_nc_grp + i, e = vm->pte[vp];
-        if ((e & NC_PTE_VALID) && e / NC_PAGE < vm->phys_end / NC_PAGE && vm->wp[e / NC_PAGE] == NC_WP_CLEAN &&
-            !guest_ro(vp * NC_PAGE)) {
+        if (!(e & NC_PTE_VALID) || e / NC_PAGE >= vm->phys_end / NC_PAGE || guest_ro(vp * NC_PAGE)) {
+            continue;
+        }
+        /* a page written through another view is still read-only in this one
+         * until a store of its own comes: one the title never stores to here
+         * (the far end of a thread's stack) would keep the host page closed */
+        const uint8_t wp = vm->wp[e / NC_PAGE];
+        if (wp == NC_WP_CLEAN || (wp == NC_WP_WRITTEN && !(g_hw[vp] & PROT_WRITE))) {
             stored(e & ~(NC_PAGE - 1), 4);
         }
     }
