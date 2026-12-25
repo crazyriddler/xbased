@@ -1306,6 +1306,44 @@ void nc_dev_nv2a_title_pace(uint32_t title_id, const char *name)
     }
 }
 
+/* A movie plays that goes by the vblanks (fixups.c k_xmv_clock): its player
+ * read their count in the last MOVIE_GAP_NS. It reads it at each look for the
+ * next picture, the title's once a frame at the least. */
+#define MOVIE_GAP_NS 250000000ull
+static const uint32_t *g_movie_reads;   /* the title's reads, counted; NULL: no player loaded yet */
+static uint32_t g_movie_seen;           /* ... as the vblank thread last saw them, */
+static uint64_t g_movie_ns;             /* when they last moved, */
+static bool g_movie_was;                /* and whether one played then */
+static unsigned g_movie_logged;
+
+void nc_dev_nv2a_movie(const uint32_t *reads)
+{
+    __atomic_store_n(&g_movie_reads, reads, __ATOMIC_RELEASE);
+}
+
+static bool movie_plays(void)
+{
+    const uint32_t *reads = __atomic_load_n(&g_movie_reads, __ATOMIC_ACQUIRE);
+    if (!reads) {
+        return false;
+    }
+    const uint32_t n = __atomic_load_n(reads, __ATOMIC_RELAXED);
+    const uint64_t t = now_ns();
+    if (n != g_movie_seen) {
+        g_movie_seen = n;
+        g_movie_ns = t;
+    }
+    const bool plays = g_movie_ns && t - g_movie_ns < MOVIE_GAP_NS;
+    if (plays != g_movie_was) {
+        g_movie_was = plays;
+        if (g_movie_logged++ < 8) {
+            nc_log("xbased-native", "nv2a: %s", plays ? "a movie plays: the vblanks at the console's rate, its clock" :
+                   "the movie is over: the frame rate lifted again");
+        }
+    }
+    return plays;
+}
+
 static volatile int g_uncap_on;     /* uncapped(), as it last read: the frame rate lifted */
 /* the settings uncapped() reads (-1: the run's environment not read yet),
  * and its looks at the debug properties */
@@ -1330,8 +1368,9 @@ static bool uncapped(void)
         }
     }
     __atomic_store_n(&g_cap_ns, g_fpscap_set > 0 ? 1000000000ull / (uint64_t)g_fpscap_set : 0, __ATOMIC_RELAXED);
-    __atomic_store_n(&g_uncap_on, g_uncap_set && !g_own_pace, __ATOMIC_RELAXED);
-    return g_uncap_set && !g_own_pace;
+    const bool on = g_uncap_set && !g_own_pace && !movie_plays();
+    __atomic_store_n(&g_uncap_on, on, __ATOMIC_RELAXED);
+    return on;
 }
 
 bool nc_dev_nv2a_uncapped(void)
@@ -2375,6 +2414,11 @@ void nc_dev_nv2a_end(void)
     g_uncap_set = -1;
     g_fpscap_set = -1;
     g_uncap_polls = 0;
+    g_movie_reads = NULL;
+    g_movie_seen = 0;
+    g_movie_ns = 0;
+    g_movie_was = false;
+    g_movie_logged = 0;
     memset(&g_cap_rf, 0, sizeof(g_cap_rf));
     g_cap_stall = 0;
     g_cap_frame_t = 0;

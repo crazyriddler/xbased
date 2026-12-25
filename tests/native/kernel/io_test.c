@@ -64,11 +64,12 @@ void nc_ke_port_queue(NcKernel *k, uint32_t port, uint32_t key, uint32_t ctx, ui
 {
     (void)k; (void)port; (void)key; (void)ctx; (void)status; (void)info;
 }
+static uint64_t g_later_ns;      /* the guest's clock, put forward */
 uint64_t nc_ke_now_ns(void)
 {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec + g_later_ns;
 }
 void nc_kernel_frame_chain(NcKernel *k, NcFrame *f, char *buf, size_t len)
 {
@@ -307,6 +308,64 @@ static void test_files(void)
     printf("%s files are made, written, read and shared\n", g_fail == before ? "PASS" : "FAIL");
 }
 
+/* A name the console takes and hosts don't, as it is on them: made, found again
+ * in either case and listed under its own; and one put there by other means */
+static uint32_t listed(uint32_t dir, const char *name)
+{
+    g_at = SCRATCH;
+    const uint32_t info = take(0x40 + 256), iosb = take(8);
+    for (uint32_t n = 0, restart = 1;; n++, restart = 0) {
+        const uint32_t a[10] = {dir, 0, 0, 0, iosb, info, 0x40 + 255, 1, 0, restart};
+        if ((uint32_t)call("NtQueryDirectoryFile", a) != ST_OK) {
+            return 0;
+        }
+        const uint32_t len = rd(info + 0x3C);
+        if (len == strlen(name) && !memcmp(g_mem + info + 0x40, name, len)) {
+            return n + 1;
+        }
+    }
+}
+
+static void test_names(void)
+{
+    const int before = g_fail;
+    static const struct {
+        const char *name, *other, *host;
+    } t[] = {{"donn\xE9" "es du jeu", "DONN\xC9" "ES DU JEU", "donn=E9es du jeu"},
+             {" ", " ", "=20"},
+             {"a.", "A.", "a=2E"},
+             {"con.sav", "CON.SAV", "=63on.sav"}};
+    uint32_t h, dir;
+    CHECK(nt_create(P1 "\\names", GENERIC_READ, 3, FILE_CREATE, OPT_DIR | SYNC, &dir) == ST_OK);
+    for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+        char p[64];
+        snprintf(p, sizeof(p), P1 "\\names\\%s", t[i].name);
+        CHECK(nt_create(p, GENERIC_WRITE, 0, FILE_CREATE, SYNC | NOT_DIR, &h) == ST_OK && nt_close(h) == ST_OK);
+        CHECK(exists("%s/Partition1/names/%s", g_root, t[i].host));
+        snprintf(p, sizeof(p), P1 "\\names\\%s", t[i].other);
+        CHECK(nt_create(p, GENERIC_READ, 1, FILE_OPEN, SYNC | NOT_DIR, &h) == ST_OK && nt_close(h) == ST_OK);
+        CHECK(listed(dir, t[i].name));
+    }
+    char p[1400];
+    snprintf(p, sizeof(p), "%s/Partition1/names/\xC3\xA9t\xC3\xA9", g_root);
+    FILE *f = fopen(p, "wb");
+    CHECK(f && !fclose(f));
+    CHECK(nt_create(P1 "\\names\\\xE9t\xE9", GENERIC_READ, 1, FILE_OPEN, SYNC | NOT_DIR, &h) == ST_OK && nt_close(h) == ST_OK);
+    CHECK(listed(dir, "\xE9t\xE9"));
+#ifdef __linux__
+    /* the byte alone, as it was kept there up to 1.4.7 */
+    snprintf(p, sizeof(p), "%s/Partition1/names/\xE0 moi", g_root);
+    f = fopen(p, "wb");
+    if (f) {                                /* (not every file system takes it) */
+        fclose(f);
+        CHECK(nt_create(P1 "\\names\\\xE0 moi", GENERIC_READ, 1, FILE_OPEN, SYNC | NOT_DIR, &h) == ST_OK && nt_close(h) == ST_OK);
+        CHECK(listed(dir, "\xE0 moi"));
+    }
+#endif
+    CHECK(nt_close(dir) == ST_OK);
+    printf("%s names no host takes as they are\n", g_fail == before ? "PASS" : "FAIL");
+}
+
 static void test_dotdot(void)
 {
     const int before = g_fail;
@@ -326,6 +385,54 @@ static void test_dotdot(void)
     CHECK(nt_close(h) == ST_OK);
     CHECK(exists("%s/Partition2/b.txt", g_root));
     printf("%s \"..\" never leaves the hard disk folder\n", g_fail == before ? "PASS" : "FAIL");
+}
+
+/* The target of a link, by the title's calls; "" when there is none */
+static const char *link_to(const char *name)
+{
+    static char to[128];
+    g_at = SCRATCH;
+    const uint32_t oa[2] = {SCRATCH + 0x800, SCRATCH + 0x820};
+    wr(oa[1] + 4, astr(name));
+    to[0] = 0;
+    if ((uint32_t)call("NtOpenSymbolicLinkObject", oa) == ST_OK) {
+        const uint32_t h = rd(oa[0]), str = SCRATCH + 0x840;
+        *(uint16_t *)(g_mem + str) = 0;
+        *(uint16_t *)(g_mem + str + 2) = sizeof(to) - 1;
+        wr(str + 4, SCRATCH + 0x880);
+        const uint32_t q[3] = {h, str, 0};
+        if ((uint32_t)call("NtQuerySymbolicLinkObject", q) == ST_OK) {
+            snprintf(to, sizeof(to), "%.*s", *(uint16_t *)(g_mem + str), (const char *)g_mem + SCRATCH + 0x880);
+        }
+        nt_close(h);
+    }
+    return to;
+}
+
+static uint32_t link_make(const char *name, const char *target)
+{
+    g_at = SCRATCH;
+    const uint32_t link[2] = {astr(name), astr(target)};
+    return (uint32_t)call("IoCreateSymbolicLink", link);
+}
+
+/* D: is the title's to make as it starts (the disc's root), but for one a
+ * launcher started in a folder of its own: made by the kernel, it stays. */
+static void test_links(void)
+{
+    const int before = g_fail;
+    CHECK(link_make("\\??\\D:", "\\Device\\CdRom0") == ST_OK);
+    CHECK(!strcmp(link_to("\\??\\D:"), "\\Device\\CdRom0"));
+    CHECK(link_make("\\??\\D:", P1) == 0xC0000035u);
+    CHECK(!strcmp(link_to("\\??\\d:"), "\\Device\\CdRom0"));
+    nc_io_set_launch_dir("\\Device\\CdRom0\\TW");
+    CHECK(link_make("\\??\\D:", "\\Device\\CdRom0") == 0xC0000035u);
+    CHECK(!strcmp(link_to("\\??\\D:"), "\\Device\\CdRom0\\TW"));
+    g_at = SCRATCH;
+    const uint32_t name = astr("\\??\\D:");
+    CHECK((uint32_t)call("IoDeleteSymbolicLink", &name) == ST_OK);
+    CHECK(link_make("\\??\\D:", "\\Device\\CdRom0") == ST_OK);
+    printf("%s a link stays as it was made, a launch's D: too\n", g_fail == before ? "PASS" : "FAIL");
 }
 
 /* A cache drive's format writes its FATX superblock to the partition raw:
@@ -364,6 +471,54 @@ static void test_partition0(void)
     CHECK(nt_close(h) == ST_OK);
     CHECK(exists("%s/Partition1/saves/move.sav", g_root) && !exists("%s/Partition0", g_root));
     printf("%s nothing is renamed into or deleted from the raw disk\n", g_fail == before ? "PASS" : "FAIL");
+}
+
+/* A handle's number is the last one closed, as the console's kernel gives
+ * them: a file closed and opened again has the same one, and what a title
+ * reads by the first handle is that file (#528). With none closed it's the
+ * lowest never given. The two low bits of a handle are the title's. The
+ * order is in the table, for a state to keep; one without it (from before)
+ * gives the lowest free first. */
+static void test_handle_order(void)
+{
+    const int before = g_fail;
+    uint32_t h[6], again, x;
+    for (unsigned i = 0; i < 6; i++) {
+        CHECK(nt_create(P1, GENERIC_READ, 3, FILE_OPEN, OPT_DIR | SYNC, &h[i]) == ST_OK);
+        CHECK(!i || h[i] == h[i - 1] + 4);
+    }
+    CHECK(nt_close(h[2]) == ST_OK);
+    CHECK(nt_create(P1, GENERIC_READ, 3, FILE_OPEN, OPT_DIR | SYNC, &again) == ST_OK && again == h[2]);
+    CHECK(nt_close(h[1]) == ST_OK && nt_close(h[4]) == ST_OK && nt_close(h[0]) == ST_OK);
+    CHECK(nt_close(h[4]) != ST_OK);         /* closed already: its place in the order stays */
+    /* the table loaded from a state: the order with it */
+    CHECK(nc_ob_more_reset(0));
+    CHECK(nt_create(P1, GENERIC_READ, 3, FILE_OPEN, OPT_DIR | SYNC, &x) == ST_OK && x == h[0]);
+    CHECK(nt_create(P1, GENERIC_READ, 3, FILE_OPEN, OPT_DIR | SYNC, &x) == ST_OK && x == h[4]);
+    CHECK(nt_create(P1, GENERIC_READ, 3, FILE_OPEN, OPT_DIR | SYNC, &x) == ST_OK && x == h[1]);
+    CHECK(nt_create(P1, GENERIC_READ, 3, FILE_OPEN, OPT_DIR | SYNC, &x) == ST_OK && x == h[5] + 4);
+    CHECK(nc_ob_lookup(&g_k, h[3] | 1, NULL) == nc_ob_lookup(&g_k, h[3], NULL) && nc_ob_lookup(&g_k, h[3], NULL));
+    CHECK(!nc_ob_lookup(&g_k, 0, NULL) && !nc_ob_lookup(&g_k, 3, NULL) && !nc_ob_lookup(&g_k, 0xFFFFFFFFu, NULL));
+    CHECK(nt_close(x) == ST_OK);
+    /* a state from before the order: what is free has no place in it */
+    CHECK(nt_close(h[3] | 2) == ST_OK && nt_close(h[1]) == ST_OK);
+    g_k.handle_table[0].type = g_k.handle_table[h[1] / 4].type = g_k.handle_table[h[3] / 4].type = NC_OB_THREAD;
+    g_k.handle_table[x / 4].type = NC_OB_THREAD;
+    CHECK(nc_ob_more_reset(0));
+    CHECK(nt_create(P1, GENERIC_READ, 3, FILE_OPEN, OPT_DIR | SYNC, &x) == ST_OK && x == h[1]);
+    CHECK(nt_create(P1, GENERIC_READ, 3, FILE_OPEN, OPT_DIR | SYNC, &x) == ST_OK && x == h[3]);
+    CHECK(nt_create(P1, GENERIC_READ, 3, FILE_OPEN, OPT_DIR | SYNC, &x) == ST_OK && x == h[5] + 4);
+    CHECK(nt_close(x) == ST_OK);
+    /* a list that goes round (a damaged state) is made again too */
+    CHECK(nt_close(h[1]) == ST_OK && nt_close(h[3]) == ST_OK);
+    g_k.handle_table[h[1] / 4].type = g_k.handle_table[0].type;
+    CHECK(nc_ob_more_reset(0));
+    CHECK(nt_create(P1, GENERIC_READ, 3, FILE_OPEN, OPT_DIR | SYNC, &x) == ST_OK && x == h[1]);
+    CHECK(nt_create(P1, GENERIC_READ, 3, FILE_OPEN, OPT_DIR | SYNC, &x) == ST_OK && x == h[3]);
+    for (unsigned i = 0; i < 6; i++) {
+        CHECK(nt_close(h[i]) == ST_OK);
+    }
+    printf("%s a closed handle's number is the next one given\n", g_fail == before ? "PASS" : "FAIL");
 }
 
 /* The handle table grows past NcKernel's slots as it fills, as the
@@ -451,6 +606,28 @@ static void test_long_path(void)
     printf("%s a host path longer than the kernel's buffers is no path\n", g_fail == before ? "PASS" : "FAIL");
 }
 
+/* No state while the title's save is being written, and one again once its
+ * file, still open, has been left alone (Legacy of Kain: Defiance, #832) */
+static void test_state_while_saving(void)
+{
+    const int before = g_fail;
+    uint32_t h;
+    CHECK(nt_create(P1 "\\saves\\open.sav", GENERIC_READ | GENERIC_WRITE, 3, FILE_OPEN_IF, SYNC | NOT_DIR, &h) == ST_OK);
+    CHECK(!nc_io_state_drain(&g_k, 0));
+    for (unsigned i = 0; i < 2; i++) {
+        CHECK(nt_io("NtWriteFile", h, BUF, 16, 16 * i, NULL) == ST_OK);
+        CHECK(nc_io_state_drain(&g_k, 0) != NULL);
+        g_later_ns += 1500000000ull;
+        CHECK(nc_io_state_drain(&g_k, 0) != NULL);
+        g_later_ns += 1500000000ull;
+        CHECK(!nc_io_state_drain(&g_k, 0));
+    }
+    CHECK(nt_io("NtWriteFile", h, BUF, 16, 32, NULL) == ST_OK);
+    CHECK(nt_close(h) == ST_OK);
+    CHECK(!nc_io_state_drain(&g_k, 0));
+    printf("%s a state waits for the save being written, not for its file to close\n", g_fail == before ? "PASS" : "FAIL");
+}
+
 /* The open files in a savestate: a state names each by its place in the
  * hard disk folder, and one that names a place outside is refused. Last:
  * a refused load leaves no file open. */
@@ -520,11 +697,15 @@ int main(void)
     nc_io_register(&g_k);
 
     test_files();
+    test_names();
     test_dotdot();
+    test_links();
     test_partitions();
     test_partition0();
+    test_handle_order();
     test_handles();
     test_long_path();
+    test_state_while_saving();
     test_state();
 
     usleep(300000);                     /* the files closed on their thread */

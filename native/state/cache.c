@@ -853,7 +853,7 @@ static bool restore_drive(int p, const NcCacheDir *dirs, unsigned ndirs, const N
 
 /* A folder or file the state names in a cache drive: a path inside the
  * partition's folder, its parts as the drives hold names (never empty, "."
- * or "..", nor ending in a dot or a space: io.c's name_to_host encodes
+ * or "..", nor ending in a dot or a space: host_name.h encodes
  * those; no ':' either, a drive or a stream on Windows). A state is a file
  * that may come from anywhere, and what it lists is created and written
  * with content from the store beside it: a path with ".." in it wrote a

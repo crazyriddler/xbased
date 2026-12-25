@@ -323,6 +323,37 @@ uint64_t nc_ke_interrupt_time(void)
     return since_boot_100ns();
 }
 
+#define TICK_100NS 10000u       /* the clock's tick, 1 ms (KeTimeIncrement) */
+
+/* KeTickCount, KeInterruptTime and KeSystemTime at t (100 ns since boot):
+ * only ever forward, whichever clock they came from. */
+static uint64_t g_times_t;
+
+uint64_t nc_ke_due(int64_t nt)
+{
+    if (nt >= 0) {
+        return (uint64_t)nt - BOOT_FILETIME - g_time_offset;
+    }
+    /* from the time the title sees, which it works the wait out with (a tick
+     * is shown a little after it comes) */
+    uint64_t now = since_boot_100ns();
+    if (g_times_t <= now && now - g_times_t < 2 * TICK_100NS) {
+        now = g_times_t;
+    }
+    return now - now % TICK_100NS + (uint64_t)-nt;
+}
+
+uint64_t nc_ke_due_ns(uint64_t due_100ns)
+{
+    const uint64_t far = UINT64_MAX / 400u;     /* over a thousand years: never */
+    return g_boot_ns + ((due_100ns < far ? due_100ns : far) / TICK_100NS + 1) * TICK_100NS * 100u;
+}
+
+uint64_t nc_ke_next_tick_ns(uint64_t now_ns)
+{
+    return nc_ke_due_ns((now_ns - g_boot_ns) / 100u);
+}
+
 static void wr_ksystem_time(NcVm *vm, uint32_t va, uint64_t t)
 {
     nc_vm_wr32(vm, va + 8, (uint32_t)(t >> 32)); /* High2Time */
@@ -364,10 +395,7 @@ uint64_t nc_ke_published_ns(void)
     return pub;
 }
 
-/* KeTickCount, KeInterruptTime and KeSystemTime at t (100 ns since boot):
- * only ever forward, whichever clock they came from. */
-static uint64_t g_times_t;
-/* where they are (the kernel's data exports), looked up at the run's first write */
+/* where the times are (the kernel's data exports), looked up at the run's first write */
 static uint32_t g_tick_va, g_interrupt_va, g_system_va;
 
 static void write_times(NcKernel *k, uint64_t t)
@@ -526,7 +554,8 @@ static void boost(NcThread *t, int inc)
 }
 
 /* Ends the waits that are satisfied (inc: the signal's increment, 0 for a
- * timer's or none) or timed out; the earliest timeout left. A suspended
+ * timer's or none) or, with timeouts, timed out; the earliest timeout left
+ * (one that ran out and stays for now is that). A suspended
  * thread's wait is left as it is until it is resumed (nc_ps resume): on NT
  * its suspend APC took it out of the wait, and the signal goes to another
  * waiter or stays. Satisfied here, a suspended thread took the object and
@@ -545,7 +574,7 @@ static NcThread *g_flip_hold_thread;
 static volatile uint32_t g_frame_timeouts;
 #define FRAME_HOLD_MAX_NS 50000000ull
 
-static uint64_t check_waits(NcKernel *k, int inc)
+static uint64_t check_waits(NcKernel *k, int inc, bool timeouts)
 {
     const uint64_t now = nc_ke_now_ns();
     uint64_t earliest = 0;
@@ -576,7 +605,7 @@ static uint64_t check_waits(NcKernel *k, int inc)
             if (t->state == NC_T_READY && t == g_flip_hold_thread) {
                 g_flip_hold_thread = NULL;
             }
-        } else if (t->wait.deadline_ns && now >= t->wait.deadline_ns) {
+        } else if (timeouts && t->wait.deadline_ns && now >= t->wait.deadline_ns) {
             /* A delay ends successfully; a wait times out. */
             nc_context_set_gpr(&t->ctx, NC_EAX, t->wait.count ? NC_STATUS_TIMEOUT : NC_STATUS_SUCCESS);
             t->state = NC_T_READY;
@@ -590,7 +619,11 @@ static uint64_t check_waits(NcKernel *k, int inc)
 
 uint64_t nc_ke_check_waits(NcKernel *k)
 {
-    return check_waits(k, 0);
+    const bool timeouts = !nc_intr_first(k, k->runs_waits);
+    if (timeouts) {
+        k->runs_waits = k->runs;
+    }
+    return check_waits(k, 0, timeouts);
 }
 
 uint32_t nc_ke_frame_holds_timed_out(void)
@@ -679,7 +712,7 @@ bool nc_ke_flip_hold(NcKernel *k, uint32_t seq, uint64_t max_ns)
  * and let a higher-priority thread that became ready run first. */
 static void signaled(NcKernel *k, int inc)
 {
-    check_waits(k, inc);
+    check_waits(k, inc, false);         /* (more may be signaled yet: the timeouts later) */
     for (unsigned i = 0; i < NC_MAX_THREADS; i++) {
         if (k->threads[i].state == NC_T_READY && k->current &&
             nc_thread_prio(&k->threads[i]) > nc_thread_prio(k->current)) {
@@ -885,6 +918,8 @@ void nc_ke_spin(NcKernel *k, NcFrame *f, uint32_t eip)
             if (slice && (!due || slice < due)) {
                 due = slice;
             }
+            const uint64_t tick = nc_ke_next_tick_ns(now);      /* the tick count is read in many */
+            due = due && due < tick ? due : tick;
             const uint32_t writes = nc_irq_spin_enter(pa, n);
             uint32_t before[4];
             for (int i = 0; i < n; i++) {
@@ -892,7 +927,7 @@ void nc_ke_spin(NcKernel *k, NcFrame *f, uint32_t eip)
             }
             k->spin_waits++;
             bool written = false;
-            const uint32_t lines = nc_irq_spin_wait(due ? nc_ke_host_ns(due) : 0, 1000000, writes, &written);
+            const uint32_t lines = nc_irq_spin_wait(nc_ke_host_ns(due), 1000000, writes, &written);
             nc_ke_update_time(k);
             /* The GPU's semaphores and reports (the one Fable waits for many
              * times a frame, LOTR3's every draw batch) end the wait as they
@@ -967,7 +1002,7 @@ static uint32_t wait(NcKernel *k, const uint32_t *objs, unsigned count, bool wai
             }
             return count ? NC_STATUS_TIMEOUT : NC_STATUS_SUCCESS;
         }
-        w.deadline_ns = nc_ke_now_ns() + (uint64_t)rel_100ns * 100u;
+        w.deadline_ns = nc_ke_due_ns(nc_ke_due(to));
         if (!k->wait_due_ns || w.deadline_ns < k->wait_due_ns) {
             k->wait_due_ns = w.deadline_ns;
             nc_kernel_clock_arm(k);
@@ -1639,11 +1674,26 @@ static uint64_t RtlEnterCriticalSection(NcKernel *k, NcFrame *f, const uint32_t 
     return 0;
 }
 
-/* RtlLeaveCriticalSection(CriticalSection) */
+/* RtlLeaveCriticalSection(CriticalSection)
+ * With nobody in it: left as it is. The console's kernel takes its LockCount
+ * to -2, and whoever enters next waits for good, so no game that runs there
+ * gets to do it: its speed keeps the threads in order. FIFA Soccer 2005 and
+ * FIFA 06 leave a match through one section that their main thread and the
+ * loading icon's share behind an unguarded flag; faster here, both left it,
+ * and the game stayed on its loading screen (#328, #243). */
 static uint64_t RtlLeaveCriticalSection(NcKernel *k, NcFrame *f, const uint32_t *a)
 {
     const uint32_t cs = a[0];
     uint32_t rec = nc_vm_rd32(k->vm, cs + CS_RECURSION) - 1;
+    if ((int32_t)rec < 0) {
+        static unsigned logged;
+        if (logged < 8) {
+            logged++;
+            nc_log("xbased-native", "ke: a critical section nobody is in (%08x) left by %08x: it stays free", cs,
+                   k->current->ethread);
+        }
+        return 0;
+    }
     nc_vm_wr32(k->vm, cs + CS_RECURSION, rec);
     int32_t lock = (int32_t)nc_vm_rd32(k->vm, cs + CS_LOCK_COUNT) - 1;
     nc_vm_wr32(k->vm, cs + CS_LOCK_COUNT, (uint32_t)lock);

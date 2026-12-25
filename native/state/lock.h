@@ -12,9 +12,9 @@
 #define NC_STATE_V_APU 1
 #define NC_STATE_MIN_APU 1
 #define NC_STATE_H_APU 0x74f8c298u
-#define NC_STATE_V_ARC 1
+#define NC_STATE_V_ARC 2
 #define NC_STATE_MIN_ARC 1
-#define NC_STATE_H_ARC 0x3ef34252u
+#define NC_STATE_H_ARC 0x6e264ff7u
 #define NC_STATE_V_CACHE 1
 #define NC_STATE_MIN_CACHE 1
 #define NC_STATE_H_CACHE 0x41cfc66au

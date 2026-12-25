@@ -567,6 +567,16 @@ static inline bool idle_over(const uint32_t *writes)
            (writes && __atomic_load_n(&g_ram_writes, __ATOMIC_ACQUIRE) != *writes);
 }
 
+static uint64_t g_idle_until;           /* the idle wait's end (atomic) */
+
+void nc_irq_tick(void)
+{
+    const uint64_t until = __atomic_load_n(&g_idle_until, __ATOMIC_RELAXED);
+    if (until && mono_ns() >= until) {
+        wake_idle();
+    }
+}
+
 /* An idle wait after one that ended this soon watches as long before it
  * sleeps: interrupts come in bursts, the next as near (ESPN NBA 2Night: ~290
  * software traps a frame, the GPU stopped at each until its ISR ran, and the
@@ -598,15 +608,17 @@ static uint32_t idle_wait(uint64_t deadline_ns, uint64_t max_ns, const uint32_t 
     }
     const struct timespec ts = {(time_t)(until / 1000000000ull), (long)(until % 1000000000ull)};
     if (!idle_over(writes)) {
+        __atomic_store_n(&g_idle_until, until, __ATOMIC_RELAXED);
         __atomic_store_n(&g_nc_idle_waiting, 1, __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_SEQ_CST);    /* against wake_idle's */
         pthread_mutex_lock(&g_mu);
         while (!idle_over(writes)) {
-            if (pthread_cond_timedwait(&g_cv, &g_mu, &ts) != 0) {
+            if (pthread_cond_timedwait(&g_cv, &g_mu, &ts) != 0 || mono_ns() >= until) {
                 break;
             }
         }
         pthread_mutex_unlock(&g_mu);
+        __atomic_store_n(&g_idle_until, 0, __ATOMIC_RELAXED);
     }
     __atomic_store_n(&g_nc_idle_waiting, 0, __ATOMIC_RELAXED);
     const uint32_t lines = nc_irq_lines();

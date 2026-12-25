@@ -18,8 +18,9 @@ typedef struct XiReport {
     char error[512];        /* !ok: why */
     int titles, files;      /* copied */
     int resigned;           /* signatures replaced */
-    int unsigned_files;     /* files whose signature wasn't found (left as they were) */
-    int no_key;             /* titles whose game isn't in the library (left as they were) */
+    int unsigned_files;     /* files whose signature wasn't found */
+    int no_key;             /* titles whose game isn't in the library (both left as they were, for the
+                             * kernel to accept: native/kernel/save_sig.h) */
     bool folder;            /* from a folder (xi_start_folder), not xemu's disk */
     bool content;           /* downloads and title updates (xi_start_content) */
     bool mu, mu_out;        /* a memory unit's image brought in (xi_start_mu_import), made (_export) */

@@ -69,6 +69,12 @@ void im_unbind(Config *c, int player, int input);
 int im_mode(const Config *c, int player, int input);
 void im_cycle_mode(Config *c, const Config *shown, int player, int input, int delta);
 void im_clear_map(Config *c, int player);
+/* c's keyboard as it was set up until 1.4.7, whose default keys were others
+ * (#893): the keys it had left at the default written with it (a game's own
+ * settings, base the global ones: those base has no line for); one only
+ * written beside a controller's change takes the new default. True if c had
+ * any. */
+bool im_keys_migrate(Config *c, const Config *base);
 void im_device_name(const Config *c, int player, char *out, size_t n);
 void im_cycle_device(Config *c, int player, int delta);
 /* A player's device as the settings have it: IM_DEV_NONE, IM_DEV_KEYBOARD,
@@ -252,6 +258,7 @@ typedef struct ImMap {
     SDL_Keycode hotkey[IM_HOTKEYS];
     uint8_t hk_mod[IM_HOTKEYS];     /* 1 Ctrl, 2 Alt, 4 Shift: held with the key */
     int hk_pad[IM_HOTKEYS];         /* IM_HKP_* */
+    unsigned ff_speed;              /* ff.speed: how many times as fast fast forward goes (#910) */
     /* each stick's own, [0] the left one and [1] the right one (im_stick_value) */
     float deadzone[2];
     float stick_antidz[2];      /* the least a stick out of its dead zone gives, 0..1 */
@@ -276,6 +283,9 @@ typedef struct ImMap {
     bool gun_point;         /* gun.aim=point: a stick's push is where the sight is, the middle at rest (#771) */
 } ImMap;
 void im_resolve(ImMap *m, const Config *global, const Config *game);
+/* Fast forward's speed (ff.speed, #910): 4 unless set, at most the 16 the
+ * console's own can go to (nc_speed_set) */
+#define IM_FF_SPEED 4
 
 /* The sticks' settings, each stick its own (#404): stick.ldeadzone,
  * stick.lantidz, stick.lrange and stick.lshape for the left one, the same

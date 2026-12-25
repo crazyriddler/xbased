@@ -19,6 +19,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "native/net/share.h"
+
 #define XBE_SECTIONS     0x120
 #define XBE_TLS_DIR      0x12C
 #define XBE_STACK_COMMIT 0x130
@@ -60,7 +62,7 @@ bool nc_xbe_host_read(int fd, uint64_t off, void *buf, size_t len)
 /* The XBE's bytes: from its host file, or the disc. */
 static bool xbe_read(const NcDisc *disc, const NcXbe *x, uint64_t off, void *buf, size_t len)
 {
-#if defined(__aarch64__)
+#ifdef NC_VM_GROUPS
     if (g_nc_grp > 1 && len) {
         /* (host pages larger than the guest's: one whose neighbour is closed
          * fails a read into it, a copy's stores are made by the host) */

@@ -1,3 +1,4 @@
+#include "hw/xbox/hle/shader/ff.h"
 #include "hw/xbox/hle/shader/vsh.h"
 #include "hle_test.h"
 #include <stdio.h>
@@ -59,7 +60,7 @@ static void test_program(void)
     HT_CHECK(strstr(buf, "(mulz(oPos.xyzw, R1.xxxx) + c[59].xyzw)") != NULL);
     HT_CHECK(strstr(buf, "gl_Position") != NULL);
     HT_CHECK(strstr(buf, "flat out vec4 vDiffuse") == NULL);
-    HT_CHECK(strstr(buf, "layout(location = 22) noperspective out vec4 vSnap;") != NULL);   /* the 2D places (ff.h) */
+    HT_CHECK(strstr(buf, "layout(location = 22) noperspective out vec2 vSnap;") != NULL);   /* the 2D places (ff.h) */
     k.flat = 1;
     HT_CHECK(hle_vsh_glsl(&k_prog[0][0], NSLOTS, &k, -1, buf, sizeof(buf)) > 0);
     HT_CHECK(strstr(buf, "layout(location = 0) flat out vec4 vDiffuse;") != NULL);
@@ -154,6 +155,22 @@ static void test_unwritten_fog(void)
     HT_CHECK(strstr(buf, "vFog = oFog.x;") != NULL && strstr(buf, carry) == NULL);
 }
 
+/* the depths upside down where the draw's word has it (ff.h HLE_ZCLIP_INV_GLSL) */
+static void test_depth_range(void)
+{
+    HleVshKey k = { .in_mask = 0x9 };
+    HT_CHECK(hle_vsh_glsl(&k_prog[0][0], NSLOTS, &k, -1, buf, sizeof(buf)) > 0);
+    HT_CHECK(strstr(buf, "pc.mvp[1]") == NULL);
+    g_hle_glsl_zinv = true;
+    HT_CHECK(hle_vsh_glsl(&k_prog[0][0], NSLOTS, &k, -1, buf, sizeof(buf)) > 0);
+    dump("vsh_zinv");
+    HT_CHECK(strstr(buf, "zC = (1.0 - zN) * w;") != NULL);
+    k.wbuf = 1;                                         /* the pixel stage's depth */
+    HT_CHECK(hle_vsh_glsl(&k_prog[0][0], NSLOTS, &k, -1, buf, sizeof(buf)) > 0);
+    HT_CHECK(strstr(buf, "pc.mvp[1]") == NULL);
+    g_hle_glsl_zinv = false;
+}
+
 /* a buffer too small fails instead of truncating */
 static void test_overflow(void)
 {
@@ -169,6 +186,7 @@ int main(void)
     HT_RUN(test_no_final);
     HT_RUN(test_stops_at_final);
     HT_RUN(test_unwritten_fog);
+    HT_RUN(test_depth_range);
     HT_RUN(test_overflow);
     HT_DONE();
 }

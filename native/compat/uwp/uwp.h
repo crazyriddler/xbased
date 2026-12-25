@@ -38,6 +38,11 @@ void uwp_app_started(void);
 int uwp_next_run(const char *argv0, char ***argv);
 /* the app closes (CoreApplication's Exit; Android: the activity finished) */
 void uwp_exit(void);
+/* The app closes and the system starts it again (CoreApplication's
+ * RequestRestartAsync; Android: the activity asked for anew, the process
+ * then left to its caller to end). False: it can't be, the app goes on. The
+ * window's thread. */
+bool uwp_restart(void);
 #endif
 
 #ifdef XBASED_UWP

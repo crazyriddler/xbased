@@ -66,6 +66,10 @@ uint64_t nc_dev_nv2a_vblank_period(void);
 /* The frame rate lifted: the vblanks come by the game's flips, or by its
  * limit, not by that period */
 bool nc_dev_nv2a_uncapped(void);
+/* Where the title's movie player counts its reads of the vblanks' count
+ * (kernel/fixups.c): while they go on, a movie plays by it and the vblanks
+ * come by that period, the frame rate lifted or not. */
+void nc_dev_nv2a_movie(const uint32_t *reads);
 /* True while the vblank is locked to the display's vsyncs (a fixed refresh
  * rate that a frame is a whole number of). */
 bool nc_dev_nv2a_vblank_locked(void);

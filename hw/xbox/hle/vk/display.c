@@ -26,6 +26,7 @@ typedef struct HleDispSlot {
     int64_t front_ns;           /* when it was made front (0: not yet), */
     bool timed;                 /* ... and its GPU's end counted against that (gpu_ended) */
     bool early;                 /* the presenter's before its flip (hle_disp_end_write) */
+    bool movie;                 /* a movie's frame (HleCmdSwap) */
 } HleDispSlot;
 
 static struct {
@@ -122,17 +123,7 @@ static bool slot_create(HleDispSlot *s, uint32_t w, uint32_t h)
     if (T.vkCreateImage(g_hvk.dev, &ici, NULL, &s->img) != VK_SUCCESS) {
         return false;
     }
-    VkMemoryRequirements mr;
-    T.vkGetImageMemoryRequirements(g_hvk.dev, s->img, &mr);
-    int mt = hle_vk_memtype(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
-    if (mt < 0) {
-        mt = hle_vk_memtype(mr.memoryTypeBits, 0, 0);
-    }
-    VkMemoryAllocateInfo mai = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = mr.size, .memoryTypeIndex = (uint32_t)mt };
-    if (mt < 0 || T.vkAllocateMemory(g_hvk.dev, &mai, NULL, &s->mem) != VK_SUCCESS ||
-        T.vkBindImageMemory(g_hvk.dev, s->img, s->mem, 0) != VK_SUCCESS) {
+    if (!hle_vk_image_memory(s->img, &s->mem, "memory (display)")) {
         return false;
     }
     VkImageViewCreateInfo vci = {
@@ -159,12 +150,15 @@ int hle_disp_init(uint32_t w, uint32_t h)
     if (g_disp.w == w && g_disp.h == h && g_disp.s[0].img) {
         return 0;
     }
-    /* the presenter's reads of the old images submitted (use), then done */
+    /* the presenter's reads of the old images submitted (use), then done.
+     * use is given back now and then: the window's thread waits for it, and
+     * one of those reads may wait for that thread (hle_vk_idle) */
     hle_mutex_lock(&g_disp.use);
-    hle_vk_queue_lock();
-    const VkResult r = T.vkDeviceWaitIdle(g_hvk.dev);
-    hle_vk_queue_unlock();
-    hle_vk_check(r, "vkDeviceWaitIdle (display)");
+    while (hle_vk_idle(50000000ull, "the queue's end (display)") == VK_TIMEOUT) {
+        hle_mutex_unlock(&g_disp.use);
+        g_usleep(2000);
+        hle_mutex_lock(&g_disp.use);
+    }
     hle_mutex_lock(&g_disp.lock);
     for (int i = 0; i < HLE_DISP_SLOTS; i++) {
         slot_free_vk(&g_disp.s[i]);
@@ -314,7 +308,7 @@ static void to_front(int i, uint32_t swap_id)
     hle_hitch_frame(swap_id, HLE_FR_FRONT);
 }
 
-int hle_disp_begin_write(uint32_t swap_id, uint64_t value)
+int hle_disp_begin_write(uint32_t swap_id, uint64_t value, bool movie)
 {
     HLE_RUN_STATIC(unsigned, s_none, 0)
     hle_mutex_lock(&g_disp.lock);
@@ -380,6 +374,7 @@ int hle_disp_begin_write(uint32_t swap_id, uint64_t value)
         s->due_ns = 0;
         s->front_ns = 0;
         s->timed = s->early = false;
+        s->movie = movie;
         g_disp.st.written++;
         if (g_disp.present_late && swap_id <= g_disp.want) {
             s->due_ns = swap_id == g_disp.want ? g_disp.want_due : 0;
@@ -479,7 +474,7 @@ bool hle_disp_acquire(HleDispFrame *f)
         }
         s->held = true;
         *f = (HleDispFrame){ (int)(s - g_disp.s), g_disp.gen, s->swap_id, g_disp.w, g_disp.h, s->value, s->img,
-                             s->view, s->due_ns };
+                             s->view, s->due_ns, s->movie };
         found = true;
     }
     hle_mutex_unlock(&g_disp.lock);
@@ -565,19 +560,6 @@ uint32_t hle_disp_gamma_seq(void)
     return hle_atomic_load_acquire(&g_gamma.seq);
 }
 
-uint32_t hle_disp_fronts(void)
-{
-    return hle_atomic_load_acquire(&g_disp.fronts);
-}
-
-int64_t hle_disp_front_age(void)
-{
-    hle_mutex_lock(&g_disp.lock);
-    const int64_t at = g_disp.fronts_ns;
-    hle_mutex_unlock(&g_disp.lock);
-    return at ? hle_now_ns() - at : 0;
-}
-
 bool hle_disp_wait_front(uint32_t seen, int ms)
 {
     if (!hle_atomic_load_acquire(&g_disp.inited)) {
@@ -592,21 +574,22 @@ bool hle_disp_wait_front(uint32_t seen, int ms)
     return fresh;
 }
 
-bool hle_disp_front(uint32_t *gen, uint32_t *swap_id)
+bool hle_disp_front(HleDispLook *l)
 {
-    bool found = false;
+    *l = (HleDispLook){ 0 };
     if (!hle_atomic_load_acquire(&g_disp.inited)) {
         return false;
     }
     hle_mutex_lock(&g_disp.lock);
     const HleDispSlot *s = shown_slot();
     if (s) {
-        *gen = g_disp.gen;
-        *swap_id = s->swap_id;
-        found = true;
+        l->gen = g_disp.gen;
+        l->swap_id = s->swap_id;
     }
+    l->fronts = g_disp.fronts;
+    l->came_ns = (uint64_t)g_disp.fronts_ns;
     hle_mutex_unlock(&g_disp.lock);
-    return found;
+    return s != NULL;
 }
 
 bool hle_disp_gamma(uint8_t rgb[3][256], bool *identity, uint32_t *gen)

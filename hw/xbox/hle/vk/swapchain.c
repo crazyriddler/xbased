@@ -66,6 +66,7 @@
 
 #define T (g_ps.t)
 #define PS_FRAMES 3             /* the presenter's submits in flight */
+#define PS_IMAGES 3u            /* the window's images, where one present follows each picture */
 enum { SET_WINDOW, SET_FXAA, SET_EASU, SET_OSD, SET_DOWN, PS_SETS };  /* a frame's descriptor sets */
 #define PS_RAMP 1024            /* a frame's share of the ramp buffer (768 used) */
 
@@ -88,6 +89,7 @@ typedef struct PsFrame {
     VkCommandPool pool;
     VkCommandBuffer cb;
     VkSemaphore acquired;       /* its swapchain image is ready */
+    bool refused;               /* ... and nothing waited for it (image_kept) */
     /* the window pass's, FXAA's, EASU's, the frame counter's: one a pass of a
      * frame, as a set written again after a draw used it changes that draw
      * too where the driver reads sets as the GPU runs (AMD's: FXAA's pass,
@@ -130,9 +132,11 @@ static struct {
     VkSwapchainKHR sc;
     VkFormat fmt;
     VkExtent2D ext, wsize;      /* the images' (in the window's orientation), the window's */
+    uint32_t top;               /* the images' rows over the window's part, black (HleWindow.top) */
     bool tube;                  /* Android: made for a preset that draws into them (g_tube_on) */
     uint32_t nimg, idx;
     uint32_t repeats, want_imgs; /* hle_present_set_repeats, and the images they take */
+    uint32_t most_imgs;         /* ... of those the surface gives */
     unsigned chain;             /* hle_present_chain */
 #ifdef PRESENT_WAIT
     PFN_vkWaitForPresent2KHR wait2;
@@ -189,7 +193,6 @@ static struct {
 #define K_POS "  gl_Position = vec4(pc.rot.x * p.x + pc.rot.y * p.y, pc.rot.z * p.x + pc.rot.w * p.y, 0.0, 1.0);\n"
 #define K_FRAG_X "(pc.rot.x != 0.0 ? gl_FragCoord.x : gl_FragCoord.y)"    /* across the window */
 static unsigned g_turn;         /* the window's image: quarter turns from the window (0..3) */
-static bool g_to_win;           /* the rendering open is the window's image's */
 static bool g_tube_on;          /* a preset draws into it by itself: not turned then */
 #else
 #define PS_PUSH 32
@@ -197,8 +200,10 @@ static bool g_tube_on;          /* a preset draws into it by itself: not turned 
 #define K_POS "  gl_Position = vec4(p, 0.0, 1.0);\n"
 #define K_FRAG_X "gl_FragCoord.x"
 #endif
+static bool g_to_win;           /* the rendering open is the window's image's */
 
-/* a rectangle of a w x h image, in the window's image as it's turned */
+/* a rectangle of a w x h image, in the window's image as it's turned and
+ * under its rows left black */
 static VkRect2D ps_rect(VkRect2D r, uint32_t w, uint32_t h)
 {
 #ifdef PS_TURNS
@@ -218,13 +223,15 @@ static VkRect2D ps_rect(VkRect2D r, uint32_t w, uint32_t h)
         break;
     }
 #endif
+    r.offset.y += g_to_win ? (int32_t)g_ps.top : 0;
     return r;
 }
 
 static VkViewport ps_viewport(uint32_t w, uint32_t h)
 {
     const VkRect2D r = ps_rect((VkRect2D){ { 0, 0 }, { w, h } }, w, h);
-    return (VkViewport){ 0, 0, (float)r.extent.width, (float)r.extent.height, 0.0f, 1.0f };
+    return (VkViewport){ (float)r.offset.x, (float)r.offset.y, (float)r.extent.width, (float)r.extent.height,
+                         0.0f, 1.0f };
 }
 
 /* ---- shaders ---- */
@@ -908,6 +915,8 @@ static uint64_t g_at, g_sent;
 /* The presents' numbers, which grow from one swapchain to the next: the last
  * one's, the last handed over's, and the swapchain's first */
 static uint64_t g_pid, g_out, g_pid_first;
+#define PW_KEPT 32                      /* the last ones: */
+static uint64_t g_pvalue[PW_KEPT];      /* their passes on the GPU (the timeline's), by number */
 static VkResult hand_over(uint32_t idx, uint64_t id);
 
 static uint64_t mono_ns(void)
@@ -915,6 +924,86 @@ static uint64_t mono_ns(void)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+/* ---- an image Windows doesn't give back ----
+ * A window that covers the screen is shown straight from its images, and at
+ * times Windows never lets go of one it showed so. A later picture's pass
+ * waits on the GPU to draw into that image, and all that goes to the one
+ * queue after it waits as well: a game stayed frozen before its first
+ * picture, once in 20 starts on a Radeon 890M with the CPU busy building
+ * shaders. It lasted until something had the window composed, as Windows does
+ * with one it takes for hung. So a pass kept waiting so long, or a picture
+ * with no image to go in, has it composed: nearly opaque (254 of 255, at 255
+ * the image stays taken), till the pictures have gone on for a moment. */
+#define LATE_NS 200000000ll             /* (a queue of three pictures at 24 Hz: 125 ms) */
+#define AHEAD_KEPT 8
+static uint64_t g_ahead[AHEAD_KEPT];    /* the game's work ahead of each submit in the queue (hle_tl_submitted) */
+static int64_t g_late;                  /* that done, and still no image, since then (0: none is late) */
+static int64_t g_composed;              /* the window composed since then (0: it isn't) */
+
+static void window_composed(bool on)
+{
+#if defined(_WIN32) && !defined(XBASED_UWP)
+    if (g_ps.win && on != (g_composed != 0)) {
+        const HWND h = (HWND)g_ps.win->hwnd;
+        const LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        SetWindowLongPtrW(h, GWL_EXSTYLE, on ? ex | WS_EX_LAYERED : ex & ~(LONG_PTR)WS_EX_LAYERED);
+        if (on) {
+            SetLayeredWindowAttributes(h, 0, 254, LWA_ALPHA);
+        }
+        g_composed = on ? hle_now_ns() : 0;
+    }
+#else
+    (void)on;
+#endif
+}
+
+/* A wait for the submit v, or for an image after it, ran out */
+static void image_late(uint64_t v)
+{
+    static int64_t s_next;
+    const int64_t now = hle_now_ns();
+    if (hle_tl_completed() < g_ahead[v % AHEAD_KEPT]) {
+        g_late = 0;                     /* the GPU still at the game's work */
+    } else if (!g_late) {
+        g_late = now;
+        s_next = now + LATE_NS;
+    } else if (now > s_next) {
+        /* to no avail (a display that is off gives none back either): taken
+         * back, and tried again, ever more seldom */
+        window_composed(!g_composed);
+        s_next = now + (g_composed ? 2 * LATE_NS : MIN(now - g_late, 10000000000ll));
+    }
+}
+
+/* Another image taken */
+static void image_came(void)
+{
+    const int64_t now = hle_now_ns();
+    if (g_late && now - g_late > LATE_NS) {
+        HLE_RUN_STATIC(unsigned, said, 0);
+        if (said++ < 8) {
+            hle_log("xbased-hle-back", "present: one of the window's images not given back for %.0f ms%s",
+                    (double)(now - g_late) / 1e6, g_composed ? ", till the window was composed" : "");
+        }
+    }
+    g_late = 0;
+    if (g_composed && now - g_composed > LATE_NS) {
+        window_composed(false);
+    }
+}
+
+/* The presenter's submits up to v done, for up to ns */
+static VkResult wait_passes(uint64_t v, uint64_t ns)
+{
+    const int64_t t0 = hle_now_ns();
+    VkResult r;
+    while ((r = hle_tl_sem_wait(g_ps.tl, v, MIN(ns, 50000000ull))) == VK_TIMEOUT &&
+           (uint64_t)(hle_now_ns() - t0) < ns) {
+        image_late(v);
+    }
+    return r;
 }
 
 /* Every submit of the presenter's done (the timeline), and with the queue
@@ -926,10 +1015,11 @@ static void idle(void)
     if (hle_vk_lost()) {
         return;                         /* nothing runs on it any more */
     }
-    VkResult r = hle_tl_sem_wait(g_ps.tl, g_ps.submitted, 2000000000ull);
-    if (r != VK_TIMEOUT) {
-        hle_vk_check(r, "vkWaitSemaphores (present)");
-    }
+    VkResult r;
+    do {
+        r = wait_passes(g_ps.submitted, 2000000000ull);
+    } while (r == VK_TIMEOUT && !hle_vk_lost());
+    hle_vk_check(r, "vkWaitSemaphores (present)");
     hle_vk_queue_lock();
     r = T.vkQueueWaitIdle(g_hvk.queue);
     hle_vk_queue_unlock();
@@ -946,6 +1036,23 @@ static VkResult wait_present(VkSwapchainKHR sc, uint64_t id, uint64_t ns)
     }
     const VkPresentWait2InfoKHR wi = { .sType = VK_STRUCTURE_TYPE_PRESENT_WAIT_2_INFO_KHR, .presentId = id, .timeout = ns };
     return g_ps.wait2(g_hvk.dev, sc, &wi);
+}
+
+/* The last refresh of the display's (hle_present_refreshed; 0: none told) */
+static uint64_t g_refresh_ns;
+
+/* Whether the refreshes say when a present goes on the display (wait_refresh),
+ * the driver no word of it */
+static bool by_refresh(void)
+{
+    return !g_hvk.caps.present_wait;
+}
+
+/* Whether it's known: not without either */
+static bool on_known(void)
+{
+    const uint64_t at = __atomic_load_n(&g_refresh_ns, __ATOMIC_ACQUIRE);
+    return !by_refresh() || (at && mono_ns() < at + 500000000ull);
 }
 
 /* The second version asks for them as the swapchain is made, where the
@@ -993,7 +1100,6 @@ static VkSwapchainCreateFlagsKHR present_wait_flags(void)
  * no new frame and spells of a frame behind (Pro Skater 3 at 60 fps); kept to
  * them, none at 60 fps and none at 30 (Warrior Within, each frame two
  * refreshes). */
-#define PW_KEPT 32              /* the last ones' instants */
 static struct {
     pthread_mutex_t mu;
     pthread_cond_t cv;
@@ -1006,6 +1112,44 @@ static struct {
 } g_pw = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
 
 #define PW_WAIT_NS 50000000ull  /* a wait's longest: a swapchain made again waits that long at most */
+
+/* The instant so long from now, as a condition's wait takes it */
+static struct timespec in_ns(uint64_t ns)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ns += (uint64_t)ts.tv_nsec;
+    ts.tv_sec += (time_t)(ns / 1000000000ull);
+    ts.tv_nsec = (long)(ns % 1000000000ull);
+    return ts;
+}
+
+/* The same without the driver's word (none from AMD's for an RX 5500 XT and a
+ * Ryzen 5600H's Vega, nor from Intel's for its UHD ones): with V-Sync on one
+ * present goes on at each of the display's refreshes, in turn, so this one
+ * does at the first that begins once the GPU is done with it and the one
+ * before it is on. Beside the driver's word, on a Radeon 890M at 120 Hz with a
+ * variable refresh rate, that was so for all but 5 of 5149 presents. For those
+ * a refresh went by with the present there (every 20 s or so). Not known here,
+ * it leaves one more ahead of the display than thought, till a picture comes
+ * late or the window's images run out, which puts the GPU's end of the next one
+ * a refresh later: shown as evenly, a refresh later meanwhile. */
+#define REFRESH_ROOM 300000ull  /* from the GPU's end to the display, at the least */
+static VkResult wait_refresh(VkSwapchainKHR sc, uint64_t id, uint64_t *at)
+{
+    const VkResult r = hle_tl_sem_wait(g_ps.tl, __atomic_load_n(&g_pvalue[id % PW_KEPT], __ATOMIC_ACQUIRE), PW_WAIT_NS);
+    if (r != VK_SUCCESS) {
+        return r;
+    }
+    const uint64_t from = mono_ns() + REFRESH_ROOM;
+    const struct timespec till = in_ns(PW_WAIT_NS);
+    pthread_mutex_lock(&g_pw.mu);
+    while (g_pw.sc == sc && g_refresh_ns < from && pthread_cond_timedwait(&g_pw.cv, &g_pw.mu, &till) == 0) {
+    }
+    *at = g_refresh_ns;
+    pthread_mutex_unlock(&g_pw.mu);
+    return *at >= from ? VK_SUCCESS : VK_TIMEOUT;
+}
 
 static void *pw_thread(void *arg)
 {
@@ -1021,8 +1165,9 @@ static void *pw_thread(void *arg)
         const uint64_t id = vblank ? g_pw.id : g_pw.done + 1;
         g_pw.busy = sc;
         pthread_mutex_unlock(&g_pw.mu);
-        const VkResult r = wait_present(sc, id, PW_WAIT_NS);
-        const uint64_t now = mono_ns();
+        uint64_t now = 0;
+        const VkResult r = by_refresh() ? wait_refresh(sc, id, &now) : wait_present(sc, id, PW_WAIT_NS);
+        now = now ? now : mono_ns();
         pthread_mutex_lock(&g_pw.mu);
         g_pw.busy = VK_NULL_HANDLE;
         const bool same = g_pw.sc == sc;
@@ -1082,10 +1227,34 @@ static void pw_forget(VkSwapchainKHR sc)
     }
     pthread_mutex_unlock(&g_pw.mu);
 }
+
+/* Till the present before the last is on the display: no more ahead of it than three images let there be, however many
+ * there are for the caller that sends one for each refresh. A menu's pictures, made as fast as there are images, would
+ * come so much later with five. */
+static void pw_keep_up(void)
+{
+    static unsigned s_deaf;             /* the swapchain whose driver doesn't tell in time: left alone */
+    if (g_ps.repeats || !g_ps.vmode || g_ps.nimg <= PS_IMAGES || g_pid <= g_pid_first || s_deaf == g_ps.chain) {
+        return;
+    }
+    const struct timespec ts = in_ns(2 * PW_WAIT_NS);
+    pthread_mutex_lock(&g_pw.mu);
+    while (g_pw.sc == g_ps.sc && g_pw.done < g_pid - 1) {
+        if (pthread_cond_timedwait(&g_pw.cv, &g_pw.mu, &ts) != 0) {
+            s_deaf = g_ps.chain;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_pw.mu);
+}
 #else
 static void pw_forget(VkSwapchainKHR sc)
 {
     (void)sc;
+}
+
+static void pw_keep_up(void)
+{
 }
 #endif
 
@@ -1104,6 +1273,17 @@ static void drop_images(void)
     g_ps.nimg = 0;
 }
 
+/* f's image never went to the display: its submit or its present was refused (the GPU's memory full), which leaves the
+ * image taken. With all of them so, there would be none for any later picture, the game's nor the menu's: another
+ * swapchain at the next one instead. */
+static void image_kept(PsFrame *f)
+{
+    g_ps.stale = true;
+    if (f) {
+        f->refused = true;              /* (its semaphore signalled, no submit to wait on it: another too) */
+    }
+}
+
 /* The window gone, or another: its swapchain and surface go. */
 static void drop_window(void)
 {
@@ -1111,6 +1291,7 @@ static void drop_window(void)
     if (g_ps.sc || g_ps.surf) {
         idle();
     }
+    window_composed(false);
     drop_images();
     if (g_ps.sc) {
         pw_forget(g_ps.sc);
@@ -1127,7 +1308,7 @@ static void drop_window(void)
 static int g_vsync;                 /* hle_present_set_vsync */
 static uint32_t vsync_now(void);
 
-static bool make_swapchain(uint32_t w, uint32_t h)
+static bool make_swapchain(uint32_t w, uint32_t h, uint32_t top)
 {
     VkSurfaceCapabilitiesKHR caps;
     VkBool32 ok = VK_FALSE;
@@ -1154,7 +1335,15 @@ static bool make_swapchain(uint32_t w, uint32_t h)
     }
     /* A driver may make more images than asked for, so the arrays are sized
      * from what the swapchain reports. */
-    uint32_t n = MAX(MAX(caps.minImageCount, 3u), g_ps.want_imgs);
+    uint32_t n = MAX(MAX(caps.minImageCount, PS_IMAGES), g_ps.want_imgs);
+#ifdef PRESENT_WAIT
+    if (on_known() && vsync_now()) {
+        /* what a present for each refresh takes up to 165 Hz (hle_present_set_repeats), from the first one on:
+         * another swapchain as the first game starts could be seen */
+        n = MAX(n, 6u);
+    }
+#endif
+    g_ps.most_imgs = caps.maxImageCount ? caps.maxImageCount : ~0u;
     if (caps.maxImageCount) {
         n = MIN(n, caps.maxImageCount);
     }
@@ -1176,6 +1365,8 @@ static bool make_swapchain(uint32_t w, uint32_t h)
     /* (elsewhere the window's: no surface transform, the compositor's own) */
     g_ps.follows = caps.currentTransform == tf;
     g_ps.wsize = (VkExtent2D){ w, h };
+    g_ps.top = top;
+    h += top;
 #ifdef PS_TURNS
     if (g_turn & 1) {
         const uint32_t t = w;   /* a quarter turn: the panel's width is the window's height */
@@ -1238,6 +1429,16 @@ static bool make_swapchain(uint32_t w, uint32_t h)
         T.vkDestroySwapchainKHR(g_hvk.dev, old, NULL);
         old = g_ps.sc = VK_NULL_HANDLE;
 #endif
+    }
+    for (unsigned i = 0; i < PS_FRAMES; i++) {
+        PsFrame *f = &g_ps.fr[i];
+        const VkSemaphoreCreateInfo si = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
+        VkSemaphore another;
+        if (f->refused && T.vkCreateSemaphore(g_hvk.dev, &si, NULL, &another) == VK_SUCCESS) {
+            T.vkDestroySemaphore(g_hvk.dev, f->acquired, NULL);
+            f->acquired = another;
+            f->refused = false;
+        }
     }
     g_ps.shot_can = (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
     VkSwapchainCreateInfoKHR ci = {
@@ -1335,7 +1536,7 @@ static bool make_swapchain(uint32_t w, uint32_t h)
 
 static bool wait_value(uint64_t v)
 {
-    const VkResult r = hle_tl_sem_wait(g_ps.tl, v, 1000000000ull);
+    const VkResult r = wait_passes(v, 1000000000ull);
     if (r == VK_ERROR_DEVICE_LOST) {
         hle_vk_lose(r, "vkWaitSemaphores (present)");
     }
@@ -1838,14 +2039,10 @@ static VkRect2D shot_rect(float sx, float sy, uint32_t iw, uint32_t ih)
 /* the picture's part of dst (TRANSFER_SRC) into the buffer */
 static void shot_copy(VkCommandBuffer cb, VkImage dst)
 {
-#ifdef PS_TURNS
     const bool was = g_to_win;
     g_to_win = true;
-#endif
     const VkRect2D at = ps_rect(g_ps.shot_rect, g_ps.ext.width, g_ps.ext.height), *s = &at;
-#ifdef PS_TURNS
     g_to_win = was;
-#endif
     VkBufferImageCopy r = { .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
                             .imageOffset = { s->offset.x, s->offset.y, 0 },
                             .imageExtent = { s->extent.width, s->extent.height, 1 } };
@@ -2084,11 +2281,12 @@ bool hle_present_unchanged(HleWindow *win, uint64_t key)
     }
     if (ov_new() || g_ps.shot_want || !g_ps.shown || !win || win != g_ps.win || g_ps.stale || !have_sc ||
         g_ps.vmode != vsync_now() ||
-        key != g_ps.shown_key || ww != g_ps.wsize.width || wh != g_ps.wsize.height ||
+        key != g_ps.shown_key || ww != g_ps.wsize.width || wh != g_ps.wsize.height || (uint32_t)win->top != g_ps.top ||
         hle_disp_gamma_seq() != g_ps.ramp_gen || __atomic_load_n(&g_cal, __ATOMIC_RELAXED) != g_ps.cal) {
         return false;
     }
-    return !hle_present_front_new();
+    HleDispLook look;
+    return !hle_present_front_new(&look);
 }
 
 bool hle_present_vsynced(void)
@@ -2100,10 +2298,20 @@ bool hle_present_vsynced(void)
 void hle_present_set_repeats(unsigned n)
 {
     g_ps.repeats = n;
-    if (n && n + 1 > g_ps.want_imgs) {
-        g_ps.want_imgs = n + 1;
-        g_ps.stale |= g_ps.nimg && g_ps.nimg < n + 1;
+#ifdef PRESENT_WAIT
+    n += n ? 4 : 0;         /* as many on their way as a GPU at its limit takes (app/present.c fill_lead) */
+#else
+    n += n ? 1 : 0;
+#endif
+    if (n > g_ps.want_imgs) {
+        g_ps.want_imgs = n;
+        g_ps.stale |= g_ps.nimg && g_ps.nimg < n && g_ps.nimg < g_ps.most_imgs;
     }
+}
+
+unsigned hle_present_images(void)
+{
+    return g_ps.nimg;
 }
 
 unsigned hle_present_chain(void)
@@ -2114,7 +2322,7 @@ unsigned hle_present_chain(void)
 uint64_t hle_present_id(void)
 {
 #ifdef PRESENT_WAIT
-    return g_hvk.caps.present_wait && g_ps.sc && g_pid >= g_pid_first ? g_pid : 0;
+    return on_known() && g_ps.sc && g_pid >= g_pid_first ? g_pid : 0;
 #else
     return 0;
 #endif
@@ -2140,11 +2348,26 @@ bool hle_present_on(uint64_t id, uint64_t *when)
 #endif
 }
 
-bool hle_present_waits(void)
+void hle_present_refreshed(uint64_t ns)
 {
-    /* one on the display, one to draw, the rest on their way */
+#ifdef PRESENT_WAIT
+    if (!by_refresh()) {
+        return;
+    }
+    pthread_mutex_lock(&g_pw.mu);
+    __atomic_store_n(&g_refresh_ns, ns, __ATOMIC_RELEASE);
+    pthread_cond_broadcast(&g_pw.cv);
+    pthread_mutex_unlock(&g_pw.mu);
+#else
+    (void)ns;
+#endif
+}
+
+bool hle_present_waited(void)
+{
+    /* (its image was that of the present nimg before it, free once the one after that is on) */
     uint64_t when;
-    return hle_present_id() && g_pid >= g_pid_first + g_ps.nimg - 2 && !hle_present_on(g_pid - (g_ps.nimg - 2), &when);
+    return hle_present_id() && g_pid >= g_pid_first + g_ps.nimg - 1 && !hle_present_on(g_pid - (g_ps.nimg - 1), &when);
 }
 
 uint64_t hle_present_last(void)
@@ -2190,14 +2413,14 @@ bool hle_present_each_refresh(void)
     return sl_pending() || subframes_left();
 }
 
-bool hle_present_front_new(void)
+bool hle_present_front_new(HleDispLook *l)
 {
-    uint32_t gen, swap_id;
-    const bool front = hle_disp_front(&gen, &swap_id);
-    if (front != g_ps.have) {
-        return true;
+    if (!hle_disp_front(l)) {
+        /* none: gone (hle_disp_blank), or still being written, which leaves the last one on. Taken for a new one,
+         * each frame flipped before its copy was submitted had the last one presented once more ahead of it. */
+        return g_ps.have && g_ps.f.gen != hle_disp_gen();
     }
-    return front && (gen != g_ps.f.gen || swap_id != g_ps.f.swap_id);
+    return !g_ps.have || l->gen != g_ps.f.gen || l->swap_id != g_ps.f.swap_id;
 }
 
 /* The presenter set up, the window's surface and its swapchain made: what a
@@ -2248,14 +2471,14 @@ static bool ready_for(HleWindow *win)
     if (!g_ps.surf) {
         return false;
     }
-    const uint32_t ww = (uint32_t)win->width, wh = (uint32_t)win->height;
+    const uint32_t ww = (uint32_t)win->width, wh = (uint32_t)win->height, top = (uint32_t)win->top;
 #ifdef PS_TURNS
     if (g_ps.sc && g_ps.tube != g_tube_on) {
         g_ps.stale = true;              /* a preset that draws into the images came or went (ps_rect) */
     }
 #endif
     return (g_ps.sc && !g_ps.stale && g_ps.vmode == vsync_now() && ww == g_ps.wsize.width &&
-            wh == g_ps.wsize.height) || make_swapchain(ww, wh);
+            wh == g_ps.wsize.height && top == g_ps.top) || make_swapchain(ww, wh, top);
 }
 
 bool hle_present_prepare(HleWindow *win)
@@ -2280,6 +2503,7 @@ bool hle_present_begin(HleWindow *win, uint32_t *w, uint32_t *h)
         clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL);
         hle_present_held(at);
     }
+    pw_keep_up();
     const int64_t ta0 = hle_now_ns();
     g_wait_ns += ta0 - tw0;
     VkResult r = T.vkAcquireNextImageKHR(g_hvk.dev, g_ps.sc, 100000000ull, f->acquired, VK_NULL_HANDLE,
@@ -2296,9 +2520,12 @@ bool hle_present_begin(HleWindow *win, uint32_t *w, uint32_t *h)
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
         if (r != VK_TIMEOUT && r != VK_NOT_READY) {
             hle_vk_check(r, "vkAcquireNextImageKHR");
+        } else {
+            image_late(g_ps.submitted);
         }
         return false;                   /* timed out: the next refresh tries again */
     }
+    image_came();
     if (g_ps.idx >= g_ps.nimg) {
         hle_log("xbased-hle-back", "present: acquired image %u of %u", g_ps.idx, g_ps.nimg);
         g_ps.stale = true;
@@ -2312,6 +2539,13 @@ bool hle_present_begin(HleWindow *win, uint32_t *w, uint32_t *h)
     return true;
 }
 
+static bool g_keep;
+
+void hle_present_keep(bool on)
+{
+    g_keep = on;
+}
+
 bool hle_present_frame(uint32_t *w, uint32_t *h)
 {
     hle_disp_use_begin();               /* the slots' images stay until the submit */
@@ -2320,7 +2554,8 @@ bool hle_present_frame(uint32_t *w, uint32_t *h)
         g_ps.have = false;              /* the display was made again: its image is gone */
     }
     HleDispFrame f;
-    const bool got = hle_disp_acquire(&f);
+    const bool got = !(g_keep && g_ps.have) && hle_disp_acquire(&f);
+    g_keep = false;
     if (got && g_ps.have && f.slot == g_ps.f.slot) {
         g_ps.f.swap_id = f.swap_id;     /* (the run's end renames the picture it keeps: hle_disp_run_end) */
     }
@@ -2344,6 +2579,11 @@ bool hle_present_frame(uint32_t *w, uint32_t *h)
 bool hle_present_frame_kept(void)
 {
     return g_ps.f.swap_id == 0;
+}
+
+bool hle_present_frame_movie(void)
+{
+    return g_ps.f.movie;
 }
 
 /* Image t at w x h (FXAA's at the frame's size, FSR's at the frame's in the
@@ -2370,17 +2610,11 @@ static bool img_target(PsImg *t, uint32_t w, uint32_t h, VkFormat fmt, const cha
         t->img = VK_NULL_HANDLE;
         return false;
     }
-    VkMemoryRequirements mr;
-    T.vkGetImageMemoryRequirements(g_hvk.dev, t->img, &mr);
-    int mt = hle_vk_memtype(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
-    VkMemoryAllocateInfo mai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-                                 .allocationSize = mr.size, .memoryTypeIndex = (uint32_t)mt };
     VkImageViewCreateInfo vci = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = t->img,
         .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = fmt,
         .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
-    if (mt < 0 || T.vkAllocateMemory(g_hvk.dev, &mai, NULL, &t->mem) != VK_SUCCESS ||
-        T.vkBindImageMemory(g_hvk.dev, t->img, t->mem, 0) != VK_SUCCESS ||
+    if (!hle_vk_image_memory(t->img, &t->mem, what) ||
         T.vkCreateImageView(g_hvk.dev, &vci, NULL, &t->view) != VK_SUCCESS) {
         hle_log("xbased-hle-back", "present: no %ux%u %s image: %s off", w, h, what, what);
         T.vkDestroyImage(g_hvk.dev, t->img, NULL);
@@ -2493,8 +2727,10 @@ static void rendering_op(VkCommandBuffer cb, VkImageView v, uint32_t w, uint32_t
         .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = v,
         .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, .loadOp = op,
         .storeOp = VK_ATTACHMENT_STORE_OP_STORE, .clearValue = { .color = { { 0, 0, 0, 1 } } } };
-    VkRenderingInfo ri = { .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
-                           .renderArea = ps_rect((VkRect2D){ { 0, 0 }, { w, h } }, w, h),
+    VkRect2D all = ps_rect((VkRect2D){ { 0, 0 }, { w, h } }, w, h);
+    all.extent.height += (uint32_t)all.offset.y;    /* (the window's rows left black: cleared with it) */
+    all.offset.y = 0;
+    VkRenderingInfo ri = { .sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = all,
                            .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &ca };
     T.vkCmdBeginRendering(cb, &ri);
 }
@@ -2698,6 +2934,18 @@ static bool ov_on(void)
 static bool ov_new(void)
 {
     return ov_on() ? !g_ov_shown || g_ov.scene || g_ov.blur || g_ov.dirty : g_ov_shown;
+}
+
+uint64_t hle_ov_memory(void)
+{
+    uint64_t most = 0;
+    for (uint32_t i = 0; i < g_hvk.mem.memoryHeapCount; i++) {
+        const VkMemoryHeap *h = &g_hvk.mem.memoryHeaps[i];
+        if ((h->flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && h->size > most) {
+            most = h->size;
+        }
+    }
+    return most;
 }
 
 uint32_t hle_ov_tex_new(uint32_t w, uint32_t h)
@@ -3027,24 +3275,18 @@ static bool ov_make(OvTex *t)
         t->img = VK_NULL_HANDLE;
         return false;
     }
-    VkMemoryRequirements mr;
-    T.vkGetImageMemoryRequirements(g_hvk.dev, t->img, &mr);
-    const int mt = hle_vk_memtype(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
-    VkMemoryAllocateInfo mai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-                                 .allocationSize = mr.size, .memoryTypeIndex = (uint32_t)mt };
     VkImageViewCreateInfo vci = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = t->img, .viewType = VK_IMAGE_VIEW_TYPE_2D,
         .format = VK_FORMAT_R8G8B8A8_UNORM, .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
     VkDescriptorSetAllocateInfo dai = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
                                         .descriptorPool = g_ov.dp, .descriptorSetCount = 1,
                                         .pSetLayouts = &g_ps.dsl };
-    if (mt < 0 || T.vkAllocateMemory(g_hvk.dev, &mai, NULL, &t->mem) != VK_SUCCESS) {
+    if (!hle_vk_image_memory(t->img, &t->mem, "memory (window's pictures)")) {
         T.vkDestroyImage(g_hvk.dev, t->img, NULL);
         t->img = VK_NULL_HANDLE;
         return false;
     }
-    if (T.vkBindImageMemory(g_hvk.dev, t->img, t->mem, 0) != VK_SUCCESS ||
-        T.vkCreateImageView(g_hvk.dev, &vci, NULL, &t->view) != VK_SUCCESS ||
+    if (T.vkCreateImageView(g_hvk.dev, &vci, NULL, &t->view) != VK_SUCCESS ||
         T.vkAllocateDescriptorSets(g_hvk.dev, &dai, &t->set) != VK_SUCCESS) {
         T.vkDestroyImage(g_hvk.dev, t->img, NULL);
         T.vkFreeMemory(g_hvk.dev, t->mem, NULL);
@@ -3576,7 +3818,8 @@ static VkResult hand_over(uint32_t idx, uint64_t id)
 #else
     const bool vblank = false;
 #endif
-    if ((r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) && g_hvk.caps.present_wait && (g_ps.repeats || vblank)) {
+    if ((r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) && on_known() &&
+        (g_ps.repeats || vblank || (g_ps.vmode && g_ps.nimg > PS_IMAGES))) {
         pw_ask(id, vblank);
     }
 #endif
@@ -3584,8 +3827,8 @@ static VkResult hand_over(uint32_t idx, uint64_t id)
         g_ps.stale = true;
     } else if (r == VK_ERROR_SURFACE_LOST_KHR) {
         lose_window();
-    } else if (r == VK_ERROR_DEVICE_LOST) {
-        hle_vk_lose(r, "vkQueuePresentKHR");
+    } else if (r != VK_SUBOPTIMAL_KHR && !hle_vk_check(r, "vkQueuePresentKHR")) {
+        image_kept(NULL);
     }
     return r;
 }
@@ -3612,7 +3855,7 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, i
     }
     const int crt = tube ? 0 : g_crt;
     PsFrame *f = &g_ps.fr[g_ps.cur];
-    const uint32_t ww = g_ps.wsize.width, wh = g_ps.wsize.height, iw = g_ps.ext.width, ih = g_ps.ext.height;
+    const uint32_t ww = g_ps.wsize.width, wh = g_ps.wsize.height, iw = g_ps.ext.width, ih = g_ps.ext.height - g_ps.top;
     uint8_t rgb[3][256];
     bool identity;
     const uint64_t cal = __atomic_load_n(&g_cal, __ATOMIC_RELAXED);
@@ -3669,7 +3912,7 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, i
      * into SHADER_READ_ONLY over all later commands of the queue, ours too
      * (a second queue: the CPU saw the frame complete before it was
      * presented). A barrier of our own drained the GPU at every refresh. */
-    /* The 2D smoothing (#582) is the draws' own (shader/ff.h snap2d): with
+    /* The 2D smoothing (#582) is the draws' own (shader/ff.h HLE_TEX_SMOOTH2D): with
      * the picture scaled up bilinearly or by FSR; nearest and integer
      * scaling keep the console's pixels square, the presets and the CRT
      * filter take the console's lines, downsampling to 1x too. */
@@ -3861,8 +4104,9 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, i
         tvp[1] = (float)y0;
         tvp[2] = (float)(iw > 2 * x0 ? iw - 2 * x0 : 1);
         tvp[3] = (float)(ih > 2 * y0 ? ih - 2 * y0 : 1);
-        const HleSlangImg out = { dst, g_ps.fmt, iw, ih };
-        tube_drawn = hle_slang_frame(tube, cb, g_sl.frames, &sl_src, &out, tvp, g_sl.sub, g_sl.cur_nsub, 60.0f);
+        const HleSlangImg out = { dst, g_ps.fmt, iw, ih + g_ps.top };
+        const float at[4] = { tvp[0], tvp[1] + (float)g_ps.top, tvp[2], tvp[3] };
+        tube_drawn = hle_slang_frame(tube, cb, g_sl.frames, &sl_src, &out, at, g_sl.sub, g_sl.cur_nsub, 60.0f);
     }
     bool shot = false;
     if (g_ps.shot_want && !__atomic_load_n(&g_sj.busy, __ATOMIC_ACQUIRE)) {
@@ -3880,9 +4124,7 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, i
         }
     }
     bool shot_early = false;    /* copied before the frame rate's counter and the overlay */
-#ifdef PS_TURNS
     g_to_win = true;
-#endif
     rendering_op(cb, g_ps.view[g_ps.idx], iw, ih, tube_drawn ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR);
     if (g_ps.have && !cover && !black) {
         if (!tube_drawn) {
@@ -3939,9 +4181,7 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, i
         ov_draw(cb, f, iw, ih, scene_ok, &ov_vdone);
     }
     T.vkCmdEndRendering(cb);
-#ifdef PS_TURNS
     g_to_win = false;
-#endif
     if (shot && !shot_early) {
         barrier(cb, dst, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
@@ -3983,6 +4223,7 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, i
                          .pSignalSemaphoreInfos = sig };
     hle_vk_queue_lock();
     const int64_t ts0 = hle_now_ns();
+    g_ahead[value % AHEAD_KEPT] = hle_tl_submitted();
     VkResult r = T.vkQueueSubmit2(g_hvk.queue, 1, &si, VK_NULL_HANDLE);
     g_submit_ns += hle_now_ns() - ts0;
     hle_vk_queue_unlock();
@@ -3994,6 +4235,7 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, i
         }
     } else {
         hle_vk_check(r, "vkQueueSubmit2 (present)");
+        image_kept(f);
     }
     if (g_ps.using) {
         g_ps.using = false;
@@ -4012,6 +4254,7 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, i
         const uint64_t at = g_at;
         g_at = 0;
         g_pid++;
+        __atomic_store_n(&g_pvalue[g_pid % PW_KEPT], value, __ATOMIC_RELEASE);
         if (at > mono_ns() && g_nheld < HELD_MOST) {
             g_held[g_nheld].at = at;
             g_held[g_nheld].id = g_pid;

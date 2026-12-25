@@ -75,6 +75,9 @@ typedef struct HleCaps {
                                    places (vk/draw.c fixed_bind) */
     bool depth_clamp;           /* depthClamp, else a z-clamped draw's vertex shader clamps
                                    z to the depth range (shader/ff.h HLE_ZCLAMP_GLSL) */
+    bool zinv;                  /* a viewport's depth range from 1 to 0, known to work and
+                                   nearer the console's depths (shader/ff.h
+                                   HLE_ZCLIP_INV_GLSL) */
     bool d24s8;                 /* D24_UNORM_S8_UINT a sampled, filtered depth attachment,
                                    else D32_SFLOAT_S8_UINT (vk/surf.c) */
     bool vfmt3;                 /* the 3-component 8- and 16-bit vertex formats as the driver
@@ -179,12 +182,28 @@ bool hle_vk_check(VkResult r, const char *what);
 const char *hle_vk_result_text(VkResult r);
 void hle_vk_set_ready(void);
 /* g_hvk.queue's external synchronization: the render thread, the window's
- * presenter and a capture submit to it, and vkDeviceWaitIdle needs it too. */
+ * presenter and a capture submit to it. Not held over a wait for a pass of
+ * the presenter's (hle_vk_idle). */
 void hle_vk_queue_lock(void);
 void hle_vk_queue_unlock(void);
+/* Waits for all that went to the queue before the call, the presenter's
+ * passes too: up to ns (VK_TIMEOUT then), 0 for as long as it takes. An error
+ * is logged as what's (hle_vk_check).
+ *
+ * The queue's lock is held for the submit of a mark alone, where
+ * vkQueueWaitIdle and vkDeviceWaitIdle need it for as long as they wait. A
+ * pass of the window's may be waiting on the GPU for an image that only the
+ * window's thread gets back (swapchain.c, "an image Windows doesn't give
+ * back"), and that thread, which submits under the same lock, would stand
+ * behind it for good. */
+VkResult hle_vk_idle(uint64_t ns, const char *what);
 /* The time its lock was waited for since the last call (statistics). */
 int64_t hle_vk_queue_wait_ns(void);
 int hle_vk_memtype(uint32_t bits, VkMemoryPropertyFlags want,
                    VkMemoryPropertyFlags avoid);
+/* Memory for img, bound to it: the GPU's own or, with no more room there,
+ * the system's (the GPU is slower with it, the picture is whole). false:
+ * none (*mem null), logged as what's (hle_vk_check). */
+bool hle_vk_image_memory(VkImage img, VkDeviceMemory *mem, const char *what);
 
 #endif

@@ -360,9 +360,9 @@ uint64_t *nc_frame_rip(NcFrame *f)
     return &f->rip;
 }
 
-#ifndef __aarch64__
+#if !defined(__aarch64__) || defined(_WIN32)
 /* The faulting access's direction: the platform's fault handler notes it
- * before the core looks (AArch64's: core/fault_a64.c). */
+ * before the core looks (AArch64's signals: core/fault_a64.c). */
 static __thread int t_fault_write;
 
 void nc_cpu_fault_note_write(int write)

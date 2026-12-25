@@ -28,6 +28,8 @@
 #define UPD_OLD ".xbased-old"
 #if defined(XBASED_UWP)
 #define ASSET_SUFFIX "-xbox-x64.appx"     /* (installed from a PC, the Device Portal's) */
+#elif defined(_WIN32) && defined(__aarch64__)
+#define ASSET_SUFFIX "-windows-arm64.zip"
 #elif defined(_WIN32)
 #define ASSET_SUFFIX "-windows-x64.zip"
 #elif defined(__ANDROID__)

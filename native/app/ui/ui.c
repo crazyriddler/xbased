@@ -318,6 +318,11 @@ UiTex *ui_texture_rgba(const uint8_t *rgba, int w, int h)
     return tex_new(w, h, rgba, w * 4);
 }
 
+uint64_t ui_texture_memory(void)
+{
+    return U.ov ? hle_ov_memory() : 0;
+}
+
 UiTex *ui_texture_surface(SDL_Surface *s)
 {
     SDL_Surface *c = s ? SDL_ConvertSurface(s, SDL_PIXELFORMAT_RGBA32) : NULL;

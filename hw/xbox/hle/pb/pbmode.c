@@ -82,6 +82,7 @@ static struct {
     HleSem kick;
     uint32_t kicks;                     /* hle_pb_kick calls */
     uint32_t sleeping;                  /* the decode thread asleep on kick (posted only then) */
+    int64_t kick_ns;                    /* the last kick posted to a sleeper (atomic; decode_thread) */
     HlePusher p;
     bool synced;                        /* the pusher's DMA object and GET are the GPU's */
     uint32_t inst;
@@ -135,7 +136,7 @@ static struct {
 } g_pb;
 
 static uint32_t g_fl_flips;             /* flips so far (hle_pb_flip_read) */
-static uint32_t g_starts;               /* the display moved to other memory so far (hle_pb_display_start) */
+static uint32_t g_starts;               /* the display pointed at a frame so far, the same or another (hle_pb_display_start) */
 static int64_t g_trap_flip_ns;          /* the last flip a trap's handler did (hle_pb_flips_in_traps) */
 
 /* The report gate on (g_sc_gate, XBASED_HLE_PB_VISGATE), and the report
@@ -179,9 +180,8 @@ void hle_pb_display_start(uint32_t pa)
     if (!g_pb.on) {
         return;
     }
-    if (__atomic_exchange_n(&g_pb.disp_pa, pa, __ATOMIC_RELAXED) != pa) {
-        __atomic_add_fetch(&g_starts, 1, __ATOMIC_RELEASE);     /* (a trap's handler's: pace_flip) */
-    }
+    __atomic_store_n(&g_pb.disp_pa, pa, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&g_starts, 1, __ATOMIC_RELEASE);         /* (a trap's handler's: pace_flip) */
     if (hle_pbd_flip_due()) {
         /* now, before the increment that follows takes the swap: the decode
          * thread may see the start after that */
@@ -1225,7 +1225,10 @@ static bool dma_object(uint32_t *base, uint32_t *limit, uint32_t *inst)
  * A handler that points the display at the frame and leaves the flip
  * counters alone flips too: the D3D built into Cerbios's boot animation
  * (#819, D3D8 8008) flipped so at 320 to 480 a second, its logo, timed by
- * frames, over in a third of a second instead of six. */
+ * frames, over in a third of a second instead of six. With one front buffer
+ * (each frame copied into it, D3DSWAPEFFECT_COPY) it is the same one every
+ * time: F1 2002 (Japan) raced at up to 79 a second, faster than it should
+ * (#857). */
 /* A flip later than its slot keeps the grid: it is on the slot it came in
  * (its picture due there, the presenter's lead covering the rest) when that
  * is less than half the pace behind it, else on the next. From where it came
@@ -2357,27 +2360,43 @@ void hle_pb_state_set(const HlePbState *s)
     g_pb.gamma_req = s->gamma_req || s->gamma_set;      /* the ramp applied again */
 }
 
+/* A kick that came this soon after the decoder had nothing left to do is
+ * followed by another as near: the title waits for the GPU and pushes its
+ * next draw at once, and the thread's wake takes longer than what it waits
+ * for. So the next one is watched for as long before sleeping. SNK vs.
+ * Capcom: SVC Chaos writes its sprites' tiles into textures between their
+ * draws, and D3D locks each once the GPU is through with it: 40000 waits a
+ * second, a wake of this thread in every one, and its fights ran at 45 fps
+ * on a Ryzen with this thread asleep half of the time; watched for, 60. */
+#define KICK_WATCH_NS 50000
+
 static void *decode_thread(void *opaque)
 {
     hle_hitch_thread(HLE_HT_DECODE);    /* the stutter / hang monitor's (hitch.h) */
     t_decoder = true;
     uint32_t seen = hle_atomic_read(&g_pb.kicks);  /* the kicks the last pass covers */
+    bool soon = false;                  /* the last kick came within KICK_WATCH_NS */
     while (!g_pb.stop) {
         /* asleep until a kick: waiting for the guest, the flip it stalls on
          * (FLIP_STALL) or its interrupt handler (a trap); once a sleep, not
          * a method */
         const uint32_t pa = hle_hitch_enter(g_pb.flip_wait || g_pb.pace_until ? HLE_ACT_FLIP :
                                             g_pb.trap_wait ? HLE_ACT_TRAP : HLE_ACT_IDLE);
+        const int64_t idle_ns = hle_now_ns();
+        int64_t kick_ns = 0;
         if ((g_pb.trap_wait || g_pb.flip_wait) && !g_pb.pace_until) {
             /* A trap's handler or the flip's vblank comes in microseconds:
              * watched for (the kick count's line) up to 100 us before
              * sleeping, a wake from it taking longer than they do (007
              * Everything or Nothing's courtyard: ~130 traps a frame, 8 us
              * each, and its flips 2 ms a frame, #429) */
-            const int64_t t0 = hle_now_ns();
-            while (hle_atomic_read(&g_pb.kicks) == seen && !g_pb.stop && hle_now_ns() - t0 < 100000) {
+            while (hle_atomic_read(&g_pb.kicks) == seen && !g_pb.stop && hle_now_ns() - idle_ns < 100000) {
                 hle_wait_line(&g_pb.kicks, seen);
             }
+        }
+        while (soon && !g_pb.pace_until && hle_atomic_read(&g_pb.kicks) == seen && !g_pb.stop &&
+               hle_now_ns() - idle_ns < KICK_WATCH_NS) {
+            hle_wait_line(&g_pb.kicks, seen);
         }
         /* a store waited just now: the title writes and draws in turn, the
          * next one's a moment away (catch_up) */
@@ -2408,9 +2427,11 @@ static void *decode_thread(void *opaque)
             __atomic_store_n(&g_pb.sleeping, 1, __ATOMIC_SEQ_CST);
             if (__atomic_load_n(&g_pb.kicks, __ATOMIC_SEQ_CST) == seen && !g_pb.stop) {
                 hle_sem_wait(&g_pb.kick);
+                kick_ns = __atomic_load_n(&g_pb.kick_ns, __ATOMIC_ACQUIRE);     /* (not its wake's) */
             }
             __atomic_store_n(&g_pb.sleeping, 0, __ATOMIC_RELEASE);
         }
+        soon = (kick_ns ? kick_ns : hle_now_ns()) - idle_ns < KICK_WATCH_NS;
         hle_hitch_leave(pa);
         if (!g_pb.stop) {
             /* a pass reads the registers fresh: it covers every kick before it */
@@ -2435,35 +2456,34 @@ void hle_pb_kick(void)
     if (g_pb.on) {
         hle_atomic_inc(&g_pb.kicks);    /* (a full barrier: against the sleeper's flag, then its look) */
         if (__atomic_load_n(&g_pb.sleeping, __ATOMIC_SEQ_CST)) {
+            __atomic_store_n(&g_pb.kick_ns, hle_now_ns(), __ATOMIC_RELEASE);
             hle_sem_post(&g_pb.kick);
         }
     }
 }
 
 /* ---- the pushes waited for ----
- * A title that draws from the bytes it is about to write again, push after
- * push, ends nearly every push in a catch-up, each with its page protected
+ * A title that writes over the vertices it has just drawn, for its next
+ * draw, ends nearly every push in a catch-up, each with its page protected
  * for it (four views of it, ~100 us), a fault, and the protection off
  * again: Metal Slug 3, 38 pushes a frame of ~30 sprites each through the
  * same vertices, 460 ms of each second on two threads here, 30 fps on
  * slower computers (#846). The guest waits at its PUT instead, for the same
  * decoder at the same place: every store after it comes after those draws,
- * and nothing is protected. Only where that is what happens already: half
- * the pushes caught up with or more, and a tenth of the time gone in it
- * (elsewhere the decoder works beside the guest, and waiting for it at every
- * push would lose that). It goes on while the title still draws so and the
- * waits stay short, and is judged from the start otherwise: not by going
- * back to the catch-ups now and then for a look, two frames 4 to 7 ms
- * longer than their neighbours each time. */
-#define PS_LOOK 64                      /* pushes a look takes */
-#define PS_KEEP 1024                    /* ... and it holds for */
+ * and nothing is protected.
+ *
+ * Elsewhere the decoder works beside the guest, and waiting for it at every
+ * push would lose that: it is for as long as the title draws so. What the
+ * decoder reads tells (hle_pbd_rewritten), not how long the guest waited: by
+ * that (a tenth of the time) a slower computer went back to the catch-ups
+ * for 64 pushes after every 1024 and lost a frame each time, 57 fps, and a
+ * load or a shader's compile had other titles wait. */
+#define PS_LOOK 64                      /* pushes a look takes: on from half of them with such vertices, */
+#define PS_KEEP 256                     /* ... off under one in eight of so many */
 static struct {
-    bool on;
-    uint32_t left;                      /* pushes to the next look or the end of this one */
-    uint64_t waits, ns;                 /* the catch-ups as it began */
-    uint32_t copies;                    /* ... and hle_barrier_synced_copies */
-    int64_t t0;
-    bool said;
+    bool on, said;
+    uint32_t n, with;                   /* this look's pushes, and those with some read since the last */
+    uint32_t seen;                      /* hle_pbd_rewritten at the last push */
 } g_ps;
 
 static void push_sync(void)
@@ -2475,27 +2495,21 @@ static void push_sync(void)
         hle_barrier_set_synced(__atomic_load_n(&g_pb.p.get, __ATOMIC_ACQUIRE) ==
                                hle_host_gpu_reg(NV_PFIFO_CACHE1_DMA_PUT));
     }
-    if (g_ps.left && --g_ps.left) {
+    const uint32_t r = hle_pbd_rewritten();
+    g_ps.with += r != g_ps.seen;
+    g_ps.seen = r;
+    if (++g_ps.n < (g_ps.on ? PS_KEEP : PS_LOOK)) {
         return;
     }
-    const int64_t now = hle_now_ns();
-    const uint64_t waits = g_cu.waits - g_ps.waits, ns = g_cu.ns - g_ps.ns;
-    const uint32_t copies = hle_barrier_synced_copies();
-    const bool was = g_ps.on, costly = ns * 10 >= (uint64_t)(now - g_ps.t0);
-    g_ps.on = was ? !costly && (copies - g_ps.copies) * 2 >= PS_KEEP : g_ps.t0 && costly && waits * 2 >= PS_LOOK;
+    g_ps.on = g_ps.with >= PS_LOOK / 2; /* (an eighth of PS_KEEP the same) */
     if (!g_ps.on) {
         hle_barrier_set_synced(false);
-    }
-    if (g_ps.on && !g_ps.said) {
+    } else if (!g_ps.said) {
         g_ps.said = true;
-        hle_log("xbased-hle-pb", "the pushes waited for: %llu of %u ended in a catch-up, %.0f us each",
-                (unsigned long long)waits, PS_LOOK, (double)ns / 1e3 / (double)waits);
+        hle_log("xbased-hle-pb", "the pushes waited for: the title writes over the vertices it has just drawn "
+                "(%u of %u pushes)", g_ps.with, g_ps.n);
     }
-    g_ps.left = g_ps.on ? PS_KEEP : PS_LOOK;
-    g_ps.waits = g_cu.waits;
-    g_ps.ns = g_cu.ns;
-    g_ps.copies = copies;
-    g_ps.t0 = now;
+    g_ps.n = g_ps.with = 0;
 }
 
 void hle_pb_put(void)

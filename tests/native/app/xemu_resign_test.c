@@ -20,7 +20,11 @@
  *   Places none of the finders knows (#646): NASCAR Thunder 2004's, one at 13
  *   over what follows it but the last 20 bytes, those the signature of the
  *   first and what it covers; and one like Spy vs Spy's, at 4 over part of the rest.
- * And the folder import with no BIOS: the retail key (a stand-in here). */
+ *   A header's alone, under one that isn't found: the file as it was, for the
+ *   kernel to accept (save_sig_test.c).
+ * And the folder import with no BIOS: the retail key (a stand-in here), and
+ * the note of each title brought in; and a memory unit's image made and
+ * brought in, with names hosts don't take as they are (host_name.h). */
 #include "native/app/ui/xemu_import.c"
 
 #include <stdio.h>
@@ -46,6 +50,20 @@ bool xd_read_game(const char *path, XdGame *g)
 void xd_free_game(XdGame *g) { (void)g; }
 const char *cfg_data_dir(void) { return "./"; }
 void nc_cert_hmac(const uint8_t *data, size_t len, uint8_t out[20]) { nc_hmac_sha1(k_cert, 16, data, len, NULL, 0, out); }
+/* the last title noted, with the console's key or not */
+static struct { int n; uint32_t title; bool title_key, console; uint8_t hd[16]; char hdd[300]; } g_noted;
+bool nc_save_sig_note(const char *hdd, uint32_t title_id, const uint8_t *title_key, const uint8_t *hd)
+{
+    g_noted.n++;
+    g_noted.title = title_id;
+    g_noted.title_key = title_key != NULL;
+    g_noted.console = hd != NULL;
+    if (hd) {
+        memcpy(g_noted.hd, hd, 16);
+    }
+    snprintf(g_noted.hdd, sizeof(g_noted.hdd), "%s", hdd);
+    return true;
+}
 
 static int g_fail;
 #define CHECK(c, ...) do { if (!(c)) { g_fail++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -181,6 +199,35 @@ int main(void)
             CHECK(sig_ok(o, 0x24, k_zero, 268, n), "EA: the data's signature at 0x24");
             CHECK(sig_ok(o, 56, k_zero, 0, 56), "EA: the header's at 56, over the two new ones");
         }
+        SDL_free(o);
+        free(d);
+    }
+    /* a header's signature [0, 12) at 12, the rest signed over it in a way
+     * the import doesn't know (its digest turned round here): as it was */
+    {
+        const uint32_t n = 4096;
+        uint8_t *d = calloc(1, n), s[20];
+        for (uint32_t i = 0; i < n; i++) {
+            d[i] = (uint8_t)(i * 11 + 9);
+        }
+        put_sig(d, 12, k_xemu, 0, 12);
+        hmac(k_xemu, 16, d, n - 20, s);
+        for (int i = 0; i < 20; i++) {
+            d[n - 20 + (uint32_t)i] = s[19 - i];
+        }
+        save("resign_test/UDATA/4d530004/000000000001/save", d, n);
+        run_resign(dir, "UDATA/4d530004/000000000001/save", 0x4d530004);
+        size_t m = 0;
+        uint8_t *o = read_all("resign_test/UDATA/4d530004/000000000001/save", &m);
+        CHECK(o && m == n && !memcmp(o, d, n), "a header's alone: the file as it was");
+        /* (an image for xemu has no such kernel: what is found, replaced) */
+        put_sig(d, 12, k_zero, 0, 12);
+        save("resign_test/UDATA/4d530004/000000000001/save", d, n);
+        XiReport rep = {0};
+        resign(&g_run, dir, &g_keys, &rep, true);
+        SDL_free(o);
+        o = read_all("resign_test/UDATA/4d530004/000000000001/save", &m);
+        CHECK(o && m == n && sig_ok(o, 12, k_xemu, 0, 12) && rep.resigned == 1, "a header's alone, for xemu");
         SDL_free(o);
         free(d);
     }
@@ -588,6 +635,9 @@ int main(void)
         void *copied = SDL_LoadFile("resign_test/hdd/Partition1/UDATA/4d530004/000000000001/save", &n2);
         CHECK(copied && n2 == 4, "the save copied");
         SDL_free(copied);
+        CHECK(g_noted.n == 1 && g_noted.title == 0x4d530004 && !g_noted.title_key && g_noted.console &&
+                  !memcmp(g_noted.hd, hd, 16) && !strcmp(g_noted.hdd, "resign_test/hdd"),
+              "its note: the EEPROM's console");
     }
     /* A folder import without xemu (#487, #806): a save signed with another
      * key (an Xbox's, an Xbox 360's) is tried with the retail one: signed
@@ -627,6 +677,8 @@ int main(void)
                                                   &n2);
         CHECK(copied && n2 == sizeof(sv) && !memcmp(copied, sv, sizeof(sv)), "the save copied as it was");
         SDL_free(copied);
+        CHECK(g_noted.n == 2 && g_noted.title == 0x4d530053 && !g_noted.title_key && !g_noted.console,
+              "its note: a console not known");
         /* its game in the library: signed with the retail key, signed again as xbased signs */
         uint8_t auth[20];
         nc_cert_hmac(k_title, 16, auth);
@@ -684,6 +736,39 @@ int main(void)
                                  "xemu's settings the boot ROM mcpx_1.0.bin can't be read)"),
               "xemu's boot ROM gone");
         SDL_free(log);
+    }
+    {
+        static const char f[] = "UDATA/4d530053/=20/donn=E9es du jeu";
+        char p[200];
+        XiReport rep = {0};
+        SDL_CreateDirectory("resign_test/unit/mu/UDATA/4d530053/=20");
+        SDL_CreateDirectory("resign_test/unit/hdd");
+        SDL_CreateDirectory("resign_test/unit2/hdd");
+        snprintf(p, sizeof(p), "resign_test/unit/mu/%s", f);
+        save(p, (const uint8_t *)"a save", 6);
+        xi_start_mu_export("resign_test/unit/u.img", NULL, "resign_test/unit/hdd");
+        for (int i = 0; i < 1000 && !xi_take_report(&rep); i++) {
+            SDL_Delay(10);
+        }
+        CHECK(rep.ok, "a memory unit's image made: %s", rep.error);
+        size_t n = 0;
+        uint8_t *img = SDL_LoadFile("resign_test/unit/u.img", &n);
+        static const char entry[] = "\x0E\0donn\xE9" "es du jeu";    /* its length, a file, its name */
+        bool found = false;
+        for (size_t i = 0; img && i + 16 <= n && !found; i++) {
+            found = !memcmp(img + i, entry, 16);
+        }
+        CHECK(found, "the console's own name in it");
+        SDL_free(img);
+        memset(&rep, 0, sizeof(rep));
+        xi_start_mu_import("resign_test/unit/u.img", NULL, "resign_test/unit2/hdd");
+        for (int i = 0; i < 1000 && !xi_take_report(&rep); i++) {
+            SDL_Delay(10);
+        }
+        snprintf(p, sizeof(p), "resign_test/unit2/mu/%s", f);
+        char *back = SDL_LoadFile(p, &n);
+        CHECK(rep.ok && back && n == 6 && !memcmp(back, "a save", 6), "and brought in: %s", rep.error);
+        SDL_free(back);
     }
     printf("%s\n", g_fail ? "xemu_resign_test: FAILED" : "xemu_resign_test: ok");
     return g_fail != 0;

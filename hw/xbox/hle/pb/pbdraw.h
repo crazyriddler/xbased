@@ -46,6 +46,9 @@ bool hle_pbd_flip_due(void);
  * (buffer 0: YUY2 / UYVY at BASE + OFFSET, SIZE_IN onto POINT_OUT /
  * SIZE_OUT) goes over each presented frame, or none when stopped. */
 void hle_pbd_overlay(bool show);
+/* Before a run: its movies looked for, their frames marked for the presenter
+ * (HleCmdSwap.movie, vk/swapchain.h hle_present_frame_movie). */
+void hle_pbd_movies(bool on);
 /* debug: the skipped draws by reason, " reason=n ..." */
 void hle_pbd_skip_reasons(char *buf, size_t len);
 /* debug: overlay updates sent to the back end */
@@ -131,6 +134,9 @@ bool hle_pbd_vis_report(uint32_t pa);
 /* Decode thread: the push buffer is consumed up to PUT (or stalled): reports
  * still unsubmitted go to the GPU now, kept memory goes back (hle_pbd_keep). */
 void hle_pbd_idle(void);
+/* Vertex ranges the title wrote over between two draws of one frame, as the
+ * decoder found them (any thread). */
+uint32_t hle_pbd_rewritten(void);
 /* Any thread: the guest saw the GPU idle (NV_PGRAPH_STATUS read, the FIFO
  * consumed to PUT): the next program vertex takes the first of the places
  * its fog is left in (pbdraw.c g_fogc). */

@@ -7,7 +7,7 @@ version is new and still experimental.
 
 ## Installing
 
-1. Download `xbased-1.4.0-macos-arm64.zip` from
+1. Download the Mac's `.zip`, the one with `macos-arm64` in its name, from
    [Releases](https://github.com/crazyriddler/xbased/releases/latest) and open
    it. You get `xbased.app`.
 2. Move `xbased.app` to Applications, or to any folder you like.
@@ -26,6 +26,13 @@ there's a new version, the dashboard tells you and opens its download page.
 xbased keeps its settings, saves, states and log in
 `~/Library/Application Support/xbased`. To open that folder in Finder, choose
 **Go > Go to Folder** and paste the path.
+
+## Games on your network
+
+To play the games in a folder shared by another computer, choose **Network
+folder** in Add games and type its address, `smb://PC/folder`. The first time
+macOS may ask whether xbased can find devices on your local network. Allow it,
+or the folder won't open.
 
 ## If something goes wrong
 

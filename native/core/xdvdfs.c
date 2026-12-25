@@ -24,6 +24,11 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+#include "native/net/share.h"
 
 static const char k_magic[] = "MICROSOFT*XBOX*MEDIA";
 
@@ -54,22 +59,13 @@ static bool pread_all(int fd, void *buf, size_t len, uint64_t off)
  * the image's end come zeros, as the disc has there: an image tool trimming
  * an XISO may cut it inside its last file's last sector, or before data a
  * title reads anyway. */
-static bool image_read(int fd, void *buf, size_t len, uint64_t off)
+static bool file_read(int fd, void *buf, size_t len, uint64_t off)
 {
-    if (nc_ram_image_read(fd, buf, len, off)) {
-        return true;    /* the image in memory (#696) */
-    }
     if (nc_chd_is(fd)) {
         return nc_chd_read(fd, buf, len, off);     /* a CHD: the image it holds */
     }
     if (nc_cci_is(fd)) {
         return nc_cci_read(fd, buf, len, off);     /* a CCI: the image it holds */
-    }
-    if (nc_nbd_is(fd)) {
-        return nc_nbd_read(fd, buf, len, off);     /* an NBD server's (GDOX's drive) */
-    }
-    if (nc_gdox_is(fd)) {
-        return nc_gdox_read(fd, buf, len, off);    /* a disc in a drive, read here */
     }
     if (nc_fold_is(fd)) {
         return nc_fold_read(fd, buf, len, off);    /* a game folder: the image it makes */
@@ -101,6 +97,9 @@ static bool image_read(int fd, void *buf, size_t len, uint64_t off)
              * sooner (#840). */
             return false;
         }
+        if (nc_disc_over()) {
+            return false;
+        }
         if (++tries > 4) {
             nc_log("xbased-native", "disc: reading %zu bytes at +0x%llx failed: %s", len, (unsigned long long)off,
                    strerror(errno));
@@ -110,6 +109,85 @@ static bool image_read(int fd, void *buf, size_t len, uint64_t off)
         nanosleep(&ts, NULL);
     }
     return true;
+}
+
+/* The run over: its threads' reads (nc_disc_run_thread) */
+static _Thread_local bool t_run;
+static bool g_over;             /* (atomic) */
+
+void nc_disc_run_thread(void)
+{
+    t_run = true;
+}
+
+bool nc_disc_over(void)
+{
+    return t_run && __atomic_load_n(&g_over, __ATOMIC_ACQUIRE);
+}
+
+#ifdef _WIN32
+/* The run's threads that are reading a file (their ids, atomic; 0: free):
+ * the system gives up what they wait for when told (reads_cancel) */
+static DWORD g_reading[24];
+
+static DWORD *reading(void)
+{
+    const DWORD id = GetCurrentThreadId();
+    for (unsigned i = 0; t_run && i < sizeof(g_reading) / sizeof(g_reading[0]); i++) {
+        DWORD none = 0;
+        if (__atomic_compare_exchange_n(&g_reading[i], &none, id, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            return &g_reading[i];
+        }
+    }
+    return NULL;
+}
+
+static void reads_cancel(void)
+{
+    for (int tries = 0; tries < 50; tries++) {      /* (one may be between two pieces) */
+        bool any = false;
+        for (unsigned i = 0; i < sizeof(g_reading) / sizeof(g_reading[0]); i++) {
+            const DWORD id = __atomic_load_n(&g_reading[i], __ATOMIC_ACQUIRE);
+            HANDLE h = id ? OpenThread(THREAD_TERMINATE, FALSE, id) : NULL;
+            if (h) {
+                CancelSynchronousIo(h);
+                CloseHandle(h);
+            }
+            any = any || id;
+        }
+        if (!any) {
+            return;
+        }
+        Sleep(1);
+    }
+}
+#endif
+
+static bool image_read(int fd, void *buf, size_t len, uint64_t off)
+{
+    if (nc_disc_over()) {
+        errno = EIO;
+        return false;
+    }
+    if (nc_ram_image_read(fd, buf, len, off)) {
+        return true;    /* the image in memory (#696) */
+    }
+    if (nc_nbd_is(fd)) {
+        return nc_nbd_read(fd, buf, len, off);     /* an NBD server's (GDOX's drive) */
+    }
+    if (nc_gdox_is(fd)) {
+        return nc_gdox_read(fd, buf, len, off);    /* a disc in a drive, read here */
+    }
+#ifdef _WIN32
+    DWORD *const slot = reading();
+#endif
+    const bool ok = file_read(fd, buf, len, off);
+#ifdef _WIN32
+    if (slot) {
+        __atomic_store_n(slot, 0, __ATOMIC_RELEASE);
+    }
+#endif
+    return ok;
 }
 
 bool nc_disc_open(NcDisc *d, int fd)
@@ -325,12 +403,17 @@ void nc_disc_close(NcDisc *d)
 
 void nc_disc_abort(void)
 {
+    __atomic_store_n(&g_over, true, __ATOMIC_RELEASE);
     nc_nbd_abort();
     nc_gdox_abort_wait();
+#ifdef _WIN32
+    reads_cancel();
+#endif
 }
 
 void nc_disc_end(void)
 {
+    __atomic_store_n(&g_over, false, __ATOMIC_RELEASE);
     nc_ram_image_end();
     g_trimmed_told = false;
     g_cut_logged = 0;

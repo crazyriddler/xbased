@@ -1665,7 +1665,11 @@ static int voice_get_samples(MCPXAPUState *d, uint8_t *c, uint32_t v,
         }
     }
 
-    if (cbo >= ebo) {
+    /* Past the end only: EBO is the last sample played (DirectSound sets it to
+     * the length less one), and a block read may stop right before it. Taken
+     * for the end there, a loop lost its last sample, one pass in 32 or every
+     * one by its length: a tick in the sound. */
+    if (cbo > ebo) {
         if (stream) {
             d->vp.ssl[v].ssl_seg += 1;
             cbo = 0;
@@ -1701,6 +1705,7 @@ static void voice_fill_block(MCPXAPUState *d, uint8_t *c, uint16_t v,
                              MCPXAPUVoiceFilter *vf)
 {
     int sample_count = 0;
+    bool none = false;
     while (sample_count < NUM_SAMPLES_PER_FRAME) {
         int active = voice_get_mask_nolock(d, c, v, NV_PAVS_VOICE_PAR_STATE,
                                     NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE);
@@ -1710,9 +1715,12 @@ static void voice_fill_block(MCPXAPUState *d, uint8_t *c, uint16_t v,
         int count = voice_get_samples(
             d, c, v, (float(*)[2]) & vf->resample_buf[2 * sample_count],
             NUM_SAMPLES_PER_FRAME - sample_count);
-        if (count < 0) {
+        /* none twice running: a loop that starts past its end (one of none is
+         * a play offset past it, taken back to the loop's start) */
+        if (count < 0 || (!count && none)) {
             break;
         }
+        none = !count;
         sample_count += count;
     }
 

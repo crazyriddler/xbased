@@ -33,6 +33,8 @@
 #include <io.h>
 #endif
 
+#include "native/net/share.h"
+
 #define MAX_FOLDS 4
 #define FD_CACHE 8
 #define SECTOR NC_XDVDFS_SECTOR
@@ -379,6 +381,9 @@ static DWORD drive_path(HANDLE h, char *out, size_t cap)
 /* An open file's path, from the descriptor */
 static bool fd_path(int fd, char *out, size_t cap)
 {
+    if (nc_share_fd_path(fd, out, cap)) {
+        return true;
+    }
 #ifdef _WIN32
     HANDLE h = (HANDLE)_get_osfhandle(fd);
     char p[MAX_PATH * 4];

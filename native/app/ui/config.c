@@ -2,6 +2,7 @@
  * xbased front end — settings files (config.h).
  */
 #include "native/app/ui/config.h"
+#include "native/app/ui/input_map.h"
 #include "native/core/debugopts.h"
 #ifdef XBASED_UWP
 #include "native/compat/uwp/uwp.h"
@@ -296,6 +297,17 @@ bool cfg_shaders_migrate(Config *c)
             }
         }
         cfg_set(c, "shaders.reset", "6");
+    }
+    reset = cfg_get(c, "shaders.reset");
+    if (atoi(reset) < 7) {
+        /* 7 (1.4.8): other default keys */
+        Config *base = strcmp(c->path, cfg_global_path()) ? malloc(sizeof(*base)) : NULL;
+        if (base) {
+            cfg_load(base, cfg_global_path());
+        }
+        had |= im_keys_migrate(c, base);
+        free(base);
+        cfg_set(c, "shaders.reset", "7");
     }
     /* the crops (1.3.8, #756): each side on its own, cropl, cropr, cropt and
      * cropb; the old pair's value (croph, cropv: both sides at once) goes

@@ -23,6 +23,7 @@ extern "C" {
 
 /* Log line under the given tag (log.c). */
 void nc_log(const char *tag, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+void nc_vlog(const char *tag, const char *fmt, va_list ap) __attribute__((format(printf, 2, 0)));
 void nc_log_set_file(FILE *f);   /* nc_log to f, not stderr (the Xbox) */
 /* A report line ("tag: text\n") to fd, or with fd < 0 to the log (the app's
  * on-demand dumps). */

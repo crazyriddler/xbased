@@ -1,5 +1,107 @@
 # xbased changelog
 
+## 1.4.8 (2026-12)
+
+### New
+- A first version for Windows on ARM64, still experimental.
+- Games can load from a folder shared on your home network on Linux, Mac and
+  Android too. It's Network folder in Add games.
+- Gundam Battle Operating Simulator has its card reader. The card goes in
+  from the menu inside the game (#904).
+- The speed of fast forward goes from 2x to 10x, in Settings > Shortcuts
+  (#910).
+- The library shows each game's full name, also when its disc holds only a
+  short one. A name you've set yourself stays (#825). More games find their
+  cover with it.
+- Original Xbox discs in an LG GP63EX70 drive with the RF01 firmware
+  (experimental), with GDOX 0.4.1 (#872).
+
+### Changes
+- Steadier frame pacing with V-Sync, also on graphics cards whose driver
+  doesn't tell when each picture is shown (#882, #858).
+- Going back to the menu from a game takes the same short moment whatever the
+  game had loaded.
+- The sound's delay on Linux and Android is down to about a third (#897).
+- On Android, L3 and R3 are buttons of their own. Settings > Controls has the
+  option to press the sticks instead.
+- New default keys for playing with the keyboard (#893).
+- Videos keep their own shape with a widescreen patch on (#898).
+- The widescreen database's option only appears in the games it works with.
+- Saves from another console or from xemu load in more games, among them the
+  NCAA Football and MVP Baseball series (#646, #806, #46).
+- The library keeps a small copy of every cover, so they're there right away
+  when you scroll back (#891).
+- The 60 FPS patch of Grand Theft Auto: Vice City is out of the collection,
+  since the game could close with it. The frame rate option gives the same 60
+  (#903).
+- When the graphics card stops responding in the middle of a game, xbased says so
+  and starts again by itself. Until now the picture just stayed still.
+- The log of the run before is kept too, as xbased.old.log.
+- The downloads for every system but the Xbox are now built on GitHub, from
+  the source code in this repository.
+
+### Fixes
+- White and black dots along the edges of see-through things on Intel graphics
+  in Windows (#899, #880).
+- Metal Slug 3 lost a frame every few seconds on slower processors (#846).
+- The text of Morrowind's menus broke after playing for a while (#774, #441).
+- Scaler closed xbased when leaving a level (#894).
+- Some discs with several games couldn't start them (#885, #472).
+- F1 2002 ran too fast (#857).
+- Far Cry Instincts was missing what's under the water (#840).
+- On Mac, the sky in Burnout 3 and the sea in Far Cry Instincts flickered
+  (#840), and in full screen the camera hid part of the picture (#887).
+- Prince of Persia: Warrior Within and Splinter Cell: Pandora Tomorrow didn't
+  start in German or Italian (#892).
+- Glows shimmered at higher resolutions in some games (#853).
+- Sounds that repeat had a small tick now and then.
+- A savestate given by a front end to an xbased already open wasn't loaded.
+- xbased didn't open again when Windows was still holding on to the one closed
+  before.
+- Top Spin and SNK vs. Capcom: SVC Chaos didn't reach their full speed.
+- Dynasty Warriors 3 and Crimson Sea could go down to half their speed with
+  many characters around (#384, #701).
+- The health bars you lose in Halo left their outline on the screen at higher
+  resolutions.
+- Thin lines between the pieces of the 2D pictures of Metal Slug 3, Crazy
+  Taxi 3 and Capcom Fighting Evolution at higher resolutions.
+- Jagged letters and logos at higher resolutions in Dynasty Warriors 3, NBA
+  2Night 2002, Rolling and other games.
+- Thin lines across the title of Dynasty Warriors 3 and the visor of Rainbow
+  Six: Lockdown at higher resolutions (#384).
+- The letters over the sleeping enemies of Sonic Heroes lost pieces (#564).
+- Pale smudges over the whole picture in Psychonauts (#758).
+- Dark patches that came and went on the far houses of Shenmue II (#562). The
+  far windows of Prince of Persia: The Sands of Time aren't shaded twice any
+  more.
+- Small squares of the picture, mostly of the HUD and the text, went missing on
+  AMD graphics in Windows, in Dead or Alive 2 Ultimate, Halo 2 and IndyCar
+  Series among others (#466, #288).
+- Purple stripes behind the cars in Burnout 3 when using the boost (#637).
+- Ghost copies around the characters of The Matrix: Path of Neo at higher
+  resolutions (#521).
+- Dark flashes across the picture in RalliSport Challenge 2 (#417).
+- Strips of another picture behind subtitles and loading bars in Advent Rising,
+  Unreal Championship 2 and Feeding Frenzy (#620, #529, #705).
+- Videos came in jerks with the frame rate limit lifted in Samurai Warriors,
+  Project Gotham Racing 2 and many other games (#454).
+- Splinter Cell: Pandora Tomorrow closed after going through several levels in
+  a row (#631).
+- FIFA 2005 and FIFA 06 could freeze when a match started (#328, #243).
+- Worms 3D had no music (#528).
+- Ed, Edd n Eddy: The Mis-Edventures went back to the dashboard instead of
+  starting (#539).
+- Savestates work again in Legacy of Kain: Defiance (#832).
+- The CRT filters did nothing on Windows computers without an old DirectX 9
+  component.
+- Now and then a game stayed frozen before its first picture on AMD graphics in
+  Windows.
+- A full graphics memory could leave the picture still for good. The game slows
+  down for a moment instead (#908).
+- Games whose saves have accents or other letters in their names couldn't
+  find them again in Windows (#906).
+- The waits and timers of the games last what they do on the console (#705).
+
 ## 1.4.7 (2026-12)
 
 ### New

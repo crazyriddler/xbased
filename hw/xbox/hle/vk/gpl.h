@@ -53,8 +53,8 @@ typedef struct HleGplDesc {
 /* The device links libraries (caps.gpl with dynamic vertex input and extended
  * dynamic state) and XBASED_HLE_GPL is not 0. */
 bool hle_gpl_on(void);
-/* The run's end (the device idle, no builds but the interpreters'): every
- * part let go of but theirs */
+/* The run's end (the device idle): every part let go of but the
+ * interpreters', those of a build still going with the last of them */
 void hle_gpl_run_end(void);
 /* The pipeline from its parts, those missing built (cache_only: from the
  * caches only, HLE_PB_COMPILE when one would compile); *built_ms: the time

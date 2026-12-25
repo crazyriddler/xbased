@@ -32,6 +32,7 @@ static __attribute__((format(printf, 2, 3))) void put(Buf *b, const char *fmt, .
 bool g_hle_push_ssbo;                   /* ff.h */
 bool g_hle_glsl_zw;                     /* ff.h */
 bool g_hle_glsl_zclamp;                 /* ff.h */
+bool g_hle_glsl_zinv;                   /* ff.h */
 bool g_hle_glsl_fixed;                  /* ff.h */
 bool g_hle_glsl_lodb;                   /* ff.h */
 bool g_hle_glsl_fognan;                 /* ff.h */
@@ -172,22 +173,7 @@ size_t hle_ff_ps_glsl(const HleFfPsKey *k, char *buf, size_t cap)
     if (k->wbuf) {
         put(&b, HLE_WBUF_IN_GLSL);
     }
-    put(&b, "layout(location = 0) out vec4 oColor;\n" HLE_NVPROJ_GLSL HLE_NEAREST_DIR_GLSL HLE_CONV_GLSL "%s",
-        k->two_d ? HLE_UNSNAP_GLSL : "");
-    if (k->two_d) {
-        /* a 2D stage's read (its native coordinates: a linear texture's in
-         * texels), four times over with the 2D smoothing (ff.h HLE_SAMP4_GLSL) */
-        put(&b, "vec4 fsamp1(uint s, vec2 uv) {\n"
-                "  uint ti = pc.tex[s] & 0xFFFFu, si = (pc.tex[s] >> 16) & 0x0FFFu;\n"
-                "  if ((pc.flags & (1u << s)) != 0u)\n"
-                "    uv /= vec2(textureSize(sampler2D(uTex2D[nonuniformEXT(ti)], uSmp[0]), 0)) /\n"
-                "          ((pc.flags & (256u << s)) != 0u ? float(pc.flags >> 24) : 1.0);\n"
-                HLE_NEAREST_GLSL("ti")
-                HLE_CONV_CALL_GLSL("ti", "si", "s", "uv")
-                "  return texture(sampler2D(uTex2D[nonuniformEXT(ti)], uSmp[nonuniformEXT(si)]), uv);\n"
-                "}\n"
-                HLE_SAMP4_GLSL("fsamp", "fsamp1"));
-    }
+    put(&b, "layout(location = 0) out vec4 oColor;\n" HLE_NVPROJ_GLSL HLE_NEAREST_DIR_GLSL HLE_CONV_GLSL);
     if (k->sblend == 1 || k->sblend == 2) {
         put(&b, "layout(input_attachment_index = 0, set = 2, binding = 0) "
                 "uniform subpassInput uFb;\n");
@@ -196,9 +182,6 @@ size_t hle_ff_ps_glsl(const HleFfPsKey *k, char *buf, size_t cap)
         put(&b, HLE_ZEQ_DECL_GLSL);
     }
     put(&b, "void main() {\n  vec4 cur = vDiffuse, tmp = vec4(0.0), r;\n");
-    if (k->two_d) {
-        put(&b, "  tri2d();\n");
-    }
     if (k->wbuf) {
         put(&b, HLE_WBUF_CALC_GLSL);
     }
@@ -233,7 +216,9 @@ size_t hle_ff_ps_glsl(const HleFfPsKey *k, char *buf, size_t cap)
         put(&b, "%s", HLE_ZEQ_TEST_GLSL(k->fbfetch));
     }
     put(&b, "  oColor = %s;\n", k->out_bgra ? "cur.bgra" : "cur");
-    if (k->sblend >= 3) {
+    if (k->sblend >= 5) {
+        put(&b, HLE_FADE_GLSL("%d"), k->sblend, k->sblend);
+    } else if (k->sblend >= 3) {
         /* one pass of a signed blend the GPU blends (draw.c sblend_two_pass):
          * the output as a two's-complement byte, its positive part (3) or
          * its negative part's size (4) */

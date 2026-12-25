@@ -35,9 +35,7 @@
 #define HLE_UBER_V_ZFREE    16u
 
 /* GLSL of the two stages into buf (NUL-terminated); their length, 0 if it did not fit.
- * set: the config's. The pixel stage's depth: 0 the rasterizer's, 1 cut to a D24
- * buffer's steps (HLE_PSH_ZCUT), 3 W-buffering's (the others the rasterizer's):
- * hle_uber_fs_depth. */
+ * set: the config's. */
 /* pull: the vertex stage reads the arrays from a buffer of 32-bit words
  * (binding 1 of the config's set) rather than as inputs: one stage for every
  * vertex layout, where the layout is built into the pipeline (D3D12: each one
@@ -50,14 +48,20 @@ size_t hle_uber_vs_glsl(char *buf, size_t cap, unsigned set, bool pull);
 enum { HLE_UBER_AT_F32 = 1, HLE_UBER_AT_BGRA8, HLE_UBER_AT_UNORM8, HLE_UBER_AT_SNORM16, HLE_UBER_AT_SINT16,
        HLE_UBER_AT_UINT16 };
 #define HLE_UBER_LAYOUT(type, n, bind, off) ((uint32_t)(type) | ((n) - 1u) << 3 | (bind) << 5 | (uint32_t)(off) << 9)
+/* The pixel stage's depth, as psh.c stores it: the rasterizer's, that cut to a D24
+ * buffer's steps (HLE_PSH_ZCUT), W-buffering's w */
+enum { HLE_UBER_Z, HLE_UBER_ZCUT, HLE_UBER_WBUF, HLE_UBER_DEPTHS };
+/* and its form, bits: the full one (hle_uber_fs_full); a point sprite's, stage 3
+ * reading gl_PointCoord (point lists alone); a 2D draw's at a resolution scale, all
+ * of it at the pixel's four places (ff.h HLE_2D_GLSL): in the other forms' text it
+ * took half as many registers again of a 3D draw's on AMD */
+enum { HLE_UBER_FULL = 1, HLE_UBER_PSPRITE = 2, HLE_UBER_2D = 4, HLE_UBER_FORMS = 6 };
 size_t hle_uber_fs_glsl(char *buf, size_t cap, unsigned set, unsigned depth, unsigned form);
 unsigned hle_uber_fs_depth(const HlePshKey *k);
 /* The pixel stage's full form: shadow buffers, bump-env and dot-product stages,
  * signed channels (the key has one); without them it builds in half the
  * driver's time, first */
 bool hle_uber_fs_full(const HlePshKey *k);
-/* The pixel stage's text for the key (hle_uber_fs_glsl's form): bit 0 the full
- * form, bit 1 a point sprite's (stage 3 reads gl_PointCoord: point lists alone) */
 unsigned hle_uber_fs_form(const HlePshKey *k);
 
 /* The program's steps as the vertex stage reads them, from word HLE_UBER_STEPS_AT:

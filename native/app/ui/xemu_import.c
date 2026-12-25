@@ -15,18 +15,23 @@
  * title keys are zero and whose HD key is its EEPROM's (native/kernel/ex.c,
  * nc_kernel_set_hd_key). A signature is looked for where games put it (the
  * start, 4, the end, the end before padding, a .sig file beside) and
- * replaced only when it checks with xemu's keys; a file whose signature
- * isn't found stays as it was.
+ * replaced only when it checks with xemu's keys. Every game has its own
+ * places, so a file whose signatures aren't found (or its header's alone,
+ * with others over it perhaps) stays as it was, and the kernel accepts it as
+ * the game checks it (native/kernel/save_sig.c), by the note each title
+ * brought in gets (note_saves).
  *
  * The certificate key comes from the BIOS's 2BL (RC4 under the boot ROM's
  * key at 0x1A5; the 24 KiB below the flash's last 512 bytes), found by the
- * EEPROM key before it (its HMAC midstates); the HD key from the EEPROM's
- * encrypted section. Neither is kept.
+ * EEPROM key before it (its HMAC midstates), and isn't kept; the HD key, in
+ * the note, from the EEPROM's encrypted section.
  */
 #include "native/app/ui/xemu_import.h"
 #include "native/app/ui/config.h"
 #include "native/app/ui/library.h"
+#include "native/kernel/host_name.h"
 #include "native/kernel/save_mac.h"
+#include "native/kernel/save_sig.h"
 #include "native/kernel/xc_crypto.h"
 
 #include <SDL3/SDL.h>
@@ -732,9 +737,10 @@ static void copy_tree(Run *r, uint32_t first, const char *to, const char *rel, i
         if (!name_ok(e[i].name)) {
             continue;
         }
-        char p[1300], rp[300];
-        snprintf(p, sizeof(p), "%s/%s", to, e[i].name);
-        snprintf(rp, sizeof(rp), "%s/%s", rel, e[i].name);
+        char name[3 * sizeof(e->name)], p[1300], rp[300];
+        nc_name_to_host(e[i].name, name, sizeof(name));
+        snprintf(p, sizeof(p), "%s/%s", to, name);
+        snprintf(rp, sizeof(rp), "%s/%s", rel, name);
         if (e[i].attr & 0x10) {
             copy_tree(r, e[i].first, p, rp, depth + 1);
             continue;
@@ -1639,6 +1645,11 @@ static void resign(Run *r, const char *root, Keys *k, XiReport *rep, bool to_xem
             hits[nh++] = h;
             LOG("%s: %s signature of [%u, %u) at %s+%u%s\n", rel, h.kind == NOROAM ? "console" : "roaming", h.a, h.b,
                 h.holder >= 0 ? r->files[h.holder] : "itself", h.off, h.zeroed ? " (its place zeros)" : "");
+        } else if (nhead && nh == heads + nhead && !to_xemu) {
+            /* one over what follows may cover the header's, and be wrong
+             * with that one changed: the kernel takes them as they are */
+            nh = heads;
+            LOG("%s: only its header's found, left as it was\n", rel);
         } else if (!nhead && !nerf) {
             rep->unsigned_files++;
             r->nosig[fi] = true;
@@ -1718,6 +1729,20 @@ static void resign(Run *r, const char *root, Keys *k, XiReport *rep, bool to_xem
     free(ord);
     free(placed);
     free(hits);
+}
+
+/* The titles brought in noted, with the console they come from (its HD key
+ * known or not): the signatures left as they were are accepted as the games
+ * check them (native/kernel/save_sig.c). */
+static void note_saves(const Run *r, const Keys *k, const char *hdd, bool console)
+{
+    for (int i = 0; i < r->ntitles; i++) {
+        const uint8_t *title_key = NULL;
+        for (int j = 0; j < k->n && k->have_cert && !k->retail; j++) {
+            title_key = k->ids[j] == r->titles[i] && k->have[j] ? k->auth[j] : title_key;
+        }
+        nc_save_sig_note(hdd, r->titles[i], title_key, console ? k->src_hd : NULL);
+    }
 }
 
 /* ------------------------------------------------------------ xemu.toml */
@@ -1910,6 +1935,7 @@ static int import_thread(void *arg)
         k->retail ? "the retail one, not read from the BIOS: " : "found", k->retail ? k->why : "");
     title_keys(r, k);
     resign(r, p1, k, &rep, false);
+    note_saves(r, k, g_hdd, true);
     LOG("%d files of %d titles, %d signatures replaced, %d files without one found, %d titles without their game\n",
         rep.files, rep.titles, rep.resigned, rep.unsigned_files, rep.no_key);
     if (r->titles_full || r->files_full) {
@@ -2199,6 +2225,7 @@ static int folder_thread(void *arg)
         rep.unsigned_files = again.unsigned_files;
         rep.no_key = again.no_key;
     }
+    note_saves(r, k, g_hdd, own_eeprom || xemu_eeprom);
     LOG("%d files of %d titles, %d signatures replaced, %d files without one found, %d titles without their game\n",
         rep.files, rep.titles, rep.resigned, rep.unsigned_files, rep.no_key);
     if (r->titles_full || r->files_full) {
@@ -2746,6 +2773,7 @@ static XiReport mu_import_do(void)
         LOG("keys: none (no xemu settings or EEPROM): the signatures left as they were\n");
         rep.no_keys = true;
     }
+    note_saves(r, k, g_hdd, !rep.no_keys);
     LOG("%d files of %d titles, %d signatures replaced, %d files without one found, %d titles without their game\n",
         rep.files, rep.titles, rep.resigned, rep.unsigned_files, rep.no_key);
     if (r->titles_full || r->files_full) {
@@ -2825,8 +2853,10 @@ static uint32_t mi_dir(MuImg *m, const char *dir, int depth)
 {
     int n = 0, count = 0;
     char **names = SDL_GlobDirectory(dir, NULL, 0, &n);
+    char name[256];                     /* as the console has it */
     for (int i = 0; names && i < n; i++) {
-        count += name_ok(names[i]) && strlen(names[i]) <= 42;
+        nc_name_from_host(names[i], name, sizeof(name));
+        count += name_ok(names[i]) && strlen(name) <= 42;
     }
     const uint32_t nc = count ? (uint32_t)(count + 255) / 256 : 1;
     const uint32_t first = mi_alloc(m, nc);
@@ -2839,7 +2869,8 @@ static uint32_t mi_dir(MuImg *m, const char *dir, int depth)
     }
     int e = 0;
     for (int i = 0; names && i < n && !m->full; i++) {
-        const size_t len = strlen(names[i]);
+        nc_name_from_host(names[i], name, sizeof(name));
+        const size_t len = strlen(name);
         if (!name_ok(names[i]) || len > 42) {
             continue;
         }
@@ -2876,7 +2907,7 @@ static uint32_t mi_dir(MuImg *m, const char *dir, int depth)
         memset(de, 0xFF, 64);
         de[0] = (uint8_t)len;
         de[1] = attr;
-        memcpy(de + 2, names[i], len);
+        memcpy(de + 2, name, len);
         wr32le(de + 0x2C, at);
         wr32le(de + 0x30, size);
         const uint32_t made = fat_stamp(pi.create_time), wrote = fat_stamp(pi.modify_time);

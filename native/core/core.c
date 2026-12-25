@@ -26,6 +26,8 @@ void (*nc_crash_hook)(void);
 #include <sys/prctl.h>
 #include <unistd.h>
 
+#include "native/net/share.h"
+
 #define MAIN_STACK_SIZE (256u * 1024u)
 
 static NcThread *g_boot;
@@ -83,7 +85,7 @@ static bool spin_waits_on(void)
     hle_prop_get("debug.xbased.spinwait", v);
     return strcmp(v, "0") != 0;
 }
-static void core_code_page(void *opaque, uint32_t va);
+static bool core_code_page(void *opaque, uint32_t va);
 
 /* An XBE header's certificate: the title ID and version. */
 static bool xbe_title(const uint8_t *h, size_t len, uint32_t *tid, uint32_t *ver)
@@ -283,7 +285,7 @@ bool nc_core_boot(NcCore *c, int disc_fd)
      * the XBE the saved launch data page names, and the page for the title. */
     static uint8_t page[NC_LAUNCH_PAGE];
     bool have_page = false;
-    char xbe_path[NC_LAUNCH_PAGE] = "\\default.xbe";
+    char xbe_path[NC_LAUNCH_PAGE] = "\\default.xbe", launch_dir[256] = "";
     if (g_boot_xbe[0] && !chihiro && !g_dashboard) {
         /* another of the disc's programs, as a launcher on it starts them
          * (Dead or Alive Ultimate's two games on either disc, #632) */
@@ -329,6 +331,7 @@ bool nc_core_boot(NcCore *c, int disc_fd)
         }
         if (have_page && nc_kernel_launch_xbe(page, xbe_path, sizeof(xbe_path))) {
             snprintf(c->kernel.image_path, sizeof(c->kernel.image_path), "%s", xbe_path);
+            nc_kernel_launch_dir(page, launch_dir, sizeof(launch_dir));
             nc_log("xbased-native", "relaunch: %s (launch type %u)", c->kernel.image_path,
                    *(const uint32_t *)page);
         } else {
@@ -369,6 +372,9 @@ bool nc_core_boot(NcCore *c, int disc_fd)
     }
     nc_kernel_title_loaded(&c->kernel, &c->disc, &c->xbe.file, c->xbe.fd, c->xbe.info.base,
                            c->xbe.info.sizeof_image);
+    if (launch_dir[0]) {
+        nc_io_set_launch_dir(launch_dir);
+    }
     if (have_page) {
         nc_kernel_launch_page_restore(&c->kernel, page);
     } else if (!g_relaunch && !g_loadstate[0]) {
@@ -406,7 +412,7 @@ bool nc_core_boot(NcCore *c, int disc_fd)
         .gdt_base = c->kernel.gdt_va,
         .gdt_limit = NC_GDT_LIMIT,
         .spin_waits = spin_waits_on(),
-#if defined(__aarch64__)
+#ifdef NC_VM_GROUPS
         .grp_win = nc_vm_grp_win(),
 #endif
     };
@@ -495,7 +501,9 @@ static bool core_hook_query(void *opaque, uint32_t eip)
  * first store (hle/dirty.c) drops its translations. A page written over again
  * and again (data beside code: CODE_HITS_MAX times within CODE_HITS_WINDOW)
  * stops being watched; one written now and then stays watched however long
- * a title runs. Tomb Raider: Legend loads its objects' code into the same
+ * a title runs, and on one given up the blocks look at their own code each
+ * time they run (NcCpuConfig code_page): Scaler's heap has its scripts' code
+ * beside their data. Tomb Raider: Legend loads its objects' code into the same
  * pages at each checkpoint of the Peru bike chase (a retry too, a couple of
  * times each): 64 times in all, 6 to 18 minutes in, and a page was given
  * up; its next load ran the code from before, and the title jumped to 0 or
@@ -513,7 +521,9 @@ static uint64_t *g_code_t0;     /* ... the first of its hits within the window (
  * one's translation ran for the next, returned the version the server had
  * asked for in eax, and the title died at a write to that value + 0x330 on
  * the way to the lobby (#658). Code a title put in its own memory outside
- * the XBE is watched as the XBE's is. */
+ * the XBE is watched as the XBE's is, and in the XBE's zero-filled memory:
+ * Scaler makes its scripts' code as it loads each level, in a heap that is
+ * one 23 MiB array of its .data (#894). */
 enum { CODE_NOT, CODE_XBE, CODE_OWN };
 
 static int code_watch_kind(NcKernel *k, uint32_t va)
@@ -523,13 +533,14 @@ static int code_watch_kind(NcKernel *k, uint32_t va)
         return CODE_NOT;
     }
     const uint32_t nsec = nc_vm_rd32(k->vm, base + 0x11C), secs = nc_vm_rd32(k->vm, base + 0x120);
-    bool in_xbe = false;
+    bool in_xbe = false, zeroed = false;
     for (uint32_t i = 0; i < nsec && i < 256; i++) {
         const uint32_t o = secs + i * 0x38;
         if (nc_vm_phys(k->vm, o + 0x0C) == UINT32_MAX) {
             return CODE_NOT;
         }
         const uint32_t flags = nc_vm_rd32(k->vm, o), sva = nc_vm_rd32(k->vm, o + 4), size = nc_vm_rd32(k->vm, o + 8);
+        const uint32_t raw = nc_vm_rd32(k->vm, o + 0x10);
         if ((uint64_t)va + NC_PAGE > sva && va < (uint64_t)sva + size) {
             /* (not a writable one: the XDK's libraries keep their data
              * beside their code there, D3D's and DSOUND's pages written all
@@ -537,34 +548,41 @@ static int code_watch_kind(NcKernel *k, uint32_t va)
             if ((flags & HLE_XBE_SEC_EXECUTABLE) && !(flags & HLE_XBE_SEC_WRITABLE)) {
                 return CODE_XBE;
             }
-            in_xbe = true;
+            if ((flags & HLE_XBE_SEC_WRITABLE) && va >= (uint64_t)sva + raw) {
+                zeroed = true;
+            } else {
+                in_xbe = true;
+            }
         }
     }
     const uint64_t image_end = nc_align_up(base + nc_vm_rd32(k->vm, base + 0x10C), NC_PAGE);
     /* (the title's half of the address space: no stacks, no kernel) */
-    return !in_xbe && va < 0x80000000u && va >= image_end ? CODE_OWN : CODE_NOT;
+    return !in_xbe && (zeroed || (va < 0x80000000u && va >= image_end)) ? CODE_OWN : CODE_NOT;
 }
 
-static void core_code_page(void *opaque, uint32_t va)
+static bool core_code_page(void *opaque, uint32_t va)
 {
     NcKernel *k = opaque;
     const uint32_t pa = nc_vm_phys(k->vm, va);
     if (pa == UINT32_MAX || pa >= k->vm->ram_size) {
-        return;
+        return false;
     }
     if (!g_code_va) {
         g_code_va = calloc(k->vm->ram_size / NC_PAGE, sizeof(*g_code_va));
         g_code_hits = calloc(k->vm->ram_size / NC_PAGE, 1);
         g_code_t0 = calloc(k->vm->ram_size / NC_PAGE, sizeof(*g_code_t0));
         if (!g_code_va || !g_code_hits || !g_code_t0) {
-            return;
+            return false;
         }
         g_code_k = k;
     }
     const uint32_t pg = pa / NC_PAGE;
-    const int kind = g_code_va[pg] == CODE_GIVEN_UP ? CODE_NOT : code_watch_kind(k, va);
+    if (g_code_va[pg] == CODE_GIVEN_UP) {
+        return true;
+    }
+    const int kind = code_watch_kind(k, va);
     if (kind == CODE_NOT) {
-        return;
+        return false;
     }
     g_code_va[pg] = (va & ~(NC_PAGE - 1)) | 1u;
     if (kind == CODE_XBE) {
@@ -573,6 +591,7 @@ static void core_code_page(void *opaque, uint32_t va)
         /* (that it was written kept: the GPU's trackers may hold its data) */
         hle_host_mem_rearm(pa & ~(NC_PAGE - 1), NC_PAGE);
     }
+    return false;
 }
 
 void nc_core_code_written(uint32_t pa)
@@ -605,7 +624,7 @@ void nc_core_code_written(uint32_t pa)
     }
     if (++g_code_hits[pg] >= CODE_HITS_MAX) {
         g_code_va[pg] = CODE_GIVEN_UP;
-        nc_log("xbased-native", "cpu: code page %08x written over %u times in %.1f s: not watched any more",
+        nc_log("xbased-native", "cpu: code page %08x written over %u times in %.1f s: its code looked at as it runs",
                w & ~(NC_PAGE - 1), CODE_HITS_MAX, (double)(now - g_code_t0[pg]) / 1e9);
     }
 }
@@ -691,12 +710,12 @@ bool nc_core_fault(NcCore *c, int sig, siginfo_t *info, void *ucontext)
         }
         return fault_report(c, pc, 0, "divide error");
     }
-#if defined(__aarch64__)
+#ifdef NC_VM_GROUPS
     /* host pages larger than the guest's: a neighbour's protection's fault
      * made by the host, or taken as that guest page's own (vm.c) */
     siginfo_t grp_si;
     uint32_t grp_at;
-    switch (nc_vm_grp_fault(&c->vm, info, ucontext, nc_hle_guest_stored, &grp_at)) {
+    switch (nc_vm_grp_fault(&c->vm, info, ucontext, nc_hle_guest_stored, nc_hle_beside_stored, &grp_at)) {
     case 1:
         if (nc_vm_grp_win_at(nc_vm_guest_of(&c->vm, info->si_addr))) {
             nc_cpu_grp_slow(c->cpu, pc);    /* (a page with a view: its block may take it) */
@@ -815,6 +834,53 @@ void nc_core_stop(NcCore *c, const char *why)
 
 const char *volatile nc_core_end_step;
 
+/* The last of a run, undone behind its end by a thread of its own: the
+ * code translated for the title and the guest's memory maps. They grow with
+ * what the title ran (two minutes into Fable the two took a handheld 36 ms,
+ * most of what was left of the way back to the dashboard) and nothing there
+ * needs them gone, so leaving a game doesn't wait for them; the next run
+ * does (nc_core_left_wait). */
+typedef struct Left {
+    NcCpu *cpu;
+    NcVm vm;
+} Left;
+static pthread_t g_left;
+static bool g_left_on;
+
+static void *left_thread(void *arg)
+{
+    Left *l = arg;
+    nc_cpu_destroy(l->cpu);
+    nc_vm_end(&l->vm);  /* (last: nothing maps the guest's memory after it) */
+    free(l);
+    return NULL;
+}
+
+static void left_start(NcCore *c)
+{
+    Left *l = malloc(sizeof(*l));
+    if (l) {
+        l->cpu = c->cpu;
+        l->vm = c->vm;
+        g_left_on = pthread_create(&g_left, NULL, left_thread, l) == 0;
+        if (!g_left_on) {
+            free(l);
+        }
+    }
+    if (!g_left_on) {
+        nc_cpu_destroy(c->cpu);
+        nc_vm_end(&c->vm);
+    }
+}
+
+void nc_core_left_wait(void)
+{
+    if (g_left_on) {
+        pthread_join(g_left, NULL);
+        g_left_on = false;
+    }
+}
+
 void nc_core_end(NcCore *c, bool relaunch)
 {
     /* every thread that calls into the guest, the kernel or the devices
@@ -841,8 +907,6 @@ void nc_core_end(NcCore *c, bool relaunch)
     nc_xcheat_end();
     nc_debug_reset();
     nc_props_reset();
-    nc_cpu_destroy(c->cpu);
-    c->cpu = NULL;
     nc_disc_close(&c->disc);
     nc_disc_end();
     free(g_code_va);
@@ -855,7 +919,7 @@ void nc_core_end(NcCore *c, bool relaunch)
     memset(g_mfs, 0, sizeof(g_mfs));
     __atomic_store_n(&g_nc_faults_dirty, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&g_nc_faults_mmio, 0, __ATOMIC_RELAXED);
-    nc_vm_end(&c->vm);  /* (last: nothing maps the guest's memory after it) */
+    left_start(c);
     g_boot = NULL;
     g_loaded = false;
     g_relaunch = false;

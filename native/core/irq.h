@@ -55,6 +55,9 @@ void nc_irq_take(unsigned line);
  * time reaches deadline_ns (0: wait for a line only, up to max_ns). Returns
  * the lines. */
 uint32_t nc_irq_idle_wait(uint64_t deadline_ns, uint64_t max_ns);
+/* The kernel's clock thread at each tick: ends such a wait whose time has
+ * come (by itself it ends up to two milliseconds late on Windows). */
+void nc_irq_tick(void);
 /* A spin-wait's idle wait (kernel/ke.c nc_ke_spin), which a device's write
  * to a word the loop reads also ends (nc_irq_ram_written): the GPU's
  * semaphores and reports, which no interrupt follows. Entered with the

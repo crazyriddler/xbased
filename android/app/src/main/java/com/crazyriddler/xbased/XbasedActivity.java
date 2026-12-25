@@ -520,4 +520,10 @@ public class XbasedActivity extends SDLActivity {
     public void exitApp() {
         onUi(this::finishAndRemoveTask);
     }
+
+    /** native: xbased closes and starts again, at its menu; this process ends right after */
+    public void restartApp() {
+        onUi(() -> startActivity(new Intent(this, XbasedSetup.class)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK)));
+    }
 }

@@ -120,9 +120,12 @@ typedef struct NcCpuConfig {
     /* Hooked guest addresses, asked at translation time (optional). Answers
      * must stay put for translated code (nc_cpu_invalidate when they change). */
     bool (*hook_query)(void *opaque, uint32_t eip);
-    /* A guest page that got its first translated block (optional): the core
-     * may watch it for stores, and invalidate it when one comes (core.c). */
-    void (*code_page)(void *opaque, uint32_t page_va);
+    /* A guest page that gets its first translated block (optional): the core
+     * may watch it for stores, and invalidate it when one comes (core.c).
+     * True where it doesn't any more, data beside the code written all the
+     * time: a block there looks whether its code is still what it was made
+     * from each time it runs, and is made again where it isn't. */
+    bool (*code_page)(void *opaque, uint32_t page_va);
     uint32_t idt_base; /* what SIDT reports */
     uint16_t idt_limit;
     uint32_t gdt_base; /* what SGDT reports */

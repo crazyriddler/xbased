@@ -45,10 +45,16 @@ bool nc_disc_open(NcDisc *d, int fd);
 /* The image let go: its layers (memory, CHD, CCI, NBD, drive, folder), its
  * descriptor, and the overlay with the mods' files. */
 void nc_disc_close(NcDisc *d);
-/* The run's stop, before the threads that read the disc are joined: a read
- * waiting on an NBD server or for a drive's disc to come back lets go,
- * failed (nc_nbd_abort, nc_gdox_abort_wait). */
+/* The calling thread reads for the run (its guest's, its drives'): once the
+ * run is over its reads of the disc fail at once. The library's go on. */
+void nc_disc_run_thread(void);
+/* The run's stop, before the threads that read the disc are joined: what
+ * they read from here on (until nc_disc_end) is nobody's, and a read under
+ * way lets go, failed (one on a network folder may take long, or never end
+ * with its computer gone; an NBD server's; a drive's whose disc went). */
 void nc_disc_abort(void);
+/* the calling thread is the run's, and the run is over */
+bool nc_disc_over(void);
 /* The run's end, after its disc closed: the image in memory let go, nothing
  * wanted (nc_ram_image_end), the disc's logs as before the first run. A
  * drive's disc is given back by nc_gdox_shutdown. */

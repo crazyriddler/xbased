@@ -183,6 +183,8 @@ void hle_draw_title(void);
 /* The run's end (render thread, the device idle): the run's pipelines,
  * programs, textures and copies let go of, the title's caches written. */
 void hle_draw_run_end(void);
+/* What the last run's end left to destroy, gone (the next run's start). */
+void hle_draw_left_wait(void);
 void hle_draw_cmd_state(const HleCmdState *s);
 void hle_draw_cmd_state_part(const HleCmdStatePart *p);
 void hle_draw_cmd_tex(const HleCmdTex *c, VkCommandBuffer cb);
@@ -230,6 +232,13 @@ void hle_draw_rs_brief(uint32_t out[9]);
 bool hle_draw_snap_needed(const HleCmdDraw *c, uint32_t rt_id);
 void hle_draw_snap(VkCommandBuffer cb, HleVkSurf *rt, const HleCmdDraw *c);
 void hle_draw_snap_end(void);
+/* Stages of draw c read the depth buffer ds_id it is tested against: 0 none,
+ * 1 the last copy of it still has its depths, 2 it must be copied. The draws
+ * sample that copy (made outside the pass; cb NULL: the last one) from
+ * hle_draw_zsnap to hle_draw_zsnap_end. */
+unsigned hle_draw_zsnap_needed(const HleCmdDraw *c, uint32_t ds_id);
+void hle_draw_zsnap(VkCommandBuffer cb, HleVkSurf *ds);
+void hle_draw_zsnap_end(void);
 /* ... or, where the device has feedback loops, rt_id is a target of its own
  * and no stage reads it as a smaller texture (hle_draw_loop_ok), the target
  * itself in its feedback loop layout, in a pass opened after the earlier
@@ -288,6 +297,7 @@ typedef struct HleDispFrame {
     VkImage img;
     VkImageView view;
     uint64_t due_ns;            /* when it is due on screen (0: as it comes) */
+    bool movie;                 /* a movie's (HleCmdSwap) */
 } HleDispFrame;
 bool hle_disp_acquire(HleDispFrame *f);
 /* The slots' generation (made again at a resize): inside use_begin/end. */

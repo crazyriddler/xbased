@@ -30,9 +30,15 @@ static uint64_t g_tsc_base, g_ns_base, g_tsc_mult; /* ns = base + (tsc - base) *
 
 static uint64_t rdtsc_now(void)
 {
+#if defined(__aarch64__)
+    uint64_t v;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v));
+    return v;
+#else
     unsigned lo, hi;
     __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
     return (uint64_t)hi << 32 | lo;
+#endif
 }
 
 static uint64_t qpc_ns(void)
@@ -46,6 +52,21 @@ static uint64_t qpc_ns(void)
     return (uint64_t)((unsigned __int128)c.QuadPart * 1000000000u / (uint64_t)f.QuadPart);
 }
 
+#if defined(__aarch64__)
+/* The processor's generic timer: one count for every core, its rate told */
+static void clock_init(void)
+{
+    uint64_t hz;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
+    if (!hz) {
+        return;
+    }
+    g_tsc_mult = (uint64_t)(((unsigned __int128)1000000000u << 32) / hz);
+    g_ns_base = qpc_ns();
+    g_tsc_base = rdtsc_now();
+    g_tsc_ok = true;
+}
+#else
 /* The TSC is used when it is invariant (CPUID 8000_0007h EDX bit 8: the
  * same rate in every power state, on every core), its rate measured against
  * QPC over 50 ms. */
@@ -74,6 +95,7 @@ static void clock_init(void)
     g_ns_base = n1;
     g_tsc_ok = true;
 }
+#endif
 
 /* KUSER_SHARED_DATA's InterruptTime (100 ns, since boot), stepped at the
  * clock interrupt (1 ms with timeBeginPeriod(1)), as Linux's coarse clock

@@ -11,6 +11,7 @@
 #include <roapi.h>
 #include <winstring.h>
 #include <initguid.h>
+#include <windows.applicationmodel.core.h>
 #include <windows.ui.core.h>
 #include <windows.system.userprofile.h>
 
@@ -103,6 +104,40 @@ void uwp_exit(void)
         ((HRESULT(STDMETHODCALLTYPE *)(Insp *))e->v->m[0])(e);    /* Exit */
         e->v->Release(e);
     }
+}
+
+bool uwp_restart(void)
+{
+    __x_ABI_CWindows_CApplicationModel_CCore_CICoreApplication3 *a =
+        (void *)core_app(&IID___x_ABI_CWindows_CApplicationModel_CCore_CICoreApplication3);
+    __FIAsyncOperation_1_AppRestartFailureReason *op = NULL;
+    HRESULT hr = a ? a->lpVtbl->RequestRestartAsync(a, NULL, &op) : E_NOINTERFACE;
+    if (SUCCEEDED(hr) && op) {
+        /* it ends this process; an answer is why it didn't */
+        IAsyncInfo *i = NULL;
+        AsyncStatus st = Started;
+        hr = op->lpVtbl->QueryInterface(op, &IID_IAsyncInfo, (void **)&i);
+        for (int n = 0; n < 500 && i && st == Started; n++) {
+            SDL_PumpEvents();
+            SDL_Delay(10);
+            i->lpVtbl->get_Status(i, &st);
+        }
+        __x_ABI_CWindows_CApplicationModel_CCore_CAppRestartFailureReason why = AppRestartFailureReason_Other;
+        if (st == Completed) {
+            op->lpVtbl->GetResults(op, &why);
+        }
+        nc_log("xbased-app", "the console didn't start the app again (status %d, reason %d)", (int)st, (int)why);
+        if (i) {
+            i->lpVtbl->Release(i);
+        }
+        op->lpVtbl->Release(op);
+    } else {
+        nc_log("xbased-app", "the console can't start the app again: %08lx", (unsigned long)hr);
+    }
+    if (a) {
+        a->lpVtbl->Release(a);
+    }
+    return false;
 }
 
 int uwp_user_languages(char tags[][16], int max)

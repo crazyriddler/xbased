@@ -76,8 +76,10 @@ static struct {
     pthread_mutex_t mu;      /* the stream's pause, app_paused */
     bool app_paused;
     uint32_t callbacks, short_callbacks;
-    uint32_t asked_max;      /* the most bytes one callback asked for */
-    uint32_t fed_callbacks;  /* callbacks since the first frame came, to 64 (fill) */
+    uint32_t takes;          /* the bytes the device takes at a time (took) */
+    int64_t took_us;         /* the last callback's time */
+    uint32_t took, times;    /* bytes taken, in how many times, since the last measure */
+    bool measured;           /* its first times over */
     /* the run's ring there for fill (apu_out_open to apu_out_stop), and the
      * fills under way: the stream outlives the run */
     bool live;
@@ -171,9 +173,31 @@ static int pop(uint8_t *out, int bytes)
     return n;
 }
 
-int apu_out_asked_max(void)
+int apu_out_takes(void)
 {
-    return (int)apu_ld(&g_out.asked_max);
+    return (int)apu_ld(&g_out.takes);
+}
+
+/* How much the device takes at a time, the mean of 32: not what was asked at
+ * the open, nor always one callback's. PulseAudio asks for a quarter of its
+ * buffer; PipeWire, run at a longer period than asked (another program's, the
+ * system's settings), for several callbacks in a row, one time here. A thread
+ * that comes late takes more that once: the mean hardly moves. The first ones
+ * left out: the device fills its whole buffer as it starts. */
+static void took(int bytes)
+{
+    const int64_t now = apu_host_us();
+    const bool again = now - g_out.took_us > 2000;
+    g_out.took_us = now;
+    if (again && ++g_out.times > (g_out.measured ? 32 : 16)) {
+        if (g_out.measured) {
+            apu_st(&g_out.takes, g_out.took / 32);
+        }
+        g_out.measured = true;
+        g_out.times = 1;
+        g_out.took = 0;
+    }
+    g_out.took += (uint32_t)bytes;
 }
 
 void apu_out_stats(uint32_t *callbacks, uint32_t *short_callbacks)
@@ -183,13 +207,10 @@ void apu_out_stats(uint32_t *callbacks, uint32_t *short_callbacks)
 }
 
 /* One callback's worth: what the ring has, the rest silence (a short
- * callback). Its size is the device's, whatever was asked at the open:
- * PulseAudio and PipeWire can take larger periods than 512 frames, so the
- * frame thread keeps its watermarks from the largest callback seen
- * (apu_out_asked_max). It never waits: the callback runs on the device's
- * real-time thread, and the frame thread keeps two to four callbacks queued
- * (apu.c's watermarks). Paused (nc_pause_set), silence, the ring kept: the frame
- * thread stops at its high watermark. */
+ * callback). It never waits: the callback runs on the device's real-time
+ * thread, and the frame thread keeps two to four times what the device takes
+ * at a time queued (apu.c's watermarks). Paused (nc_pause_set), silence, the
+ * ring kept: the frame thread stops at its high watermark. */
 static void fill(uint8_t *stream, int bytes)
 {
     /* between runs (apu_out_stop to the next open), silence, nothing of a
@@ -201,13 +222,7 @@ static void fill(uint8_t *stream, int bytes)
         __atomic_sub_fetch(&g_out.inside, 1, __ATOMIC_RELEASE);
         return;
     }
-    /* the device's own first fills (SDL asks for its whole buffer as it
-     * starts) left out of asked_max: its periods are what the ring is for */
-    if (g_out.fed_callbacks < 64) {
-        g_out.fed_callbacks += apu_ld_acq(&g_out.head) != 0;
-    } else if ((uint32_t)bytes > apu_ld(&g_out.asked_max)) {
-        apu_st(&g_out.asked_max, (uint32_t)bytes);
-    }
+    took(bytes);
     const int n = pop(stream, bytes);
     apu_inc(&g_out.callbacks);
     if (n < bytes) {
@@ -226,8 +241,44 @@ static void fill(uint8_t *stream, int bytes)
 static SDL_AudioStream *g_sdl;
 static float g_volume = 1.0f;
 
+/* The frames asked of the device at a time. 512 (10.7 ms), Windows's.
+ *
+ * PulseAudio sets its whole buffer as big as that and asks for it in
+ * quarters: with 512 the thread had 8 ms to come, every 2.7, and a busy
+ * machine crackled with the ring never empty (Forza Motorsport, #82, #122).
+ * 2048: 32 ms, a quarter every 10.7. PipeWire's own keeps one period ahead
+ * whatever its size, and with the thread's priority (on_sdl) 512 holds with
+ * every processor taken. ALSA and Android: what SDL asks for by itself. */
+#if defined(__linux__)
+static bool driver_is(const char *name)
+{
+    const char *d = SDL_GetCurrentAudioDriver();
+    return d && !strcmp(d, name);
+}
+#endif
+
+static int device_samples(void)
+{
+#if defined(__linux__)
+    return driver_is("pulseaudio") ? 2048 : driver_is("pipewire") ? 512 : 1024;
+#else
+    return 512;
+#endif
+}
+
 static void SDLCALL on_sdl(void *user, SDL_AudioStream *s, int additional, int total)
 {
+#if defined(__linux__)
+    /* PipeWire calls from a thread of its own at the usual priority (SDL
+     * raises those of the other servers' itself) */
+    static _Thread_local bool raised;
+    if (!raised) {
+        raised = true;
+        if (driver_is("pipewire")) {
+            SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_TIME_CRITICAL);
+        }
+    }
+#endif
     static uint8_t buf[16384];      /* (scratch: the stream's one callback at a time) */
     /* the stream's frames, which a run's channels match only while it's live */
     const int frame_bytes = 2 * __atomic_load_n(&g_out.open_channels, __ATOMIC_RELAXED);
@@ -290,8 +341,17 @@ static void stream_close(void)
     g_sdl = NULL;
 }
 
+/* samples: the frames to ask the device for at a time, 0 its own choice.
+ * Returns the bytes it takes at a time as far as known now (apu_out_takes
+ * measures it). */
 int apu_out_open(int capacity_bytes, int samples, pthread_cond_t *wake)
 {
+#ifndef XBASED_UWP
+    const bool up = audio_up();
+#endif
+    if (!samples) {
+        samples = device_samples();
+    }
     g_out.buf = calloc(1, (size_t)capacity_bytes);
     g_out.cap = (uint32_t)capacity_bytes;
     g_out.samples = samples;
@@ -314,7 +374,7 @@ int apu_out_open(int capacity_bytes, int samples, pthread_cond_t *wake)
         /* the Xbox: XAudio2 (SDL's device never opens there, uwp_audio.c) */
         g_sdl = uwp_audio_open(&spec, samples, on_sdl, NULL);
 #else
-        if (audio_up()) {
+        if (up) {
             g_sdl = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, on_sdl, NULL);
         }
 #endif
@@ -367,6 +427,11 @@ int apu_out_open(int capacity_bytes, int samples, pthread_cond_t *wake)
                got.channels, got.freq);
 #endif
     }
+#if defined(__linux__)
+    if (g_sdl && driver_is("pulseaudio")) {
+        samples /= 4;
+    }
+#endif
     return samples * OUT_FRAME_BYTES;
 }
 
@@ -409,8 +474,9 @@ void apu_out_end(void)
     g_out.samples = 0;
     g_out.wake = NULL;
     g_out.callbacks = g_out.short_callbacks = 0;
-    g_out.asked_max = 0;
-    g_out.fed_callbacks = 0;
+    g_out.takes = g_out.took = g_out.times = 0;
+    g_out.took_us = 0;
+    g_out.measured = false;
     g_out.drain_stop = false;
     g_apu_out_channels = 2;
     memset(g_apu_frame6, 0, sizeof(g_apu_frame6));

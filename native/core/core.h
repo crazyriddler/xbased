@@ -63,6 +63,10 @@ void nc_core_stop(NcCore *c, const char *why);
  * keeps) stays for the next boot, which the app makes a relaunch's
  * (nc_core_set_relaunch); otherwise it is dropped. */
 void nc_core_end(NcCore *c, bool relaunch);
+/* nc_core_end leaves the title's translated code and its memory maps to a
+ * thread of its own: this waits for it, before anything of the next run
+ * starts (win_main.c game_run). */
+void nc_core_left_wait(void);
 /* The part nc_core_end is in (for the log when it doesn't finish), NULL
  * outside it */
 extern const char *volatile nc_core_end_step;

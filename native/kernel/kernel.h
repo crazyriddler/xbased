@@ -314,6 +314,9 @@ struct NcKernel {
     NcThread *yield_from, *yield_to;
     bool force_switch;         /* switch threads even though the IRQL is raised (ISR entry) */
     uint64_t interrupts;
+    /* The ISRs and the DPCs run, that count at the timers' last look and at
+     * the waits' timeouts' (nc_intr_first). */
+    uint32_t runs, runs_timers, runs_waits;
 
     /* The HLE GPU layer (native/hle), when present: NC_SYSOP_HOOK (its debug
      * probes), and work it queues for the end of a system op. */
@@ -341,9 +344,9 @@ bool nc_kernel_init(NcKernel *k, NcVm *vm);
  * stopped (its thread joined) and every device that calls into the kernel
  * stopped before (the GPU's flips, interrupts, DMA fences, keep callbacks).
  * nc_kernel_stop: the kernel's own threads (the clock, the drives' readers,
- * the closer, the partitions' scan) finish what they were given and are
- * joined, and the title's files are let go of (nc_io_stop): after it no
- * kernel code runs on any thread. Guest memory must still be there (a read
+ * the partitions' scan) finish what they were given and are joined, and the
+ * title's files are let go of (nc_io_stop): after it no kernel code runs on
+ * any thread but the closer's, still closing them (nc_io_closes_wait). Guest memory must still be there (a read
  * in flight lands in it).
  * nc_kernel_end: everything the run made is freed and every static of the
  * kernel's is back as a fresh process has it (the app's settings too:
@@ -598,6 +601,9 @@ bool nc_kernel_relaunch_take(uint8_t page[NC_LAUNCH_PAGE], bool *test_run);
  * or a hard disk partition ("\Device\Harddisk0\Partition2\xboxdash.xbe"); false
  * when it names neither. */
 bool nc_kernel_launch_xbe(const uint8_t page[NC_LAUNCH_PAGE], char *out, size_t n);
+/* The launch page's folder, the title's D: (its path up to the ';'): false when
+ * it names none. */
+bool nc_kernel_launch_dir(const uint8_t page[NC_LAUNCH_PAGE], char *out, size_t n);
 /* The dashboard, booted when a title asks for one of its pages (Xbox Live's
  * account sign-up, its network settings) or by itself (the app's Dashboard). */
 #define NC_DASHBOARD_PATH "\\Device\\Harddisk0\\Partition2\\xboxdash.xbe"
@@ -644,6 +650,10 @@ static inline uintptr_t nc_thread_token(void)
 #if defined(_WIN32) && defined(__x86_64__)
     uintptr_t teb;
     __asm__("movq %%gs:0x30, %0" : "=r"(teb));
+    return teb;
+#elif defined(_WIN32) && defined(__aarch64__)
+    uintptr_t teb;
+    __asm__("mov %0, x18" : "=r"(teb));
     return teb;
 #else
     return (uintptr_t)pthread_self();
@@ -697,6 +707,19 @@ int nc_x86mmio_site_state(uint32_t eip);
 /* Now as NT times: system time (FILETIME) and interrupt time (since boot), 100 ns. */
 uint64_t nc_ke_system_time(void);
 uint64_t nc_ke_interrupt_time(void);
+
+/* When an NT time (negative: from now; else the system's time) comes, in
+ * KeInterruptTime's terms, and when a wait or a timer for then ends, in
+ * nc_ke_now_ns's. The console's clock goes by ticks of 1 ms: a time from now
+ * counts from the last of them, and its clock interrupt looks at the timers
+ * due in a millisecond as that millisecond ends. So Sleep(16) takes 16 to 17
+ * ms, a loop of Sleep(1) goes round every other tick, a timer of 5 ms comes
+ * every 6 (measured on its kernel), and titles pace their frames and their
+ * music with them. */
+uint64_t nc_ke_due(int64_t nt);
+uint64_t nc_ke_due_ns(uint64_t due_100ns);
+/* The tick after now_ns (KeTickCount moves on). */
+uint64_t nc_ke_next_tick_ns(uint64_t now_ns);
 /* Memory kept across a quick reboot (MmPersistContiguousMemory, mm.c): at the
  * reboot the kept ranges, the saved display address and the RAM the title
  * left go into the process's memory for the next boot (the run's handoff);
@@ -785,8 +808,13 @@ void nc_io_raw_forget(void);
 #endif
 /* --- internal: each module's part of nc_kernel_stop / nc_kernel_end --- */
 /* io.c: the drives' readers finish their jobs, the title's files are let go
- * of, the closer and the partitions' scan stop; their threads joined. */
+ * of, the partitions' scan stops; their threads joined, but for the closer's,
+ * which goes by itself once the files are closed (nc_io_closes_wait). */
 void nc_io_stop(NcKernel *k);
+/* The app's, between runs: the files the last run's end left to the closer
+ * all closed and on the disk, ms at most (-1: however long). Before the next
+ * run and as xbased closes. */
+void nc_io_closes_wait(int ms);
 /* Each module's run state freed and back to a fresh process's. relaunch: the
  * run's handoff (the launch page, the kept memory, the RAM) stays. */
 void nc_io_end(void);
@@ -810,7 +838,8 @@ void nc_mm_handoff_drop(void);
  * names matched as FATX does): its host path in out; false when the path
  * isn't on a partition or names no file. */
 bool nc_io_host_file(const char *xbox_path, char *out, size_t n);
-/* \??\D:, the directory the title was launched from (its XBE's). */
+/* \??\D:, the directory the title was launched from: its launch path's, or its
+ * XBE's on the hard disk. The title's own start leaves it. */
 void nc_io_set_launch_dir(const char *dir);
 /* Console timing: reads take the console's drives' time, their thread waiting
  * (io.c): mode 0 off, 1 a quarter of it, 2 all of it (devtime=). */
@@ -860,6 +889,10 @@ void nc_intr_register(NcKernel *k);
 /* Delivers the highest-priority deliverable asserted line (readies the ISR
  * thread and asks for a switch). cpu_enabled: the running code has IF set. */
 bool nc_intr_dispatch(NcKernel *k, bool cpu_enabled);
+/* Whether an ISR or a DPC runs, or is to run, before any thread can. What
+ * only the time brings (a timer, a wait's timeout) waits for them, not for
+ * good: seen is runs at its last look (runs_timers, runs_waits). */
+bool nc_intr_first(const NcKernel *k, uint32_t seen);
 /* An ISR returned to the stub. */
 void nc_intr_return(NcKernel *k);
 

@@ -110,3 +110,8 @@ One entry per section version (tools/native/statelock.py).
 ## HNDL v1 (2026-12-13, after ac8d6a6856)
 
 - first version: the handle table past KERN's 16384 slots, which grows as it fills (Battlestar Galactica leaks an event per rumble, #717); written only when a slot of it is taken, so other states are as before and load in older cores (states from before it: none past KERN's slots)
+
+## ARC v2 (2026-12-24, after 41de894322)
+
+- NcIcCardState: Gundam Battle Operating Simulator's contactless card reader, and the card in its slot (v1 states: the reader as it is)
+- upgraded: v1..v1 states load

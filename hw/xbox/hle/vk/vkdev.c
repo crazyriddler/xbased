@@ -10,7 +10,7 @@
 #include "hw/xbox/hle/host.h"
 #include "hw/xbox/hle/vk/vkdev.h"
 #include "hw/xbox/hle/shader/glsl_compile.h"
-#include "hw/xbox/hle/vk/back.h"
+#include "hw/xbox/hle/vk/back_int.h"
 #include "hw/xbox/hle/vk/batch.h"
 #include "hw/xbox/hle/vk/compat.h"
 #include "hw/xbox/hle/vk/quirks.h"
@@ -92,6 +92,40 @@ void hle_vk_queue_lock(void)
 void hle_vk_queue_unlock(void)
 {
     hle_mutex_unlock(&g_queue_lock);
+}
+
+VkResult hle_vk_idle(uint64_t ns, const char *what)
+{
+    static VkSemaphore s_sem;           /* (a timeline's; both the lock's) */
+    static uint64_t s_at;
+    VkResult r = VK_SUCCESS;
+    hle_vk_queue_lock();
+    if (!s_sem) {
+        VkSemaphoreTypeCreateInfo ti = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+                                         .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE };
+        VkSemaphoreCreateInfo ci = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &ti };
+        r = g_hvk.t.vkCreateSemaphore(g_hvk.dev, &ci, NULL, &s_sem);
+    }
+    /* a mark behind all of it */
+    const uint64_t v = s_at + 1;
+    if (r == VK_SUCCESS) {
+        VkSemaphoreSubmitInfo sig = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = s_sem, .value = v,
+                                      .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT };
+        VkSubmitInfo2 si = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .signalSemaphoreInfoCount = 1,
+                             .pSignalSemaphoreInfos = &sig };
+        r = g_hvk.t.vkQueueSubmit2(g_hvk.queue, 1, &si, VK_NULL_HANDLE);
+    }
+    s_at = r == VK_SUCCESS ? v : s_at;
+    hle_vk_queue_unlock();
+    if (r == VK_SUCCESS) {
+        do {
+            r = hle_tl_sem_wait(s_sem, v, ns ? ns : 100000000ull);
+        } while (r == VK_TIMEOUT && !ns && !hle_vk_lost());
+    }
+    if (r != VK_TIMEOUT) {
+        hle_vk_check(r, what);
+    }
+    return r;
 }
 
 int64_t hle_vk_queue_wait_ns(void)
@@ -189,11 +223,21 @@ static bool caps_off(const char *name)
  * #745, #762). Another program's user turned this one extension off on an HD
  * 630 (101.2141) and the black screen was gone, four others changed nothing,
  * and a UHD 620's (101.2145) saw the same; ANGLE never uses it there. The
- * drivers before 2021, which don't have it, draw the games right (#714).
- * Crash Bandicoot: The Wrath of Cortex has black crates on an Iris Xe with
- * 101.6460 and none on a UHD of the same generation with 101.7092: used from
- * that one on. The vertex layout is then the pipeline's, as on AMD's older
- * GPUs, whose driver has no such extension.
+ * drivers before 2021, which don't have it, draw the games right (#714), and
+ * another program's black rectangles are there with 101.7092 as before. The
+ * vertex layout is then the pipeline's, as on AMD's older GPUs, whose driver
+ * has no such extension, and no pipeline is linked from libraries (gpl.c).
+ *
+ * Those two together with reads of a target inside its own pass (dynamic
+ * rendering's local read, feedback loops): along the edges of translucent
+ * triangles, runs of 2x2 blocks have the shader's colour as it is, not
+ * blended (white and black dashes in Crash Bandicoot: The Wrath of Cortex,
+ * GTA San Andreas, Spyro: A Hero's Tail, dots in OutRun 2; 101.7092 and
+ * 101.7095, UHD of the 12th and 13th generations, #899, #880). The versions
+ * that linked no pipeline drew them right there, as do whole pipelines on the
+ * drivers without local read (#333, #714), and another program with linked
+ * ones lost the same dashes as its in-pass reads went off. Neither is used:
+ * what reads its own target has a copy of it.
  *
  * VK_EXT_extended_dynamic_state: before 100.9684 the vertex strides set with
  * it are wrong (ANGLE's notes, anglebug.com/42266992).
@@ -205,7 +249,7 @@ static bool caps_off(const char *name)
  * pipeline they take 0.4 ms each from the second run on, 140 before.
  * vids_uncached: that one, the extension itself right. */
 typedef struct DriverBans {
-    bool vids, eds1, vids_uncached;
+    bool vids, eds1, vids_uncached, inpass;
 } DriverBans;
 
 static DriverBans driver_bans(const VkPhysicalDeviceProperties *p)
@@ -214,7 +258,7 @@ static DriverBans driver_bans(const VkPhysicalDeviceProperties *p)
 #ifdef _WIN32
     if (p->vendorID == 0x8086) {
         const uint32_t rel = p->driverVersion >> 14, build = p->driverVersion & 0x3FFFu;
-        b.vids = rel < 101 || (rel == 101 && build < 7092);
+        b.vids = b.inpass = true;
         b.eds1 = rel < 100 || (rel == 100 && build < 9684);
     }
     b.vids_uncached = p->vendorID == 0x1002;
@@ -227,6 +271,7 @@ static DriverBans driver_bans(const VkPhysicalDeviceProperties *p)
         b.vids = strstr(e, "vids") != NULL;
         b.eds1 = strstr(e, "eds1") != NULL;
         b.vids_uncached = strstr(e, "uncached") != NULL;
+        b.inpass = strstr(e, "inpass") != NULL;
     }
     return b;
 }
@@ -249,6 +294,7 @@ static void caps_override(HleCaps *c)
         { "eds1", offsetof(HleCaps, eds1) },         { "eds2", offsetof(HleCaps, eds2) },
         { "fbloop", offsetof(HleCaps, fbloop) },     { "lodbias", offsetof(HleCaps, lod_bias) },
         { "eds3", offsetof(HleCaps, eds3) },         { "gpl", offsetof(HleCaps, gpl) },
+        { "zinv", offsetof(HleCaps, zinv) },
     };
     for (char *save = NULL, *t = strtok_r(v, ", ", &save); t; t = strtok_r(NULL, ", ", &save)) {
         const char *name = *t == '-' ? t + 1 : t;
@@ -275,6 +321,46 @@ int hle_vk_memtype(uint32_t bits, VkMemoryPropertyFlags want,
         }
     }
     return -1;
+}
+
+/* debug: debug.xbased.vram=<MiB>, no more room in the GPU's memory once that
+ * much went to images (what they give back isn't counted) */
+static bool vram_full(VkDeviceSize size)
+{
+    static uint64_t s_taken;
+    char v[NC_PROP_VALUE_MAX] = "";
+    return hle_prop_get("debug.xbased.vram", v) > 0 && atoi(v) > 0 &&
+           __atomic_add_fetch(&s_taken, size, __ATOMIC_RELAXED) > (uint64_t)atoi(v) << 20;
+}
+
+bool hle_vk_image_memory(VkImage img, VkDeviceMemory *mem, const char *what)
+{
+    VkMemoryRequirements req;
+    g_hvk.t.vkGetImageMemoryRequirements(g_hvk.dev, img, &req);
+    const int own = hle_vk_memtype(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
+    const int sys = hle_vk_memtype(req.memoryTypeBits, 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    VkMemoryAllocateInfo mai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = req.size,
+                                 .memoryTypeIndex = (uint32_t)own };
+    VkResult r = own < 0 || vram_full(req.size) ? VK_ERROR_OUT_OF_DEVICE_MEMORY :
+                                                  g_hvk.t.vkAllocateMemory(g_hvk.dev, &mai, NULL, mem);
+    if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY && sys >= 0) {
+        HLE_RUN_STATIC(bool, s_told, 0);
+        if (own >= 0 && !__atomic_exchange_n(&s_told, true, __ATOMIC_RELAXED)) {
+            hle_log("xbased-hle-back", "the GPU's memory is full: what else it needs goes into the system's, "
+                    "slower (a lower scale needs less)");
+        }
+        mai.memoryTypeIndex = (uint32_t)sys;
+        r = g_hvk.t.vkAllocateMemory(g_hvk.dev, &mai, NULL, mem);
+    }
+    if (r == VK_SUCCESS) {
+        r = g_hvk.t.vkBindImageMemory(g_hvk.dev, img, *mem, 0);
+        if (r == VK_SUCCESS) {
+            return true;
+        }
+        g_hvk.t.vkFreeMemory(g_hvk.dev, *mem, NULL);
+    }
+    *mem = VK_NULL_HANDLE;
+    return hle_vk_check(r, what);
 }
 
 /* What the player is told when no GPU takes Vulkan: the games ran with
@@ -468,8 +554,11 @@ static int vk_init_one(void)
     bool e_eds3 = has_ext(ext, ne, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME);
     bool e_gpl = has_ext(ext, ne, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME) &&
                  has_ext(ext, ne, VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME);
-    bool e_lr = has_ext(ext, ne, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME);
-    bool e_fbl = has_ext(ext, ne, VK_EXT_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_EXTENSION_NAME);
+    bool e_lr = has_ext(ext, ne, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME) && !bans.inpass;
+    bool e_fbl = has_ext(ext, ne, VK_EXT_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_EXTENSION_NAME) && !bans.inpass;
+    if (bans.inpass) {
+        hle_log("xbased-hle-back", "vk: no reads of a target in its own pass with this driver");
+    }
     bool e_pd = has_ext(ext, ne, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
     /* Below 1.3 (vk/compat.c): what 1.2 and 1.3 made core, from extensions;
      * a 1.2 device has 1.2's in its core (the structs are core 1.2's then) */
@@ -650,6 +739,14 @@ static int vk_init_one(void)
     need(c, q.features.largePoints, "largePoints");
 #endif
     c->depth_clamp = q.features.depthClamp;
+    /* NVIDIA's and AMD's GPUs, measured with their own drivers. Qualcomm's
+     * driver, MoltenVK and Mesa's Intel one are known to get such a viewport
+     * wrong, and D3D12 under Dozen has it as an option. */
+    c->zinv = p12.driverID == VK_DRIVER_ID_NVIDIA_PROPRIETARY ||
+              p12.driverID == VK_DRIVER_ID_MESA_NVK ||
+              p12.driverID == VK_DRIVER_ID_AMD_PROPRIETARY ||
+              p12.driverID == VK_DRIVER_ID_AMD_OPEN_SOURCE ||
+              p12.driverID == VK_DRIVER_ID_MESA_RADV;
     need(c, ok_tl, "timelineSemaphore");
     /* the bindless set: its arrays indexed nonuniformEXT, written while bound */
     c->bindless = ok_rda && ok_pb && ok_uab && ok_nui &&

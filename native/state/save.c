@@ -339,9 +339,12 @@ const char *nc_state_save_begin(const char *path)
 static const char *identity_check(const NcStateInfo *info, const NcStateInfo *want)
 {
     static char why[256];
-    if (info->title_id != want->title_id || memcmp(info->xbe_sha1, want->xbe_sha1, sizeof(want->xbe_sha1)) != 0) {
+    if (info->title_id != want->title_id) {
         snprintf(why, sizeof(why), "the state is of another game (%08x, this is %08x)", info->title_id, want->title_id);
         return why;
+    }
+    if (memcmp(info->xbe_sha1, want->xbe_sha1, sizeof(want->xbe_sha1)) != 0) {
+        return "the state was made with another version of this game";
     }
     if (!disc_is(info, want)) {
         return "the state was made with another copy of this game's disc";

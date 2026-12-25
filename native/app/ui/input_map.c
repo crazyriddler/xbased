@@ -19,8 +19,15 @@ static const char *const k_label[IM_INPUTS] = {
     "Right stick (click)", "D-pad up", "D-pad down", "D-pad left", "D-pad right", "Left stick up", "Left stick down",
     "Left stick left", "Left stick right", "Right stick up", "Right stick down", "Right stick left",
     "Right stick right", "Pressure modifier"};
-/* the keyboard's defaults (player 1) */
+/* the keyboard's defaults (player 1): the sticks under the left hand (WASD,
+ * TFGH), the face buttons where they are on the controller under the right one
+ * (IJKL) and the triggers above them, all of them at hand at once (#893) */
 static const SDL_Keycode k_kb_def[IM_INPUTS] = {
+    SDLK_K, SDLK_L, SDLK_J, SDLK_I, SDLK_E, SDLK_Q, SDLK_U, SDLK_O, SDLK_RETURN, SDLK_BACKSPACE, SDLK_LSHIFT, SDLK_SPACE,
+    SDLK_UP, SDLK_DOWN, SDLK_LEFT, SDLK_RIGHT, SDLK_W, SDLK_S, SDLK_A, SDLK_D, SDLK_T, SDLK_G, SDLK_F, SDLK_H,
+    SDLK_UNKNOWN};
+/* and until 1.4.7 (im_keys_migrate) */
+static const SDL_Keycode k_kb_147[IM_INPUTS] = {
     SDLK_SPACE, SDLK_LSHIFT, SDLK_Q, SDLK_E, SDLK_C, SDLK_Z, SDLK_1, SDLK_3, SDLK_RETURN, SDLK_BACKSPACE, SDLK_F, SDLK_H,
     SDLK_UP, SDLK_DOWN, SDLK_LEFT, SDLK_RIGHT, SDLK_W, SDLK_S, SDLK_A, SDLK_D, SDLK_I, SDLK_K, SDLK_J, SDLK_L,
     SDLK_UNKNOWN};
@@ -327,6 +334,33 @@ void im_cycle_mode(Config *c, const Config *shown, int player, int input, int de
     } else {
         cfg_set(c, k, k_mode_name[m]);
     }
+}
+
+bool im_keys_migrate(Config *c, const Config *base)
+{
+    bool any = false, own = false;
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < IM_INPUTS; i++) {
+            char k[48];
+            map_key(0, i, k, sizeof(k));
+            const char *v = cfg_get(c, k);
+            SDL_Keycode key = k_kb_147[i];
+            int pad = k_pad_def[i], pad2 = 0;
+            if (v) {
+                parse_value2(v, &key, &pad, &pad2);
+            }
+            if (!pass) {
+                any |= v != NULL;
+                own |= key != k_kb_147[i];
+            } else if (own ? !v && key && !(base && cfg_get(base, k)) : v != NULL) {
+                store2(c, 0, i, own ? key : k_kb_def[i], pad, pad2);
+            }
+        }
+        if (!any) {
+            break;
+        }
+    }
+    return any;
 }
 
 void im_clear_map(Config *c, int player)
@@ -1682,6 +1716,7 @@ void im_resolve(ImMap *m, const Config *global, const Config *game)
         const char *pv = cfg_get(global, k);
         m->hk_pad[h] = hkpad_code(pv ? pv : k_hkp_def[h]);
     }
+    m->ff_speed = (unsigned)SDL_clamp(cfg_int(global, "ff.speed", IM_FF_SPEED), 2, 16);
     for (int s = 0; s < 2; s++) {
         const char *v = im_stick_value(game, global, s, IM_SK_DEADZONE);
         m->deadzone[s] = (v ? atoi(v) : 5) / 100.0f;

@@ -324,7 +324,7 @@ static bool commit(NcKernel *k, uint32_t va, uint32_t size, bool zero)
         }
         /* Largest contiguous physical piece we can get for this run. */
         uint32_t piece = run, pa = UINT32_MAX;
-#if defined(__aarch64__)
+#ifdef NC_VM_GROUPS
         if (g_nc_grp > 1) {
             /* (host pages larger than the guest's: placed to keep them whole, vm.c) */
             pa = nc_vm_alloc_phys_va(k->vm, p, run, &piece);
@@ -1074,6 +1074,7 @@ static void contig_free(NcKernel *k, uint32_t va, uint32_t ra)
 {
     Contig *c = contig_at(va);
     if (c) {
+        nc_mm_keep_drop(va);            /* freed, its pages are kept no more */
         code_gone(k, va, c->size + c->slack);
         /* a block in the slack of the one below it: its pages back in that
          * slack (still claimed, slack_window), else free */
@@ -1244,7 +1245,16 @@ static uint64_t MmNothing(NcKernel *k, NcFrame *f, const uint32_t *a)
  * afresh for the next XBE: at the reboot the kept ranges are copied out (the
  * HLE GPU's images over them written back first) and handed to the next
  * boot (g_kept_hand), which puts them back, allocated, before the title
- * loads: where they were, but for the saved display (kept_low). */
+ * loads: where they were, but for the saved display (kept_low).
+ *
+ * A block that is freed is kept no more (contig_free): the console's mark is
+ * a bit in the page's own entry, which the free list writes over. A title
+ * that leaves by itself calls PersistDisplay and then XLaunchNewImage, which
+ * calls it again: the first block freed, a second one kept. Where that one
+ * got another place, the first one's mark went on, and its 1204 KiB came
+ * back allocated at every relaunch from then on, no one's: Splinter Cell
+ * Pandora Tomorrow, played on from level to level, ran out of RAM in
+ * Jerusalem (#631). */
 #define MAX_KEPT   8
 
 typedef struct KeptRange {

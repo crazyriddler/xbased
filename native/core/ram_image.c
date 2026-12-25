@@ -3,6 +3,7 @@
  */
 #include "native/core/ram_image.h"
 #include "native/core/nc.h"
+#include "native/core/xdvdfs.h"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -110,6 +111,7 @@ typedef struct Load {
 static void *load_thread(void *arg)
 {
     Load *l = arg;
+    nc_disc_run_thread();
     void *own = l->src->begin ? l->src->begin(l->fd) : NULL;
     for (;;) {
         const size_t i = __atomic_fetch_add(&l->next, 1, __ATOMIC_RELAXED);
@@ -117,7 +119,12 @@ static void *load_thread(void *arg)
             break;
         }
         const Piece *p = &l->pieces[i];
-        if (!l->src->read(own, l->fd, p->to, p->len, p->off)) {
+        const bool ok = !nc_disc_over() && l->src->read(own, l->fd, p->to, p->len, p->off);
+        if (!ok && nc_disc_over()) {
+            __atomic_store_n(&l->failed, true, __ATOMIC_RELAXED);
+            break;
+        }
+        if (!ok) {
             nc_log("xbased-native", "disc: reading it into memory failed at +0x%llx: read from the disc",
                    (unsigned long long)p->off);
             __atomic_store_n(&l->failed, true, __ATOMIC_RELAXED);

@@ -14,6 +14,7 @@
 #include "native/core/xdvdfs.h"
 #include "native/dev/dev.h"
 #include "native/kernel/save_mac.h"
+#include "native/kernel/save_sig.h"
 #include "native/kernel/xc_crypto.h"
 #include "native/net/net.h"
 
@@ -554,6 +555,16 @@ static bool title_no_widescreen(uint32_t title_id)
     return title_id == 0x56550041u;     /* Crash Tag Team Racing */
 }
 
+/* Titles whose disc, for North America and Europe both, has German and
+ * Italian on a PAL console only: they choose the languages by the video's
+ * standard and not by the region, and played in English (#892). Both take
+ * the PAL-60 flag, so they run at 60 Hz there too. */
+static bool title_pal_language(uint32_t title_id, uint32_t lang)
+{
+    return (lang == 3 || lang == 6) && (title_id == 0x55530019u ||  /* Splinter Cell: Pandora Tomorrow */
+                                        title_id == 0x5553003Bu);   /* Prince of Persia: Warrior Within */
+}
+
 static uint8_t *eeprom(NcKernel *k)
 {
     if (!g_eeprom_ready) {
@@ -607,7 +618,8 @@ static uint8_t *eeprom(NcKernel *k)
          *   elsewhere only, so French played in English (#788). PAL video
          *   as well, as a European console's, had the games without a
          *   60 Hz mode of their own at 50 (TOCA Race Driver 3), where they
-         *   ran at 60 before. */
+         *   ran at 60 before, and hides 480p and 720p from all of them:
+         *   only for the two that need it (title_pal_language). */
         const uint32_t lang = g_language ? (uint32_t)g_language : nc_rd32(g_eeprom + 0x90);
         bool video_stays = false;
         if (k->game_region == 1 && (k->game_regions & 2) && (lang == 2 || lang == 7 || lang == 8)) {
@@ -616,7 +628,7 @@ static uint8_t *eeprom(NcKernel *k)
             nc_log("xbased-native", "ex: a disc for several regions, the language %u's: Japan", lang);
         } else if (k->game_region == 1 && (k->game_regions & 4) && ((lang >= 3 && lang <= 6) || lang == 9)) {
             k->game_region = 4;
-            video_stays = true;
+            video_stays = !title_pal_language(k->title_id, lang);
             nc_log("xbased-native", "ex: a disc for several regions, the language %u's: Europe", lang);
         }
         const bool pal = k->game_region == 4 && !video_stays;
@@ -795,13 +807,13 @@ static uint64_t XeLoadSection(NcKernel *k, NcFrame *f, const uint32_t *a)
     memset(dst, 0, vsize);
     const uint32_t n = rsize < vsize ? rsize : vsize;
     uint8_t *to = dst;
-#if defined(__aarch64__)
+#ifdef NC_VM_GROUPS
     if (g_nc_grp > 1 && n && !(to = malloc(n))) {
         return NC_STATUS_NO_MEMORY;     /* (large host pages: read here, copied in, xbe_load.c xbe_read) */
     }
 #endif
     const bool ok = k->xbe_fd >= 0 ? nc_xbe_host_read(k->xbe_fd, raw, to, n) : nc_disc_read(k->disc, k->xbe_file, raw, to, n);
-#if defined(__aarch64__)
+#ifdef NC_VM_GROUPS
     if (to != dst) {
         if (ok) {
             memcpy(dst, to, n);
@@ -1285,6 +1297,23 @@ bool nc_kernel_launch_xbe(const uint8_t page[NC_LAUNCH_PAGE], char *out, size_t 
     return m > dev + 1;
 }
 
+/* The console's kernel makes D: of the launch path up to its ';' before the
+ * title starts, whose own D: (the disc's root, XAPI's start code) then finds the
+ * name taken. A disc with several games starts each of them so in its own folder
+ * ("\Device\CdRom0\TW;default.xbe"): with D: the disc's root they found none of
+ * their files, and stopped at a black screen or an error (#472, #885). */
+bool nc_kernel_launch_dir(const uint8_t page[NC_LAUNCH_PAGE], char *out, size_t n)
+{
+    char xbe[LAUNCH_PATH_LEN];
+    const char *p = (const char *)page + LAUNCH_PATH_OFF, *end = memchr(p, ';', LAUNCH_PATH_LEN);
+    if (!end || (size_t)(end - p) >= n || !nc_kernel_launch_xbe(page, xbe, sizeof(xbe))) {
+        return false;
+    }
+    memcpy(out, p, (size_t)(end - p));
+    out[end - p] = 0;
+    return true;
+}
+
 /* LaunchDataType LDT_LAUNCH_DASHBOARD: LaunchData (+0x400) is LD_LAUNCH_DASHBOARD
  * { dwReason, dwContext, dwParameter1, dwParameter2 }; reason 0 is the main menu. */
 #define LDT_LAUNCH_DASHBOARD 1
@@ -1317,13 +1346,18 @@ static bool dashboard_page(uint8_t *page, char *xbe, size_t n)
  * from one of its games, reads Z:\mat3savesoft.dat (not there on a first
  * boot) and copies from a null pointer: an unhandled access violation on its
  * Loading screen (#476; xemu, on the console's kernel, hangs there now and
- * then). For them a boot from the disc gets the dashboard's page
- * (LDT_FROM_DASHBOARD, context 0), which they take as the plain boot it is. */
+ * then). Ed, Edd n Eddy: The Mis-Edventures takes it for a demo disc's
+ * launcher starting it, a 0 too: it looks for its files in the folder that
+ * launcher would have named ("engine.ini", no drive), finds none and leaves
+ * for the dashboard (#539). For them a boot from the disc gets the
+ * dashboard's page (LDT_FROM_DASHBOARD, context 0), which they take as the
+ * plain boot it is. */
 #define LDT_FROM_DASHBOARD 2
 
 static bool title_disc_boot_page(uint32_t title_id)
 {
-    return title_id == 0x4D57002Du;     /* Midway Arcade Treasures 3 */
+    return title_id == 0x4D57002Du      /* Midway Arcade Treasures 3 */
+        || title_id == 0x4D570032u;     /* Ed, Edd n Eddy: The Mis-Edventures */
 }
 
 void nc_kernel_disc_boot_page(NcKernel *k)
@@ -1597,6 +1631,16 @@ static uint32_t data_va(NcKernel *k, const char *name)
     return 0;
 }
 
+/* n bytes (whole words) of the certificate, zeros where it isn't in the
+ * headers that were loaded (an early one is shorter). */
+static void cert_read(NcKernel *k, uint32_t va, void *out, uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i += 4) {
+        const uint32_t w = nc_vm_phys(k->vm, va + i + 3) != UINT32_MAX ? nc_vm_rd32(k->vm, va + i) : 0;
+        memcpy((uint8_t *)out + i, &w, 4);
+    }
+}
+
 void nc_kernel_title_loaded(NcKernel *k, const NcDisc *disc, const NcDiscFile *xbe, int xbe_fd, uint32_t xbe_base,
                             uint32_t image_size)
 {
@@ -1625,10 +1669,7 @@ void nc_kernel_title_loaded(NcKernel *k, const NcDisc *disc, const NcDiscFile *x
     const uint32_t lan_va = data_va(k, "XboxLANKey");
     if (lan_va && cert_ok && nc_vm_phys(k->vm, cert + 0xBF) != UINT32_MAX) {
         uint8_t lan[16], d[20];
-        for (unsigned i = 0; i < sizeof(lan); i += 4) {
-            const uint32_t w = nc_vm_rd32(k->vm, cert + 0xB0 + i);
-            memcpy(lan + i, &w, 4);
-        }
+        cert_read(k, cert + 0xB0, lan, sizeof(lan));
         mid_hmac(k_cert_key, lan, sizeof(lan), d);
         memcpy(nc_vm_host(k->vm, lan_va), d, 16);
     }
@@ -1646,8 +1687,9 @@ void nc_kernel_title_loaded(NcKernel *k, const NcDisc *disc, const NcDiscFile *x
     }
     /* An XBE on the hard disk: D: is the folder it was launched from, as the
      * launch path's directory part becomes D: on the Xbox (the dashboard's:
-     * C:'s root). A disc's stays the disc's root, and so does a title
-     * update's (E:\TDATA\<title>\$u, booted for the disc's XBE). */
+     * C:'s root; a relaunch's launch page tells it, core.c). A disc's stays
+     * the disc's root, and so does a title update's (E:\TDATA\<title>\$u,
+     * booted for the disc's XBE). */
     if (xbe_fd >= 0 && !strstr(path, "\\$u\\")) {
         char dir[sizeof(k->image_path)];
         snprintf(dir, sizeof(dir), "%s", path);
@@ -1658,6 +1700,18 @@ void nc_kernel_title_loaded(NcKernel *k, const NcDisc *disc, const NcDiscFile *x
         }
     }
     nc_kernel_set_hd_key(k);
+
+    /* its saves of another console: the certificate's signature key at 0xC0
+     * and the alternate titles' IDs at 0x5C and keys at 0xD0 */
+    const uint32_t hd_va = data_va(k, "XboxHDKey");
+    if (hd_va && cert_ok) {
+        uint32_t alt_ids[16];
+        uint8_t sig_key[16], alt_keys[16][16];
+        cert_read(k, cert + 0xC0, sig_key, sizeof(sig_key));
+        cert_read(k, cert + 0x5C, alt_ids, sizeof(alt_ids));
+        cert_read(k, cert + 0xD0, alt_keys, sizeof(alt_keys));
+        nc_save_sig_title(nc_io_hdd_root(), k->title_id, sig_key, alt_ids, alt_keys, nc_vm_host(k->vm, hd_va));
+    }
 }
 
 void nc_kernel_set_hd_key(NcKernel *k)

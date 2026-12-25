@@ -519,7 +519,25 @@ static bool menu_button(const char *name)
             return true;
         }
     }
-    return false;
+    /* "type <text>", "key <SDL's name>": a keyboard's (a text field's) */
+    static char typed[256];
+    const bool type = !strncmp(name, "type ", 5), key = !strncmp(name, "key ", 4);
+    if (type) {
+        snprintf(typed, sizeof(typed), "%s", name + 5);
+        SDL_Event e = {0};
+        e.type = SDL_EVENT_TEXT_INPUT;
+        e.text.text = typed;
+        SDL_PushEvent(&e);
+    }
+    for (int up = 0; key && up < 2; up++) {
+        SDL_Event e = {0};
+        e.type = up ? SDL_EVENT_KEY_UP : SDL_EVENT_KEY_DOWN;
+        e.key.key = SDL_GetKeyFromName(name + 4);
+        e.key.scancode = SDL_GetScancodeFromKey(e.key.key, NULL);
+        e.key.down = !up;
+        SDL_PushEvent(&e);
+    }
+    return type || key;
 }
 
 void nc_devctl_idle(void)

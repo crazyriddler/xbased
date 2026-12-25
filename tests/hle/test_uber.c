@@ -50,19 +50,30 @@ static void test_text(void)
     HT_CHECK(strstr(buf, "in vec4 vin") == NULL && strstr(buf, "uvec4 mvp[4];") != NULL);
     HT_CHECK(strstr(buf, "uintBitsToFloat(pc.mvp[2]).y") != NULL && strstr(buf, "uint p = pc.mvp[b >> 2]") != NULL);
     dump("uber_pull.vert");
-    static const unsigned k_depth[2] = { 0, 3 };
-    static const char *const k_names[2][2] = { { "uber0b.frag", "uber0.frag" }, { "uber3b.frag", "uber3.frag" } };
-    for (unsigned d = 0; d < 2; d++) {
-        for (unsigned f = 0; f < 2; f++) {
-            n = hle_uber_fs_glsl(buf, sizeof(buf), 3, k_depth[d], f != 0);
+    /* the depths upside down where the draw's word has it (ff.h HLE_ZCLIP_INV_GLSL) */
+    HT_CHECK(strstr(buf, "pc.mvp[1]") == NULL);
+    g_hle_glsl_zinv = true;
+    HT_CHECK(hle_uber_vs_glsl(buf, sizeof(buf), 2, true) > 0);
+    HT_CHECK(strstr(buf, "if (uintBitsToFloat(pc.mvp[1]).w != 0.0)") != NULL);
+    dump("uber_pull_zinv.vert");
+    HT_CHECK(hle_uber_vs_glsl(buf, sizeof(buf), 2, false) > 0);
+    HT_CHECK(strstr(buf, "zC = (1.0 - zN) * w;") != NULL);
+    dump("uber_zinv.vert");
+    g_hle_glsl_zinv = false;
+    for (unsigned d = 0; d < HLE_UBER_DEPTHS; d++) {
+        for (unsigned f = 0; f < HLE_UBER_FORMS; f++) {
+            n = hle_uber_fs_glsl(buf, sizeof(buf), 3, d, f);
             HT_CHECK(n > 0 && n == strlen(buf));
-            HT_CHECK((strstr(buf, "gl_FragDepth") != NULL) == (k_depth[d] != 0));
-            HT_CHECK(strstr(buf, f ? "#define UB_FULL 1" : "#define UB_FULL 0") != NULL);
+            HT_CHECK((strstr(buf, "gl_FragDepth") != NULL) == (d != HLE_UBER_Z));
+            HT_CHECK(strstr(buf, f & HLE_UBER_FULL ? "#define UB_FULL 1" : "#define UB_FULL 0") != NULL);
+            HT_CHECK(strstr(buf, f & HLE_UBER_2D ? "#define UB_2D 1" : "#define UB_2D 0") != NULL);
             HT_CHECK(strstr(buf, "/ 127.0") != NULL);       /* psh.c's signed bytes */
-            dump(k_names[d][f]);
+            char name[32];
+            snprintf(name, sizeof(name), "uber_z%u_f%u.frag", d, f);
+            dump(name);
         }
     }
-    HT_EQ_INT(hle_uber_fs_glsl(buf, 64, 3, 0, true), 0);
+    HT_EQ_INT(hle_uber_fs_glsl(buf, 64, 3, HLE_UBER_Z, HLE_UBER_FULL), 0);
 }
 
 static void test_ff(void)
@@ -169,13 +180,23 @@ static void test_keys(void)
     hle_uber_keys(&vk, &pk, 7, cfg);
     HT_EQ_U32(cfg[53], 2);
     pk.dither = 0;
-    HT_EQ_INT(hle_uber_fs_depth(&pk), 0);
+    HT_EQ_INT(hle_uber_fs_depth(&pk), HLE_UBER_Z);
     pk.wbuf = 1;
-    HT_EQ_INT(hle_uber_fs_depth(&pk), 3);
+    HT_EQ_INT(hle_uber_fs_depth(&pk), HLE_UBER_WBUF);
     pk.wbuf = 0;
     pk.vol |= HLE_PSH_ZCUT;
-    HT_EQ_INT(hle_uber_fs_depth(&pk), 1);
+    HT_EQ_INT(hle_uber_fs_depth(&pk), HLE_UBER_ZCUT);
     HT_CHECK(hle_uber_ps_ok(&pk));
+    /* a 2D draw's form and word; a point sprite has none of it */
+    HT_EQ_INT(hle_uber_fs_form(&pk), 0);
+    pk.two_d = 1 | HLE_2D_MIX(1, 5);
+    pk.sblend = 5;
+    hle_uber_keys(&vk, &pk, 7, cfg);
+    HT_EQ_U32(cfg[53], 5 << 8 | (1u | HLE_2D_MIX(1, 5)) << 16);
+    HT_EQ_INT(hle_uber_fs_form(&pk), HLE_UBER_2D);
+    HT_CHECK(hle_uber_ps_ok(&pk));
+    pk.point_sprite = 1;
+    HT_EQ_INT(hle_uber_fs_form(&pk), HLE_UBER_PSPRITE);
 }
 
 static void test_gates(void)

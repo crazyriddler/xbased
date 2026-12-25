@@ -94,6 +94,7 @@ static struct {
     uint64_t reaped;                            /* the completed value vis_reap last read up to */
     uint32_t blk_first, blk_n;                  /* the slots the open recording reset at its start */
     uint64_t ring_lost;                         /* parts not counted */
+    uint32_t late;                              /* queries waited for (vis_count) */
     bool active;                                /* a test is open */
     int32_t in_pass;                            /* its query in the open pass, -1 none */
     uint32_t parts[VIS_MAX_PARTS], nparts;
@@ -293,6 +294,29 @@ static void vis_stamp(uint64_t value)
     }
 }
 
+/* A query's count, its submission done. That it is done may be known a
+ * moment before its queries are there (MoltenVK: the timeline is signalled
+ * as the command buffer ends, its queries come in what Metal calls after
+ * it): asked again then, waiting. Counted 0 for that, Far Cry Instincts left
+ * its sea's reflection undrawn for a frame, now and then (#840). */
+static uint64_t vis_count(uint32_t slot)
+{
+    uint64_t n = 0;
+    VkResult r = T.vkGetQueryPoolResults(g_hvk.dev, g_vis.pool, slot, 1, sizeof(n), &n, sizeof(n),
+                                         VK_QUERY_RESULT_64_BIT);
+    if (r == VK_NOT_READY) {
+        if (!(g_vis.late & (g_vis.late - 1))) {
+            hle_log("xbased-hle-back", "vis: a query not there yet, its submission done: waited for (%u before)",
+                    g_vis.late);
+        }
+        g_vis.late++;
+        n = 0;
+        r = T.vkGetQueryPoolResults(g_hvk.dev, g_vis.pool, slot, 1, sizeof(n), &n, sizeof(n),
+                                    VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+    }
+    return r == VK_SUCCESS ? n : 0;
+}
+
 static void vis_reap(uint64_t completed)
 {
     uint32_t j = 0;
@@ -304,11 +328,7 @@ static void vis_reap(uint64_t completed)
         }
         uint64_t sum = 0;
         for (uint32_t k = 0; k < p->nparts; k++) {
-            uint64_t n = 0;
-            if (T.vkGetQueryPoolResults(g_hvk.dev, g_vis.pool, p->parts[k], 1, sizeof(n), &n,
-                                        sizeof(n), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
-                sum += n;
-            }
+            sum += vis_count(p->parts[k]);
         }
         uint32_t count = (uint32_t)(sum / p->div);
         {   /* debug: XBASED_HLE_VISALL=1 (or debug.xbased.visall=1, live)
@@ -984,11 +1004,8 @@ static void flush_idle(void)
         hle_surf_rec_end();
     }
     uint32_t pa = hle_hitch_enter(HLE_ACT_GPU);
-    hle_vk_queue_lock();
-    const VkResult r = T.vkQueueWaitIdle(g_hvk.queue);
-    hle_vk_queue_unlock();
+    hle_vk_idle(0, "the queue's end (flush)");
     hle_hitch_leave(pa);
-    hle_vk_check(r, "vkQueueWaitIdle");
 }
 
 uint32_t g_hle_rscale = 1;
@@ -1868,21 +1885,15 @@ static void cmd_overlay(const HleCmdOverlay *c)
             .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                      VK_IMAGE_USAGE_SAMPLED_BIT,
             .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED };
-        VkMemoryRequirements req;
-        if (T.vkCreateImage(g_hvk.dev, &ici, NULL, &g_ovl_img.img) != VK_SUCCESS) {
+        if (!hle_vk_check(T.vkCreateImage(g_hvk.dev, &ici, NULL, &g_ovl_img.img), "vkCreateImage (overlay)")) {
             g_ovl_img.img = VK_NULL_HANDLE;
             return;
         }
-        T.vkGetImageMemoryRequirements(g_hvk.dev, g_ovl_img.img, &req);
-        int mt = hle_vk_memtype(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
-        VkMemoryAllocateInfo mai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-                                     .allocationSize = req.size, .memoryTypeIndex = (uint32_t)mt };
-        if (mt < 0 || T.vkAllocateMemory(g_hvk.dev, &mai, NULL, &g_ovl_img.mem) != VK_SUCCESS) {
+        if (!hle_vk_image_memory(g_ovl_img.img, &g_ovl_img.mem, "memory (overlay)")) {
             T.vkDestroyImage(g_hvk.dev, g_ovl_img.img, NULL);
             g_ovl_img.img = VK_NULL_HANDLE;
             return;
         }
-        T.vkBindImageMemory(g_hvk.dev, g_ovl_img.img, g_ovl_img.mem, 0);
         VkImageViewCreateInfo vci = {
             .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = g_ovl_img.img,
             .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = VK_FORMAT_B8G8R8A8_UNORM,
@@ -2115,7 +2126,7 @@ static void cmd_swap_present(const HleCmdSwap *c)
     }
     s_written_ns = now;
     HleVkSurf *src = hle_surf_get(c->surf);
-    int slot = hle_disp_begin_write(c->swap_id, c->value);
+    int slot = hle_disp_begin_write(c->swap_id, c->value, c->movie);
     if (c->black) {
         /* the TV encoder's output blanked (AV_OPTION_BLANK_SCREEN): black,
          * whatever the frame holds */
@@ -2638,8 +2649,10 @@ static void cmd_zwrite(const HleCmdZWrite *c)
     hle_surf_written(d);
     HLE_RUN_STATIC(unsigned, s_logged, 0)
     if (!s_logged++) {
-        hle_log("xbased-hle-back", "zwrite: colour surface %u's words as depth surface %u's %s "
-                "(first logged)", c->src, c->dst, c->stencil ? "stencil" : "depth");
+        hle_log("xbased-hle-back", "zwrite: colour surface %u's words (%ux%u at %ux) as depth surface %u's "
+                "%s (%ux%u at %ux; first logged)", c->src, s->w / MAX(s->scale, 1u), s->h / MAX(s->scale, 1u),
+                s->scale, c->dst, c->stencil ? "stencil" : "depth", d->w / MAX(d->scale, 1u),
+                d->h / MAX(d->scale, 1u), d->scale);
     }
 }
 
@@ -2751,6 +2764,15 @@ static void dispatch(const HleCmdHdr *h)
             zds->local_read = true;
             close_pass_why(PE_LREAD);
         }
+        /* stages reading the depth buffer the draw is tested against: a copy
+         * of it, made outside the pass */
+        const unsigned zsnap = hle_draw_zsnap_needed(p, g_back.ds);
+        if (zsnap > 1 || (zsnap && g_back.pend_clear)) {
+            close_pass_why(PE_COPY);
+            hle_draw_zsnap(cb_get(), hle_surf_get(g_back.ds));
+        } else if (zsnap) {
+            hle_draw_zsnap(NULL, hle_surf_get(g_back.ds));
+        }
         if (hle_draw_tex_needs_prep(p, g_back.rt)) {
             close_pass_why(PE_PREP);             /* sampled render targets change layout */
             VkCommandBuffer pcb = cb_get();
@@ -2808,6 +2830,9 @@ static void dispatch(const HleCmdHdr *h)
         }
         if (snap) {
             hle_draw_snap_end();
+        }
+        if (zsnap) {
+            hle_draw_zsnap_end();
         }
         if (loop) {
             hle_draw_loop_end();
@@ -3095,6 +3120,7 @@ int hle_back_start(void)
     g_back.title_on = true;
     hle_quirks_title();
     hle_disp_gamma_reset();             /* (the last run's ramp) */
+    hle_draw_left_wait();
     hle_draw_title();
     /* before the decoder and the game: the pipeline table is this thread's
      * until then */
