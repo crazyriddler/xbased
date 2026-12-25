@@ -2441,6 +2441,12 @@ static uint32_t sampler_index(const uint32_t *tss, uint32_t lod_down, bool d16, 
     }
     bool lin_mag = (tss[TSS_MAGFILTER] & 7) >= 2, lin_min = (tss[TSS_MINFILTER] & 7) >= 2;
     uint32_t mip = tss[TSS_MIPFILTER] & 7;
+    /* With filtering forced up (anisotropic on), a point mip filter blends its levels too: the hard bands where one
+     * level gives way to the next on floors and walls go (trilinear); nearest-filtered textures keep their look.
+     * Anisotropic off (the vanilla picture) leaves it as the game set it. */
+    if (mip == 1 && lin_min && forced >= 2) {
+        mip = 2;
+    }
     /* MAXMIPLEVEL is the most detailed level used (the base level: mip
      * chains are built by sampling level n-1 into level n with mipmapping
      * off); the LOD bias is a float. */
