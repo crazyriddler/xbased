@@ -129,7 +129,8 @@ static void disc_container(uint64_t *size, uint32_t *hash)
 }
 
 /* A state's disc is this one: as the image, or as the file a state from
- * before took (the same for a plain image) */
+ * before took (the same for a plain image), or another dump of the same game
+ * (the same title and program) */
 static bool disc_is(const NcStateInfo *info, const NcStateInfo *want)
 {
     if (info->disc_size == want->disc_size && info->disc_hash == want->disc_hash) {
@@ -138,7 +139,14 @@ static bool disc_is(const NcStateInfo *info, const NcStateInfo *want)
     uint64_t size;
     uint32_t hash;
     disc_container(&size, &hash);
-    return info->disc_size == size && info->disc_hash == hash;
+    if (info->disc_size == size && info->disc_hash == hash) {
+        return true;
+    }
+    /* another dump of the same game (another rip, the ISO beside the CCI: their volume descriptors differ in date and
+     * layout): the same title with the same program (its XBE's checksum and size) is the same game; the guest reaches
+     * its files by name. */
+    return info->title_id && info->title_id == want->title_id &&
+           memcmp(info->xbe_sha1, want->xbe_sha1, sizeof(want->xbe_sha1)) == 0;
 }
 
 /* What identifies the running title: its XBE (the first 4 KiB of its file
