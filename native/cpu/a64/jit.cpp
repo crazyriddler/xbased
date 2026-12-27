@@ -1522,6 +1522,14 @@ extern "C" void nc_cpu_grp_slow(NcCpu *cpu, uintptr_t host_pc)
         nc_log("xbased-native", "cpu: the block at %08x made again with its accesses through the window "
                "(the host made 64; first 8 logged)", b->eip);
     }
+    if (b->variant) {
+        /* made for another x87 precision or rounding: the eip's block jumps
+         * to it, dead or not, so all of its chain goes */
+        auto it = cpu->blocks.find(b->eip);
+        for (Block *v = it != cpu->blocks.end() ? it->second : nullptr; v; v = v->next_variant) {
+            kill_block(cpu, v);
+        }
+    }
     kill_block(cpu, b);
 }
 
