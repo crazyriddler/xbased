@@ -179,6 +179,14 @@ static bool boot_failed(const char *why)
     return false;
 }
 
+#ifdef NC_VM_GROUPS
+/* NcCpuConfig.grp_readable */
+static bool core_grp_readable(void *opaque, uint32_t va)
+{
+    return g_nc_grp > 1 && nc_vm_grp_allows(((NcKernel *)opaque)->vm, va, false);
+}
+#endif
+
 bool nc_core_boot(NcCore *c, int disc_fd)
 {
     memset(c, 0, sizeof(*c));
@@ -414,6 +422,7 @@ bool nc_core_boot(NcCore *c, int disc_fd)
         .spin_waits = spin_waits_on(),
 #ifdef NC_VM_GROUPS
         .grp_win = nc_vm_grp_win(),
+        .grp_readable = core_grp_readable,
 #endif
     };
     c->cpu = nc_cpu_create(&cfg, c->kernel.kpcr_va);

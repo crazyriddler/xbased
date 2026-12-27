@@ -140,6 +140,9 @@ void runtime_commit(NcCpu *cpu, uint32_t *code_p)
 static thread_local uint64_t g_ok_page = UINT64_MAX;
 /* Host address of guest address 0 (NcCpuConfig.membase; one guest a process). */
 static uint8_t *g_membase;
+/* NcCpuConfig.grp_readable and its opaque */
+static bool (*g_grp_readable)(void *opaque, uint32_t va);
+static void *g_grp_opaque;
 
 /* Whether the host may read p. mincore() answers for PROT_NONE pages too
  * (the guest's unmapped ones are those), and wants the host's page size:
@@ -183,7 +186,10 @@ bool guest_readable(uint32_t va, uint32_t n)
         if (p == g_ok_page) {
             continue;
         }
-        if (p > 0xFFFFFFFFull || !host_readable(g_membase + p)) {
+        /* (a page in a host page that isn't one block of RAM never opens: a
+         * block that waited for it was made again without end) */
+        if (p > 0xFFFFFFFFull ||
+            (!host_readable(g_membase + p) && !(g_grp_readable && g_grp_readable(g_grp_opaque, (uint32_t)p)))) {
             return false;
         }
         g_ok_page = p;
@@ -1194,6 +1200,8 @@ extern "C" NcCpu *nc_cpu_create(const NcCpuConfig *cfg, uint32_t fs_base)
     auto *cpu = new NcCpu();
     cpu->cfg = *cfg;
     g_membase = cfg->membase;
+    g_grp_readable = cfg->grp_readable;
+    g_grp_opaque = cfg->opaque;
     cpu->fs_base = fs_base;
     /* what beyond ARMv8.0 the translator may use (each has another way without) */
 #if defined(__APPLE__)
@@ -1367,6 +1375,8 @@ extern "C" void nc_cpu_destroy(NcCpu *cpu)
     nc_spin_reset();
     translate_reset();
     g_membase = nullptr;
+    g_grp_readable = nullptr;
+    g_grp_opaque = nullptr;
     g_slow_logged = 0;
     /* the profile's samples and counts, for a profile of the next run */
     delete[] g_prof_pc;

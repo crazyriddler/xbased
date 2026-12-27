@@ -136,6 +136,10 @@ typedef struct NcCpuConfig {
      * contiguous window when its host page isn't one block of RAM (vm.c
      * nc_vm_grp_win), 0 for the rest; NULL with 4 KiB host pages */
     const uint32_t *grp_win;
+    /* the same hosts: whether the guest may read the page at va though the
+     * host page it is in is closed (its other pages', or in pieces): the
+     * host makes the accesses there, the translator's too (optional) */
+    bool (*grp_readable)(void *opaque, uint32_t va);
     bool grp_check_all;     /* every block made so (tests/native/cpu/a64diff.cpp -w) */
 #endif
 } NcCpuConfig;
