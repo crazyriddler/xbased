@@ -1669,8 +1669,8 @@ static bool grp_move_out(NcVm *vm, uint32_t w0, uint32_t n, bool high, bool know
             const uint32_t va = vm->rmap[p];
             if (!(known_too ? movable_known(vm, p) : movable(vm, p)) || ((va & (hsz - 1)) / NC_PAGE) != i ||
                 (hb != UINT32_MAX && va >> g_hshift != hb)) {
-                whole = false;
-                break;
+                whole = false;          /* (the rest still looked at: need) */
+                continue;
             }
             hb = va >> g_hshift;
         }
