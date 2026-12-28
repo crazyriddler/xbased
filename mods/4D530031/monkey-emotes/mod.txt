@@ -1,0 +1,3 @@
+name: Monkey primary costume facial emotes fix
+description: Replacement model file (ch_chi_model_1_offline.group) that restores Monkey's broken facial expressions in his primary costume. NOTE: If you launched the game recently before activating this mod, delete disc cache from hdd.
+author: Oddbrother
