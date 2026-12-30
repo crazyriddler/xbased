@@ -254,6 +254,19 @@ static void os_name(char *out, size_t n)
     /* (Windows 11 still says 10 in its version: its builds from 22000) */
     const unsigned major = ov.dwMajorVersion == 10 && ov.dwBuildNumber >= 22000 ? 11 : (unsigned)ov.dwMajorVersion;
     snprintf(out, n, "Windows %u%s%s (%lu)", major, disp[0] ? " " : "", disp, (unsigned long)ov.dwBuildNumber);
+#elif defined(__APPLE__)
+    char version[32] = "";
+    size_t len = sizeof(version);
+    if (sysctlbyname("kern.osproductversion", version, &len, NULL, 0) != 0) {
+        version[0] = 0;
+    }
+    const char *space = version[0] ? " " : "";
+    struct utsname u;
+    if (!uname(&u)) {
+        snprintf(out, n, "macOS%s%s (Darwin %s)", space, version, u.release);
+    } else {
+        snprintf(out, n, "macOS%s%s", space, version);
+    }
 #else
     /* the system's name (the host's, from a Flatpak), and its kernel's */
     char pretty[64] = "Linux";
