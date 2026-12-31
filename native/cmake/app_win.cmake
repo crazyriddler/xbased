@@ -60,7 +60,7 @@ if(WIN32)
     # import libraries' (no shortcuts nor network drives there)
     target_sources(xbased PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/compat/uwp/uwp_fs.c"
       "${CMAKE_CURRENT_SOURCE_DIR}/compat/uwp/uwp_sys.c" "${CMAKE_CURRENT_SOURCE_DIR}/compat/uwp/uwp_http.cpp"
-      "${CMAKE_CURRENT_SOURCE_DIR}/compat/uwp/uwp_audio.c")
+      "${CMAKE_CURRENT_SOURCE_DIR}/compat/uwp/uwp_audio.c" "${CMAKE_CURRENT_SOURCE_DIR}/compat/uwp/uwp_uri.cpp")
     # Media Foundation looked up (app/wma_win.cpp); msxml6: the downloads' GUIDs (compat/uwp/uwp_http.cpp);
     # xaudio2_9: the sound out (compat/uwp/uwp_audio.c)
     target_link_libraries(xbased PRIVATE windowsapp uuid mfuuid msxml6 xaudio2_9)

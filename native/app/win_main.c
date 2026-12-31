@@ -592,6 +592,9 @@ static _Noreturn void app_exit(int code)
     fflush(NULL);
 #ifdef XBASED_SOLE_APP
     if (!g_again || !uwp_restart()) {
+#ifdef XBASED_UWP
+        uwp_return();
+#endif
         uwp_exit();
     }
 #else
@@ -4274,6 +4277,19 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
             }
         }
 #endif
+#ifdef XBASED_UWP
+        {
+            char g[1024];
+            if (uwp_game_asked(g, sizeof(g), false)) {
+                if (!strcmp(g, g_disc) || (disc && !strcmp(g, disc))) {
+                    uwp_game_asked(g, sizeof(g), true);
+                } else {
+                    nc_log("xbased-app", "another game asked for: this one over");
+                    quit_to_dash();
+                }
+            }
+        }
+#endif
 #ifndef XBASED_SOLE_APP
         if (SDL_GetTicks() >= raise_at) {
             /* another xbased of this data folder started (win_session.h):
@@ -4599,6 +4615,7 @@ int main(int argc, char *argv[])
     g_uwp_argc = n > 0 ? n : argc > 1 ? 1 : argc;
     g_uwp_argv = n > 0 ? next : argv;
     nc_vm_reserve_early();
+    uwp_uri_listen();
     return SDL_RunApp(g_uwp_argc, g_uwp_argv, uwp_app_main, NULL);
 }
 
@@ -4792,6 +4809,10 @@ int main(int argc, char *argv[])
         SDL_PumpEvents();
         SDL_Delay(5);
     }
+    static char asked[1024];
+    if (!disc && uwp_game_asked(asked, sizeof(asked), true)) {
+        disc = asked;
+    }
 #endif
 #if !defined(_WIN32) || defined(XBASED_UWP)
     pad_mappings();
@@ -4870,7 +4891,12 @@ int main(int argc, char *argv[])
             xbox_dash = opt_cmdline("dash") && (!disc || !strcmp(disc, "none"));
         }
         g_session_paused_ms = 0;
-        const int next = game_session(win, xbox_dash, disc);
+        int next = game_session(win, xbox_dash, disc);
+#ifdef XBASED_UWP
+        if (uwp_returns()) {
+            next = NEXT_CLOSE;
+        }
+#endif
         /* its time played (the dashboard's game), the dashboard's settings
          * written if xbased closes now */
         dash_game_over(g_session_paused_ms, next == NEXT_CLOSE);

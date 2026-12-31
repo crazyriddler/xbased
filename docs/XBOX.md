@@ -57,6 +57,18 @@ File explorer, then LocalAppData, xbased's folder and LocalState.
 - View and Menu together open the game's menu.
 - To quit, use the game's menu, or press the Xbox button and close the app.
 
+## Starting games from a front end
+
+A front end like ES-DE can start a game with xbased's protocol:
+
+`xbased:?cmd=xbased.exe "E:\Games\game.iso"&launchOnExit=esde:`
+
+- `cmd` is `xbased.exe` and the full path of the game, percent-encoded.
+- `launchOnExit` is optional. It is the address xbased opens when the game
+  ends, to go back to the front end instead of the dashboard.
+
+With another game still open, the new one takes its place, so save first.
+
 ## Problems
 
 If a game misbehaves, the log of the last run is `xbased.log`, in that same

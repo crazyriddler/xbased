@@ -39,6 +39,11 @@
              as between the dashboard and a game -->
         <uap:SplashScreen Image="Assets\SplashScreen.png" BackgroundColor="#000000" />
       </uap:VisualElements>
+      <Extensions>
+        <uap:Extension Category="windows.protocol">
+          <uap:Protocol Name="xbased" />
+        </uap:Extension>
+      </Extensions>
     </Application>
   </Applications>
 

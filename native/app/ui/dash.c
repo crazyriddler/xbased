@@ -5705,6 +5705,14 @@ int dash_run(SDL_Window *win, const char *exe)
             }
         }
 #endif
+#ifdef XBASED_UWP
+        if (!D.quit && !g_go.on) {
+            char disc[1024];
+            if (uwp_game_asked(disc, sizeof(disc), true)) {
+                launch_path(disc, "");
+            }
+        }
+#endif
 #ifndef XBASED_SOLE_APP
         /* another xbased of this data folder started (win_session.h), a
          * few times a second: this one to the front, the game it was
@@ -6013,6 +6021,15 @@ int dash_ingame(SDL_Window *win, const char *key, const char *title, const char 
             /* a front end's game (#843): the menu goes, the game's loop takes it */
             char g[1024];
             if (!t_close && nc_android_game_asked(g, sizeof(g), false)) {
+                g_ig_result = DASH_INGAME_RESUME;
+                g_ig_done = true;
+            }
+        }
+#endif
+#ifdef XBASED_UWP
+        {
+            char g[1024];
+            if (!t_close && uwp_game_asked(g, sizeof(g), false)) {
                 g_ig_result = DASH_INGAME_RESUME;
                 g_ig_done = true;
             }

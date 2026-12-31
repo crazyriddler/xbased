@@ -20,6 +20,9 @@
 
 #ifdef XBASED_SOLE_APP
 #include <stdbool.h>
+#ifdef XBASED_UWP
+#include <stddef.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -46,6 +49,14 @@ bool uwp_restart(void);
 #endif
 
 #ifdef XBASED_UWP
+/* the xbased: protocol's games taken (uwp_uri.cpp): before SDL runs the app */
+void uwp_uri_listen(void);
+/* the game asked for: its path into buf, true; take: it's forgotten */
+bool uwp_game_asked(char *buf, size_t n, bool take);
+/* the game over was asked for by an app that wants the screen back */
+bool uwp_returns(void);
+/* that app started again, as xbased closes */
+void uwp_return(void);
 /* The memory the app may use (Windows.System.MemoryManager's
  * AppMemoryUsageLimit): 1 GB with Dev Home's App type, 5 GB with Game; 0
  * unknown. Once the app runs (uwp_app_started). */
