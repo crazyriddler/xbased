@@ -46,18 +46,18 @@ xbased asks you for them once.
 ## Touch controls
 
 An Xbox controller shows on the screen while a game runs, with every button
-of the real one. To move the buttons, open the in-game menu and choose
-**Edit touch controls**. Drag a button where you want it, tap one to size it
+of the real one. To move the buttons, choose **Edit touch controls** in the
+in-game menu or in **Settings > Controls > Touch controls**. Drag a button where you want it, tap one to size it
 alone, and use Smaller, Bigger, Fainter or Stronger. Reset puts them all back.
 
-In **Settings > Controls**, **Touch controller** says where it shows. In
+In **Settings > Controls > Touch controls**, **Touch controller** says where it shows. In
 **Games and menus** (the default) you also get it in the dashboard while no
 controller is connected. **Games only**, **Menus only** and Off are the
-others. The same tab has its opacity, and **Vibrate the phone** for the
-game's rumble while you play by touch.
+others. **Device vibration** is for the game's rumble while you play by
+touch, or always.
 
 L3 and R3 have buttons of their own, which you move like the rest. If you'd
-rather press the sticks, set **Stick clicks (L3 and R3)** to **Tap the stick
+rather press the sticks, change **L3 / R3** in the editor to **Tap the stick
 twice**, and hold it the second time for as long as you want it pressed.
 
 Touch is a controller like the others. With players set to automatic, a

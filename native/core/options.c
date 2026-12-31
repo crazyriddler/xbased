@@ -7,6 +7,7 @@
 #include "native/core/mods.h"
 #include "native/core/xcheat.h"
 #include "native/hle/hle_native.h"
+#include "native/dev/usb.h"
 #include "native/kernel/kernel.h"
 #include "native/net/net.h"
 #include "native/state/save.h"
@@ -21,7 +22,7 @@ void nc_audio_set(int setting);     /* dev/apu/out.c */
  * nc_options_apply's), as the process found them: each run's options start
  * from those, as a fresh process's would, not from the last run's. */
 static const char *const k_env[] = {
-    "NC_RAM_MB", "NC_ARC_REGION", "NC_PAD_MASK", "NC_VOICE", "NC_MU", "NC_USBKBD", "XBASED_HLE_UNCAP",
+    "NC_RAM_MB", "NC_ARC_REGION", "NC_PAD_MASK", "NC_SLOTS", "NC_MU", "XBASED_HLE_UNCAP",
     "XBASED_HLE_FPSCAP",
 };
 #define NENV (sizeof(k_env) / sizeof(k_env[0]))
@@ -45,6 +46,24 @@ static void env_as_found(void)
             unsetenv(k_env[i]);
         }
     }
+}
+
+/* The accessories in player 1's controller, read at boot (dev/ohci.c, and
+ * kernel/io.c for the memory unit's files) */
+static void slots_set(const int s[2])
+{
+    char t[32];
+    nc_slots_write(s, t, sizeof(t));
+    setenv("NC_SLOTS", t, 1);
+    setenv("NC_MU", s[0] == NC_SLOT_MU || s[1] == NC_SLOT_MU ? "1" : "0", 1);
+}
+
+static void slots_plug(int kind, const char *v)
+{
+    int s[2];
+    nc_slots_read(getenv("NC_SLOTS"), s);
+    nc_slots_plug(s, kind, atoi(v) != 0);
+    slots_set(s);
 }
 
 void nc_options_init(NcOptions *o)
@@ -136,27 +155,16 @@ bool nc_option(NcOptions *o, const char *arg)
         setenv("NC_ARC_REGION", v, 1);          /* a Chihiro board's region, read at boot (arcade/baseboard.c) */
     } else if ((v = value(arg, "pads="))) {
         setenv("NC_PAD_MASK", v, 1);            /* read by the USB at boot (ohci.c) */
-    } else if ((v = value(arg, "voice="))) {
-        /* the Communicator in player 1's controller (dev/communicator.c), read at boot */
-        if (atoi(v) != 0) {
-            setenv("NC_VOICE", "1", 1);
-        } else {
-            unsetenv("NC_VOICE");
-        }
+    } else if ((v = value(arg, "slots="))) {
+        int s[2];
+        nc_slots_read(v, s);
+        slots_set(s);
+    } else if ((v = value(arg, "voice="))) {    /* (these three from before slots=) */
+        slots_plug(NC_SLOT_VOICE, v);
     } else if ((v = value(arg, "mu="))) {
-        /* a memory unit in player 1's controller (dev/xmu.c), read at boot */
-        if (atoi(v) != 0) {
-            setenv("NC_MU", "1", 1);
-        } else {
-            unsetenv("NC_MU");
-        }
+        slots_plug(NC_SLOT_MU, v);
     } else if ((v = value(arg, "usbkbd="))) {
-        /* a USB keyboard in player 1's controller (dev/usbkbd.c), read at boot */
-        if (atoi(v) != 0) {
-            setenv("NC_USBKBD", "1", 1);
-        } else {
-            unsetenv("NC_USBKBD");
-        }
+        slots_plug(NC_SLOT_KBD, v);
     } else if ((v = value(arg, "video="))) {
         o->video = (int64_t)strtoul(v, NULL, 16);
     } else if ((v = value(arg, "avpack="))) {

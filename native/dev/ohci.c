@@ -9,10 +9,9 @@
  *
  * Topology (the 1.0 console's): the front panel hub on root port 1, and on
  * its ports 3, 4, 1, 2 one controller per player — a 3-port hub with the
- * gamepad on port 1 and its two slots on ports 2 and 3 (with voice=1, the
- * Communicator in player 1's first slot: communicator.c; with mu=1, a
- * memory unit in the first slot free: xmu.c; with usbkbd=1, a keyboard in
- * the one left: usbkbd.c).
+ * gamepad on port 1 and its two slots on ports 2 and 3 (player 1's as
+ * slots= has them: the Communicator, communicator.c; a memory unit, xmu.c;
+ * a keyboard, usbkbd.c).
  *
  * Isochronous endpoints (the Communicator's) take one packet a frame from
  * their head TD: the packet the frame's number falls on, its status word
@@ -927,6 +926,44 @@ static void ohci_write(void *opaque, uint32_t off, uint64_t value, unsigned size
     pthread_mutex_unlock(&o->lock);
 }
 
+static const char *const k_slot_names[NC_SLOT_KINDS] = {"none", "voice", "mu", "keyboard"};
+
+void nc_slots_read(const char *v, int slot[2])
+{
+    slot[0] = slot[1] = NC_SLOT_NONE;
+    for (int s = 0; s < 2 && v; s++) {
+        const size_t n = strcspn(v, ",");
+        for (int k = 1; k < NC_SLOT_KINDS; k++) {
+            if (n == strlen(k_slot_names[k]) && !strncmp(v, k_slot_names[k], n) && (!s || slot[0] != k)) {
+                slot[s] = k;
+            }
+        }
+        v = v[n] ? v + n + 1 : NULL;
+    }
+}
+
+void nc_slots_write(const int slot[2], char *out, size_t n)
+{
+    snprintf(out, n, "%s,%s", k_slot_names[slot[0]], k_slot_names[slot[1]]);
+}
+
+void nc_slots_plug(int slot[2], int kind, bool in)
+{
+    if ((slot[0] == kind || slot[1] == kind) == in) {
+        return;
+    }
+    bool has[NC_SLOT_KINDS] = {false};
+    has[slot[0]] = has[slot[1]] = true;
+    has[kind] = in;
+    int n = 0;
+    slot[0] = slot[1] = NC_SLOT_NONE;
+    for (int k = 1; k < NC_SLOT_KINDS && n < 2; k++) {
+        if (has[k]) {
+            slot[n++] = k;
+        }
+    }
+}
+
 /* NC_PAD_MASK: which of players 1-4 have a controller plugged in at boot (bit n:
  * player n + 1; hex: the app's, later ones nc_dev_ohci_set_pads); else NC_PADS, how many
  * from player 1 (default 1). */
@@ -959,9 +996,8 @@ void nc_dev_ohci_init(struct NcVm *vm)
     const bool front_hub = fh && atoi(fh) != 0;
     g_front_hub = front_hub;
     NcUsbDev *front = front_hub && players ? nc_usb_hub_new(4) : NULL;
-    const char *voice = getenv("NC_VOICE");
-    const char *mu = getenv("NC_MU");
-    const char *kbd = getenv("NC_USBKBD");
+    int slots[2];
+    nc_slots_read(getenv("NC_SLOTS"), slots);
     g_chihiro = nc_chihiro_on();
     if (g_chihiro) {
         /* a Chihiro: its base board's two controllers on root ports 1 and 2,
@@ -977,26 +1013,15 @@ void nc_dev_ohci_init(struct NcVm *vm)
     for (unsigned p = 0; p < 4; p++) {
         g_pad_hub[p] = nc_usb_hub_new(3);
         nc_usb_hub_attach(g_pad_hub[p], 1, nc_xid_gamepad_new(p));
-        unsigned slot = 2;      /* the controller's slots: A on port 2, B on 3 */
-        if (p == 0 && voice && atoi(voice)) {
-            nc_usb_hub_attach(g_pad_hub[p], slot++, nc_comm_new());     /* the Communicator: A */
-        }
-        if (p == 0 && mu && atoi(mu)) {
-            /* the memory unit: A, or B beside the Communicator */
-            NcUsbDev *x = nc_xmu_new();
+        for (unsigned s = 0; p == 0 && s < 2; s++) {
+            NcUsbDev *x = slots[s] == NC_SLOT_VOICE              ? nc_comm_new()
+                          : slots[s] == NC_SLOT_MU               ? nc_xmu_new()
+                          : slots[s] == NC_SLOT_KBD && !g_chihiro ? nc_kbd_new()
+                                                                 : NULL;
             if (x) {
-                nc_usb_hub_attach(g_pad_hub[p], slot++, x);
+                nc_usb_hub_attach(g_pad_hub[p], 2 + s, x);
+                nc_log("xbased-native-usb", "player 1's slot %c: %s", 'A' + (int)s, k_slot_names[slots[s]]);
             }
-        }
-        if (p == 0 && kbd && atoi(kbd) && !g_chihiro) {
-            /* the keyboard: the slot those leave */
-            NcUsbDev *k = slot <= 3 ? nc_kbd_new() : NULL;
-            if (k) {
-                nc_usb_hub_attach(g_pad_hub[p], slot, k);
-            }
-            nc_log("xbased-native-usb", "keyboard %s", k ? slot == 2 ? "in player 1's controller (slot A)"
-                                                                    : "in player 1's controller (slot B)"
-                                                          : "not plugged in: no slot left in player 1's controller");
         }
         if (!((mask >> p) & 1)) {
             continue;

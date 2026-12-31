@@ -42,7 +42,8 @@ typedef struct In {
 enum Screen {
     SCR_MAIN, SCR_GAMES, SCR_GAME, SCR_GAME_SETTINGS, SCR_MODS, SCR_STATES, SCR_SETTINGS,
     SCR_REMAP, SCR_MEMORY, SCR_MEMORY_TITLE, SCR_ONLINE, SCR_ABOUT, SCR_INGAME, SCR_INGAME_SLOTS, SCR_STICKS,
-    SCR_TRIGGERS, SCR_BROWSE, SCR_FIND, SCR_COVER, SCR_PADMAP, SCR_GAME_SAVES, SCR_CALIB, SCR_CROP, SCR_SHADER_OPTS, SCR_COUNT
+    SCR_TRIGGERS, SCR_BROWSE, SCR_FIND, SCR_COVER, SCR_PADMAP, SCR_GAME_SAVES, SCR_CALIB, SCR_CROP, SCR_SHADER_OPTS,
+    SCR_PAD, SCR_ACCESSORIES, SCR_TOUCH, SCR_TOUCH_EDIT, SCR_COUNT
 };
 
 typedef struct Dash {
@@ -229,12 +230,18 @@ float ease(float t);
 
 /* the screens */
 void scr_settings(void);
+/* the Controls tab's own screens, global or a game's: the standard
+ * controller's settings, player 1's accessories, the touch controller's */
+void scr_pad(void);
+void scr_accessories(void);
+void scr_touch(void);
+void scr_touch_edit(void);
 void scr_remap(void);
 void scr_sticks(void);
 void scr_triggers(void);
 void scr_memory(void);
 void dash_import_poll(void);            /* xemu's saves, a memory unit's image: a file chosen, the outcome */
-void dash_mu_rows(List *l);             /* Settings > Controls: a memory unit's image in, the unit out (#533) */
+void dash_mu_rows(List *l);             /* player 1's accessories: a memory unit's image in, the unit out (#533) */
 void dash_mu_sync(void);                /* the linked image and the unit made the same (#583) */
 void scr_memory_title(void);
 void scr_game_saves(void);              /* a game's saves, from its page (#563) */
@@ -358,7 +365,10 @@ Config *dash_pad_edit(void);
 /* player p's device as the screens name it (a game's: its own, or the
  * global one's, said so) */
 void dash_device_text(int p, char *out, size_t n);
+void dash_device_name(const Config *c, int p, char *out, size_t n);
 void pad_draw_target(float cx, float top, float w, int input);
+/* the Duke with what's pressed now lit; its height */
+float pad_draw_live(float cx, float top, float w);
 /* ... and a steering wheel's (#556), its input (IW_*) lit */
 void pad_draw_wheel_target(float cx, float top, float w, int input);
 void pad_draw_gun_target(float cx, float top, float w, int input);

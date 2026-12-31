@@ -1,5 +1,36 @@
 # xbased changelog
 
+## 1.4.14 (2026-12)
+
+### Changes
+- Every settings tab has its options under headings. LT and RT (Z and C on the
+  keyboard) jump from one to the next.
+- The Controls settings are tidied up. The sticks, the triggers, the face
+  buttons, the pressure and the vibration are in Controller settings, with a
+  picture of the controller that shows what you press.
+- Accessories has the two slots of player 1's controller, for the Communicator,
+  the memory unit or the USB keyboard.
+- The options for the mouse on a stick, the light gun's sight, a wheel's force
+  feedback and a light gun's vibration are on the screen where you assign that
+  player's buttons. A device on Automatic says which one it is.
+- Each trigger has its own dead zone and full press. Digital mode makes the
+  slightest press a full one, on either trigger or on both.
+- Each stick has its own inversion, and its options can be copied to the other
+  one. All the controller settings can go back to their defaults at once.
+- The face buttons' layout can be set for each game.
+- Fast forward goes as fast as your device can. The option for its speed is
+  gone.
+- On Android, the touch controls can be moved from the settings without a game
+  running.
+- Questions and notices are only as big as their text and buttons.
+
+### Fixes
+- With Back + Start as the menu shortcut, the same press could open the menu
+  and close it (#980).
+- With the Communicator, the memory unit and the USB keyboard all turned on,
+  the keyboard was left out without a word.
+- The Import dialog's texts didn't fit in their buttons in some languages.
+
 ## 1.4.13 (2026-12)
 
 ### Changes

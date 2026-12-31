@@ -282,7 +282,7 @@ void dash_mu_sync(void)
     g_mu_link_known = false;
 }
 
-/* Settings > Controls, not in a game's menu (the unit's files in use) */
+/* Player 1's accessories, not in a game's menu (the unit's files in use) */
 void dash_mu_rows(List *l)
 {
     const bool busy = xi_running();
@@ -1027,7 +1027,7 @@ static void dir_tail(const char *dir, char *out, size_t n)
 void scr_game_saves(void)
 {
     const LibGame *g = D.cur;
-    const float W = ui_w(), H = ui_h();
+    const float W = ui_w();
     dash_import_poll();
     if (g != g_game_of || D.anim == 0 || g_game_gen != g_disk_gen) {
         game_load(g);
@@ -1048,7 +1048,6 @@ void scr_game_saves(void)
     draw_header(g->g.title, xi_running() ? T(S_IMPORTING) : T(S_SAVED_GAMES));
     List l;
     list_begin(&l, 74, 150, W - 148, dash_list_h(150, 66), 66);
-    (void)H;
     char v[1200];
     snprintf(v, sizeof(v), "%d", g_game_saves);
     if (list_row(&l, T(S_SAVES_LIST), v, NULL)) {

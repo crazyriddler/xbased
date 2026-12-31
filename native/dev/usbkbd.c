@@ -1,6 +1,6 @@
 /*
  * xbased native core — a USB keyboard (HID, the boot keyboard's fixed
- * report) in a slot of player 1's controller (usbkbd=1, #939), for the
+ * report) in a slot of player 1's controller (slots=, #939), for the
  * titles linked with the XDK's keyboard library, such as Phantasy Star
  * Online. On the console it goes in a controller's port through an adapter;
  * the title looks for it in the ports and in their slots alike.

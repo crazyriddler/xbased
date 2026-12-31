@@ -84,6 +84,16 @@ void nc_usb_hub_state_set(NcUsbDev *hub, const NcUsbHubState *s);
 NcUsbDev *nc_usb_hub_child(NcUsbDev *hub, unsigned port);
 void nc_usb_hub_port_changed(NcUsbDev *hub, unsigned port);
 
+/* What player 1's controller has in its two slots (slots=, ohci.c): one of
+ * each kind at most, read from and written as "voice,mu" (none, voice, mu,
+ * keyboard); nc_slots_plug puts one in or takes it out, as the options from
+ * before the slots did (voice=, mu=, usbkbd=): the Communicator first, then
+ * the memory unit, then the keyboard, as many as fit. */
+enum { NC_SLOT_NONE, NC_SLOT_VOICE, NC_SLOT_MU, NC_SLOT_KBD, NC_SLOT_KINDS };
+void nc_slots_read(const char *v, int slot[2]);
+void nc_slots_write(const int slot[2], char *out, size_t n);
+void nc_slots_plug(int slot[2], int kind, bool in);
+
 /* communicator.c: the Xbox Communicator (the voice headset), its microphone
  * and earpiece the system's (#254). */
 NcUsbDev *nc_comm_new(void);

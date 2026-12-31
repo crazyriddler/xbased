@@ -103,7 +103,7 @@ static void push(const void *frame, int bytes)
  * what is heard, cross faded (overlap and add). */
 #define FAST_FRAME 256
 #define FAST_HOP   1024
-#define FAST_KEEP  32768                /* a power of 2, over 2 * FAST_HOP * (16 - 1) */
+#define FAST_KEEP  65536                /* a power of 2, over 2 * FAST_HOP * (32 - 1) */
 
 static struct {
     unsigned n;

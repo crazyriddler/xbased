@@ -193,14 +193,16 @@ static bool upscale_migrate(Config *c)
     return false;
 }
 
-/* A settings file as this build keeps it: the upscaler's old name, and the
- * sticks' settings for both turned into each stick's own (#404); true when
+/* A settings file as this build keeps it: the upscaler's old name, the
+ * sticks' settings for both turned into each stick's own (#404), and the
+ * accessories' into player 1's two slots; true when
  * something changed. */
 static bool cfg_migrate(Config *c)
 {
     const bool up = upscale_migrate(c);
     const bool st = im_stick_split(c);
-    return up || st;
+    const bool sl = im_slots_migrate(c, c == &D.global ? NULL : &D.global);
+    return up || st || sl;
 }
 
 /* a text field's typing ends with its screen (B can leave one mid-word) */
@@ -230,14 +232,16 @@ void dash_pop(void)
         return;
     }
     if (D.sp > 0) {
-        if (dash_top() == SCR_GAME_SETTINGS || dash_top() == SCR_MODS || dash_top() == SCR_PADMAP) {
+        if (dash_top() == SCR_GAME_SETTINGS || dash_top() == SCR_MODS || dash_top() == SCR_PADMAP ||
+            dash_top() == SCR_PAD || dash_top() == SCR_ACCESSORIES || dash_top() == SCR_TOUCH) {
             dash_save_cfg();
         }
         D.sp--;
         D.anim = 0;
         /* (back on a screen a game's settings opened: still the game's) */
         D.editing_game = dash_top() == SCR_GAME_SETTINGS || dash_top() == SCR_MODS ||
-                         ((dash_top() == SCR_PADMAP || dash_top() == SCR_STICKS || dash_top() == SCR_TRIGGERS) &&
+                         ((dash_top() == SCR_PADMAP || dash_top() == SCR_STICKS || dash_top() == SCR_TRIGGERS ||
+                           dash_top() == SCR_PAD || dash_top() == SCR_ACCESSORIES) &&
                           D.editing_game);
     }
 }
@@ -659,28 +663,11 @@ static void cursor(bool show)
  * pressing it again closes it as Resume does (#404) */
 static ImMap g_ig_map;
 
-/* Start held as the menu opened (Back and Start open it). Pressed in the
- * same moment as Back, its press came after the menu was up and closed it
- * at once (#980): Start counts once it's been let go. */
-static bool g_start_wait;
-
-static bool start_held(void)
+/* the menu's shortcut on the controller, its button as pressed (im_face's):
+ * one button's. Two together (Back and Start, Guide and a button) only open
+ * the menu: the press that opened it could close it too (#980) */
+static bool menu_pad_shortcut(int button)
 {
-    int n = 0;
-    SDL_JoystickID *ids = SDL_GetGamepads(&n);
-    bool any = false;
-    for (int i = 0; ids && i < n && !any; i++) {
-        SDL_Gamepad *gp = SDL_GetGamepadFromID(ids[i]);
-        any = gp && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_START);
-    }
-    SDL_free(ids);
-    return any;
-}
-
-/* the menu's shortcut on the controller, its button as pressed (im_face's) */
-static bool menu_pad_shortcut(const SDL_GamepadButtonEvent *b, int button)
-{
-    SDL_Gamepad *gp = SDL_GetGamepadFromID(b->which);
     int code = IM_HKP_NONE;
     if (button == SDL_GAMEPAD_BUTTON_GUIDE) {
         code = IM_HKP_GUIDE;
@@ -690,10 +677,6 @@ static bool menu_pad_shortcut(const SDL_GamepadButtonEvent *b, int button)
         code = IM_HKP_SHARE;
     } else if (im_hkp_alone(button)) {
         code = IM_HKP_ALONE + button;
-    } else if (gp && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_GUIDE)) {
-        code = IM_HKP_WITH + button;
-    } else if (gp && button != SDL_GAMEPAD_BUTTON_BACK && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_BACK)) {
-        code = IM_HKP_BACK_WITH + button;
     }
     return code != IM_HKP_NONE && code == g_ig_map.hk_pad[IM_HK_MENU];
 }
@@ -805,6 +788,10 @@ static void pointer_rest(void)
 static void touch_menus_sync(void)
 {
     const Config *game = g_game_running ? &D.game : NULL;
+    if (touch_editing()) {
+        touch_store(&D.global);     /* (its editor open in the settings: what it does is theirs) */
+        return;
+    }
     touch_config(cfg_get(&D.global, "touch"), cfg_int(&D.global, "touch.opacity", 60),
                  cfg_get(&D.global, "touch.layout"), cfg_get(&D.global, "touch.vibrate"),
                  cfg_get(&D.global, "touch.sticks"));
@@ -894,7 +881,7 @@ static void poll_input(void)
     hint_tap_take(in);
     touch_menus_sync();
 #endif
-    im_set_face(&D.global);
+    im_set_face(g_game_running ? &D.game : NULL, &D.global);
     rp_tick();
     SDL_Event e;
     for (;;) {
@@ -1255,7 +1242,7 @@ static void poll_input(void)
             if (down) {
                 in->pad_button = button;
                 in->any = true;
-                in->menu |= g_game_running && menu_pad_shortcut(&e.gbutton, button);
+                in->menu |= g_game_running && menu_pad_shortcut(button);
                 /* (a shortcut's button being set: Guide or Back held with it) */
                 SDL_Gamepad *gp = SDL_GetGamepadFromID(e.gbutton.which);
                 in->pad_with = !gp ? 0
@@ -1278,10 +1265,7 @@ static void poll_input(void)
             case SDL_GAMEPAD_BUTTON_NORTH: in->y |= down; break;
             case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: in->lb |= down; break;
             case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: in->rb |= down; break;
-            case SDL_GAMEPAD_BUTTON_START:
-                in->start |= down && !g_start_wait;
-                g_start_wait &= down;
-                break;
+            case SDL_GAMEPAD_BUTTON_START: in->start |= down; break;
             case SDL_GAMEPAD_BUTTON_BACK: in->view |= down; break;
             case SDL_GAMEPAD_BUTTON_LEFT_STICK:
             case SDL_GAMEPAD_BUTTON_RIGHT_STICK:
@@ -1344,7 +1328,8 @@ static void poll_input(void)
                     pulled[t] = false;
                 }
             }
-            in->pad |=(dash_top() == SCR_STICKS || dash_top() == SCR_TRIGGERS) && fabsf(v) > 0.5f; /* its hints: the gamepad's */
+            in->pad |=(dash_top() == SCR_STICKS || dash_top() == SCR_TRIGGERS || dash_top() == SCR_PAD) &&
+                      fabsf(v) > 0.5f; /* its hints: the gamepad's */
             /* the sticks' screen: the stick is being looked at, not steering */
             if (dash_top() != SCR_STICKS &&
                 (e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX || e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY)) {
@@ -1459,6 +1444,10 @@ static void auto_poll(void)
             in->lb = true;
         } else if (!strcmp(line, "RB")) {
             in->rb = true;
+        } else if (!strcmp(line, "LT")) {
+            in->lt = true;
+        } else if (!strcmp(line, "RT")) {
+            in->rt = true;
         } else if (!strcmp(line, "PAD")) {
             in->pad = true;
         } else if (!strncmp(line, "STICKS ", 7)) {
@@ -1624,6 +1613,8 @@ float button_glyph_width(int which, float size)
     return D.in.pad ? size : ui_text_width(k_key[which], size * 0.62f, UI_FONT_BOLD) + size * 0.6f;
 }
 
+static bool g_list_sections;     /* the list just drawn has sections to jump between (draw_hints) */
+
 /* the hints' size, 1 as they are (draw_hints_fit) */
 static float g_hint_k = 1;
 
@@ -1719,10 +1710,25 @@ float draw_hints(const char *a, const char *b, const char *x, const char *y)
 {
     const char *t[4] = {a, b, x, y};
     float px = 60;
+    /* a list in sections over them: what jumps between those too, all of
+     * them smaller where they'd pass the right edge */
+    const bool sections = g_list_sections;
+    g_list_sections = false;
+    if (sections) {
+        float w = hint_width(4, NULL, T(S_SECTIONS));
+        for (int i = 0; i < 4; i++) {
+            w += t[i] ? hint_width(i, NULL, t[i]) : 0;
+        }
+        draw_hints_fit(w);
+    }
     for (int i = 0; i < 4; i++) {
         if (t[i]) {
             px = draw_hint_at(px, i, t[i]);
         }
+    }
+    if (sections) {
+        px = draw_hint_at(px, 4, T(S_SECTIONS));
+        draw_hints_fit(0);
     }
     return px;
 }
@@ -2046,6 +2052,7 @@ bool list_selected(const List *l)
 
 void list_end(List *l)
 {
+    g_list_sections = l->nhead > 1;
     ui_unclip();
     if (!l->count) {
         return;
@@ -2058,11 +2065,12 @@ void list_end(List *l)
         if (D.in.down) {
             *l->sel = (*l->sel + 1) % l->count;
         }
-        /* a list in sections (a game's settings: video, audio, system):
-         * LB and RB to the previous and the next one's first row (#400).
+        /* a list in sections: LT and RT to the previous and the next one's
+         * first row, round its ends, and LB and RB where they turn no tabs
+         * (#400).
          * A section starts after each heading, and at the top when rows
          * come before the first heading. */
-        if (l->nhead && (D.in.lb || D.in.rb)) {
+        if (l->nhead && (D.in.lb || D.in.rb || D.in.lt || D.in.rt)) {
             int starts[41], ns = 0;
             if (l->head[0] > 0) {
                 starts[ns++] = 0;
@@ -2076,8 +2084,9 @@ void list_end(List *l)
             while (cur + 1 < ns && starts[cur + 1] <= *l->sel) {
                 cur++;
             }
-            const int to = D.in.rb ? cur + 1 : cur - 1;
-            if (ns && to >= 0 && to < ns) {
+            const bool next = D.in.rb || D.in.rt;
+            const int to = ns ? (cur + (next ? 1 : ns - 1)) % ns : 0;
+            if (ns > 1) {
                 *l->sel = starts[to];
                 *l->scroll = starts[to] > 0 ? starts[to] - 1 : 0;     /* on top, under its heading */
                 jumped = true;
@@ -2315,20 +2324,17 @@ static const struct {
     {S_ANTI_DEADZONE, S_H_ANTI_DEADZONE, HELP_ON_RESUME}, {S_STICK_CURVE, S_H_STICK_CURVE, HELP_ON_RESUME},
     {S_CURVE_AT20, S_H_CURVE_POINT, HELP_ON_RESUME}, {S_CURVE_AT40, S_H_CURVE_POINT, HELP_ON_RESUME},
     {S_CURVE_AT60, S_H_CURVE_POINT, HELP_ON_RESUME}, {S_CURVE_AT80, S_H_CURVE_POINT, HELP_ON_RESUME},
-    {S_TRIGGER_DEADZONE, S_H_TRIGGER_DEADZONE, HELP_ON_RESUME},
-    {S_TRIGGER_FULL, S_H_TRIGGER_FULL, HELP_ON_RESUME},
+    {S_TRIGGER_DEADZONE_L, S_H_TRIGGER_DEADZONE, HELP_ON_RESUME},
+    {S_TRIGGER_DEADZONE_R, S_H_TRIGGER_DEADZONE, HELP_ON_RESUME},
+    {S_TRIGGER_FULL_L, S_H_TRIGGER_FULL, HELP_ON_RESUME}, {S_TRIGGER_FULL_R, S_H_TRIGGER_FULL, HELP_ON_RESUME},
+    {S_TRIGGER_DIGITAL, S_H_TRIGGER_DIGITAL, HELP_ON_RESUME},
     {S_SORT_BY, S_H_SORT_BY, HELP_NOW}, {S_VIEW, S_H_VIEW, HELP_NOW},
-    {S_DEADZONE, S_H_DEADZONE, HELP_ON_RESUME}, {S_INVERT_RSTICK, S_H_INVERT, HELP_ON_RESUME},
-    {S_INVERT_LSTICK, S_H_INVERT, HELP_ON_RESUME}, {S_RUMBLE, S_H_RUMBLE, HELP_ON_RESUME},
+    {S_DEADZONE, S_H_DEADZONE, HELP_ON_RESUME}, {S_STICK_INVERT, S_H_INVERT, HELP_ON_RESUME},
+    {S_RUMBLE, S_H_RUMBLE, HELP_ON_RESUME},
     {S_PAUSE_DC, S_H_PAUSE_DC, HELP_ON_RESUME}, {S_PAD_BG, S_H_PAD_BG, HELP_ON_RESUME},
-    {S_FACE_LAYOUT, S_H_FACE, HELP_ON_RESUME}, {S_MOUSE_STICK, S_H_MOUSE, HELP_ON_RESUME},
-    {S_MOUSE_SENS, S_H_MOUSE_SENS, HELP_ON_RESUME}, {S_GUN_SIGHT, S_H_GUN_SIGHT, HELP_ON_RESUME},
-    {S_PRESS_AMOUNT, S_H_PRESS_AMOUNT, HELP_ON_RESUME}, {S_FF_SPEED, S_H_FF_SPEED, HELP_ON_RESUME},
-    {S_COMMUNICATOR, S_H_COMMUNICATOR, HELP_NEXT_START}, {S_MEMORY_UNIT, S_H_MEMORY_UNIT, HELP_NEXT_START},
-    {S_USB_KEYBOARD, S_H_USB_KEYBOARD, HELP_NEXT_START},
+    {S_FACE_LAYOUT, S_H_FACE, HELP_ON_RESUME}, {S_PRESS_AMOUNT, S_H_PRESS_AMOUNT, HELP_ON_RESUME},
 #ifdef __ANDROID__
-    {S_TOUCH_PAD, S_H_TOUCH_PAD, HELP_ON_RESUME}, {S_TOUCH_OPACITY, S_H_TOUCH_OPACITY, HELP_ON_RESUME},
-    {S_TOUCH_STICKS, S_H_TOUCH_STICKS, HELP_ON_RESUME},
+    {S_TOUCH_PAD, S_H_TOUCH_PAD, HELP_ON_RESUME},
     {S_TOUCH_VIBRATE, S_H_TOUCH_VIBRATE, HELP_ON_RESUME}, {S_PHONE_TURN, S_H_PHONE_TURN, HELP_NOW},
     {S_PHONE_REFRESH, S_H_PHONE_REFRESH, HELP_NEXT_START},
     {S_PHONE_SUSTAINED, S_H_PHONE_SUSTAINED, HELP_NEXT_START},
@@ -5092,8 +5098,9 @@ static void scr_about(void)
     ui_text_fit(W / 2, H * 0.585f, T(S_ABOUT_LINE), 20, UI_FONT_REGULAR, UI_GREY, UI_ALIGN_CENTER, W - 80);
     ui_text_fit(W / 2, H * 0.63f, "xbased-emu.com  ·  github.com/crazyriddler/xbased", 20, UI_FONT_REGULAR, UI_GREY,
                 UI_ALIGN_CENTER, W - 80);
-    ui_text_fit(W / 2, H * 0.675f, "Fonts: Play (SIL OFL). Box art: libretro-thumbnails.", 18, UI_FONT_REGULAR,
-                UI_GREY, UI_ALIGN_CENTER, W - 80);
+    char credits[160];
+    snprintf(credits, sizeof(credits), T(S_CREDITS), "Play (SIL OFL)", "libretro-thumbnails");
+    ui_text_fit(W / 2, H * 0.675f, credits, 18, UI_FONT_REGULAR, UI_GREY, UI_ALIGN_CENTER, W - 80);
     /* the update check (#336): its button, chosen with A, a click or X;
      * its answer under it */
     const UpdState st = upd_state();
@@ -5146,21 +5153,44 @@ static void draw_ask(void)
 {
     const float W = ui_w(), H = ui_h();
     ui_rect(0, 0, W, H, (UiColor){0, 0, 0, 170});
-    /* three answers take a wider panel (and the longer questions they come
-     * with); a notice with its one OK the widest, its text the largest */
+    /* as wide as its words and its answers, up to a most: more for three
+     * answers (and the longer questions they come with), the most for a
+     * notice with its one OK, its text the largest */
     const bool notice = D.nchoices == 1;
-    const float w = notice ? (W - 80 < 1080 ? W - 80 : 1080) : D.nchoices == 3 ? 900 : 620;
-    const float fs = notice ? 28 : D.nchoices == 3 ? 24 : 26;
+    const float most = fminf(W - 60, notice ? 1080 : D.nchoices == 3 ? 900 : 620);
+    const float fs = notice ? 28 : D.nchoices == 3 ? 24 : 26, pad = 34;
+    const int n = D.nchoices ? D.nchoices : 2;
+    const char *opts[3] = {T(S_YES), T(S_NO), NULL};
+    for (int i = 0; D.nchoices && i < n; i++) {
+        opts[i] = D.choices[i];
+    }
+    /* the answers side by side, or one under another where one's words
+     * wouldn't fit in its button */
+    const float ofs = n == 3 ? 22 : 26, gap = 20, bh = 52, vgap = 12;
+    float widest = 0;
+    for (int i = 0; i < n; i++) {
+        widest = fmaxf(widest, ui_text_width(opts[i], ofs, UI_FONT_BOLD));
+    }
+    float bw = fmaxf(widest + 56, 190);
+    const bool stacked = n > 1 && n * bw + (n - 1) * gap > most - 2 * pad;
+    if (stacked) {
+        bw = fminf(fmaxf(bw, 300), most - 2 * pad);
+    }
+    const float answers = stacked ? bw : n * bw + (n - 1) * gap;
     /* a longer question on lines of its own, the panel taller for them */
     char qlines[8][512];
-    const int nq = dash_wrap_lines(D.ask, fs, UI_FONT_BOLD, notice ? w - 60 : w - 40, qlines, notice ? 8 : 5);
-    const float extra = (nq > 1 ? nq - 1 : 0) * (fs + 8);
-    const float h = 230 + extra, x = (W - w) / 2, y = (H - h) / 2;
-    ui_glow(W / 2, H / 2, w * 0.8f, ui_alpha(UI_GREEN, 0.18f));
-    ui_round(x, y, w, h, 18, (UiColor){0x0A, 0x1C, 0x06, 0xF4});
-    ui_round_outline(x, y, w, h, 18, notice ? 3 : 2, UI_GREEN);
+    const int nq = dash_wrap_lines(D.ask, fs, UI_FONT_BOLD, most - 2 * pad, qlines, notice ? 8 : 5);
+    float words = 0;
     for (int i = 0; i < nq; i++) {
-        ui_text_fit(W / 2, y + 50 + i * (fs + 8), qlines[i], fs, UI_FONT_BOLD, UI_WHITE, UI_ALIGN_CENTER, w - 40);
+        words = fmaxf(words, ui_text_width(qlines[i], fs, UI_FONT_BOLD));
+    }
+    const float w = fminf(fmaxf(words, answers) + 2 * pad, most), text_h = nq * (fs + 8);
+    const float h = pad + text_h + 20 + (stacked ? n * bh + (n - 1) * vgap : bh) + pad;
+    const float x = (W - w) / 2, y = (H - h) / 2;
+    ui_round(x, y, w, h, 14, UI_PANEL);
+    ui_round_outline(x, y, w, h, 14, 1.5f, ui_alpha(UI_GREEN, 0.35f));
+    for (int i = 0; i < nq; i++) {
+        ui_text_fit(W / 2, y + pad + i * (fs + 8), qlines[i], fs, UI_FONT_BOLD, UI_WHITE, UI_ALIGN_CENTER, w - 2 * pad + 2);
     }
     /* the selection: No for a yes/no question (the safe one), else the first */
     static int sel = -1;
@@ -5169,34 +5199,28 @@ static void draw_ask(void)
         sel_for = D.ask;     /* a new question (one closed elsewhere left its selection) */
         sel = -1;
     }
-    const int n = D.nchoices ? D.nchoices : 2;
-    const char *opts[3] = {T(S_YES), T(S_NO), NULL};
-    for (int i = 0; D.nchoices && i < n; i++) {
-        opts[i] = D.choices[i];
-    }
     if (sel < 0) {
         sel = D.nchoices ? 0 : 1;
     }
-    const float bw = n == 2 ? 220 : 260, gap = n == 3 ? 24 : 40, bh = 56;
-    const float x0 = x + (w - (n * bw + (n - 1) * gap)) / 2;
+    const float x0 = (W - answers) / 2, y0 = y + pad + text_h + 20;
     for (int i = 0; i < n; i++) {
-        const float bx = x0 + i * (bw + gap), by = y + 130 + extra;
+        const float bx = stacked ? x0 : x0 + i * (bw + gap), by = y0 + (stacked ? i * (bh + vgap) : 0);
         const bool over = D.in.mx >= bx && D.in.mx < bx + bw && D.in.my >= by && D.in.my < by + bh;
         if (over && D.in.moved) {
             sel = i;
         }
         const bool s = i == sel;
         ui_capsule(bx, by, bw, bh, s, 1);
-        ui_capsule_text(bx + bw / 2, by + 14, opts[i], n == 3 ? 22 : 28, UI_FONT_BOLD, s ? UI_WHITE : UI_GREY,
+        ui_capsule_text(bx + bw / 2, by + bh / 2 - ofs * 0.58f, opts[i], ofs, UI_FONT_BOLD, s ? UI_WHITE : UI_GREY,
                         UI_ALIGN_CENTER, bw - 16);
         if (over && D.in.click) {
             sel = i;
             D.in.ok = true;
         }
     }
-    if (D.in.left) {
+    if (D.in.left || (stacked && D.in.up)) {
         sel = (sel + n - 1) % n;
-    } else if (D.in.right) {
+    } else if (D.in.right || (stacked && D.in.down)) {
         sel = (sel + 1) % n;
     }
     if (D.in.ok || D.in.back) {
@@ -5325,7 +5349,6 @@ static bool dash_start(SDL_Window *win, const char *exe)
 #endif
     g_kbm_used = false;
     g_game_running = false;
-    g_start_wait = false;
     snprintf(D.exe, sizeof(D.exe), "%s", exe);
     char p[1200];
     snprintf(p, sizeof(p), "%s", cfg_global_path());
@@ -5597,6 +5620,12 @@ int dash_run(SDL_Window *win, const char *exe)
         case SCR_REMAP: scr_remap(); break;
         case SCR_STICKS: scr_sticks(); break;
         case SCR_TRIGGERS: scr_triggers(); break;
+        case SCR_PAD: scr_pad(); break;
+        case SCR_ACCESSORIES: scr_accessories(); break;
+#ifdef __ANDROID__
+        case SCR_TOUCH: scr_touch(); break;
+        case SCR_TOUCH_EDIT: scr_touch_edit(); break;
+#endif
         case SCR_MEMORY: scr_memory(); break;
         case SCR_MEMORY_TITLE: scr_memory_title(); break;
         case SCR_GAME_SAVES: scr_game_saves(); break;
@@ -5931,7 +5960,6 @@ int dash_ingame(SDL_Window *win, const char *key, const char *title, const char 
 #endif
     g_kbm_used = g_pad_hint == 0;     /* (opened from the keyboard: its hints) */
     g_game_running = true;
-    g_start_wait = start_held();
     dirs_forget();
     g_win = win;
     ptr_install(win);   /* xbased's pointer (pointer.h) */
@@ -6069,6 +6097,12 @@ int dash_ingame(SDL_Window *win, const char *key, const char *title, const char 
         case SCR_REMAP: scr_remap(); break;
         case SCR_STICKS: scr_sticks(); break;
         case SCR_TRIGGERS: scr_triggers(); break;
+        case SCR_PAD: scr_pad(); break;
+        case SCR_ACCESSORIES: scr_accessories(); break;
+#ifdef __ANDROID__
+        case SCR_TOUCH: scr_touch(); break;
+        case SCR_TOUCH_EDIT: scr_touch_edit(); break;
+#endif
         case SCR_SETTINGS: scr_settings(); break;
         case SCR_CALIB: scr_calib(); break;
         case SCR_CROP: scr_crop(); break;

@@ -1197,6 +1197,28 @@ static const char *plain_name(const char *in, char *out, size_t n)
 }
 #endif
 
+void im_pad_name(SDL_JoystickID id, char *out, size_t n)
+{
+    const char *nm = SDL_GetGamepadNameForID(id);
+#ifdef XBASED_UWP
+    char plain[128];
+    nm = nm ? plain_name(nm, plain, sizeof(plain)) : NULL;
+    for (const char *q = nm; q && *q; q++) {
+        if ((unsigned char)*q >= 0x80) {
+            /* still not plain letters (look-alikes these don't know):
+             * the kind of controller instead */
+            const SDL_GamepadType t = SDL_GetGamepadTypeForID(id);
+            nm = t == SDL_GAMEPAD_TYPE_XBOX360 ? "Xbox 360"
+                 : t == SDL_GAMEPAD_TYPE_XBOXONE ? "Xbox"
+                 : t == SDL_GAMEPAD_TYPE_PS4 ? "DualShock 4"
+                 : t == SDL_GAMEPAD_TYPE_PS5 ? "DualSense" : T(S_HK_PAD);
+            break;
+        }
+    }
+#endif
+    snprintf(out, n, "%s", nm ? nm : "-");
+}
+
 void im_device_name(const Config *c, int player, char *out, size_t n)
 {
     const int d = device_of(c, player);
@@ -1235,24 +1257,11 @@ void im_device_name(const Config *c, int player, char *out, size_t n)
     } else {
         int cnt = 0;
         SDL_JoystickID *ids = SDL_GetGamepads(&cnt);
-        const char *nm = ids && d <= cnt ? SDL_GetGamepadNameForID(ids[d - 1]) : NULL;
-#ifdef XBASED_UWP
-        char plain[128];
-        nm = nm ? plain_name(nm, plain, sizeof(plain)) : NULL;
-        for (const char *q = nm; q && *q; q++) {
-            if ((unsigned char)*q >= 0x80) {
-                /* still not plain letters (look-alikes these don't know):
-                 * the kind of controller instead */
-                const SDL_GamepadType t = SDL_GetGamepadTypeForID(ids[d - 1]);
-                nm = t == SDL_GAMEPAD_TYPE_XBOX360 ? "Xbox 360"
-                     : t == SDL_GAMEPAD_TYPE_XBOXONE ? "Xbox"
-                     : t == SDL_GAMEPAD_TYPE_PS4 ? "DualShock 4"
-                     : t == SDL_GAMEPAD_TYPE_PS5 ? "DualSense" : T(S_HK_PAD);
-                break;
-            }
+        char nm[128] = "-";
+        if (ids && d <= cnt) {
+            im_pad_name(ids[d - 1], nm, sizeof(nm));
         }
-#endif
-        snprintf(out, n, "%d: %s", d, nm ? nm : "-");
+        snprintf(out, n, "%d: %s", d, nm);
         SDL_free(ids);
     }
 }
@@ -1546,12 +1555,13 @@ static uint8_t invert_bits(const Config *game, const Config *global, const char 
 
 static const char *const k_sk_both[IM_SK_COUNT] = {"deadzone",  "stick.antidz", "stick.range",
                                                     "stick.shape", "stick.curve", "stick.cp1",
-                                                    "stick.cp2", "stick.cp3",   "stick.cp4"};
+                                                    "stick.cp2", "stick.cp3",   "stick.cp4",
+                                                    "stick.invert"};
 static const char *const k_sk[2][IM_SK_COUNT] = {
     {"stick.ldeadzone", "stick.lantidz", "stick.lrange", "stick.lshape", "stick.lcurve", "stick.lcp1", "stick.lcp2",
-     "stick.lcp3", "stick.lcp4"},
+     "stick.lcp3", "stick.lcp4", "stick.linvert"},
     {"stick.rdeadzone", "stick.rantidz", "stick.rrange", "stick.rshape", "stick.rcurve", "stick.rcp1", "stick.rcp2",
-     "stick.rcp3", "stick.rcp4"},
+     "stick.rcp3", "stick.rcp4", "stick.rinvert"},
 };
 
 const char *im_stick_key(int stick, int what)
@@ -1636,25 +1646,132 @@ bool im_stick_curve(const Config *game, const Config *global, int stick, float o
     return true;
 }
 
+static const char *const k_tr_both[IM_TR_COUNT] = {"trigger.deadzone", "trigger.full"};
+static const char *const k_tr[2][IM_TR_COUNT] = {{"trigger.ldeadzone", "trigger.lfull"},
+                                                 {"trigger.rdeadzone", "trigger.rfull"}};
+
+const char *im_trigger_key(int trigger, int what)
+{
+    return k_tr[trigger ? 1 : 0][what];
+}
+
+bool im_trigger_digital(const Config *game, const Config *global, int trigger)
+{
+    const char *v = game ? cfg_get(game, "trigger.digital") : NULL;
+    v = v ? v : cfg_get(global, "trigger.digital");
+    return v && (!strcmp(v, "both") || !strcmp(v, trigger ? "right" : "left"));
+}
+
+void im_trigger_get(const Config *game, const Config *global, int trigger, float *dz, float *full)
+{
+    static const int def[IM_TR_COUNT] = {10, 100};
+    const Config *c[2] = {game, global};
+    float out[IM_TR_COUNT];
+    for (int w = 0; w < IM_TR_COUNT; w++) {
+        const char *v = NULL;
+        for (int i = 0; i < 2 && !v; i++) {
+            v = c[i] ? cfg_get(c[i], im_trigger_key(trigger, w)) : NULL;
+            v = !v && c[i] ? cfg_get(c[i], k_tr_both[w]) : v;
+        }
+        out[w] = (v ? atoi(v) : def[w]) / 100.0f;
+    }
+    *dz = out[IM_TR_DEADZONE];
+    *full = im_trigger_digital(game, global, trigger) ? 0 : out[IM_TR_FULL];
+}
+
+void im_trigger_reset(Config *c)
+{
+    for (int w = 0; w < IM_TR_COUNT; w++) {
+        cfg_unset(c, k_tr_both[w]);
+        cfg_unset(c, k_tr[0][w]);
+        cfg_unset(c, k_tr[1][w]);
+    }
+    cfg_unset(c, "trigger.digital");
+}
+
+/* a setting for the two sides turned into each side's */
+static bool split_key(Config *c, const char *both, const char *left, const char *right)
+{
+    const char *v = cfg_get(c, both);
+    if (!v) {
+        return false;
+    }
+    char t[64];
+    snprintf(t, sizeof(t), "%s", v);
+    if (!cfg_get(c, left)) {
+        cfg_set(c, left, t);
+    }
+    if (!cfg_get(c, right)) {
+        cfg_set(c, right, t);
+    }
+    cfg_unset(c, both);
+    return true;
+}
+
 bool im_stick_split(Config *c)
 {
     bool changed = false;
+    for (int w = 0; w < IM_TR_COUNT; w++) {
+        changed |= split_key(c, k_tr_both[w], k_tr[0][w], k_tr[1][w]);
+    }
     for (int w = 0; w < IM_SK_COUNT; w++) {
-        const char *v = cfg_get(c, k_sk_both[w]);
+        changed |= split_key(c, k_sk_both[w], k_sk[0][w], k_sk[1][w]);
+    }
+    return changed;
+}
+
+void im_stick_copy(Config *c, const Config *global, int from)
+{
+    static const char *const def[IM_SK_COUNT] = {"5", "0", "100", "round", "linear", "20", "40", "60", "80", "off"};
+    const Config *game = c == global ? NULL : c;
+    for (int w = 0; w < IM_SK_COUNT; w++) {
+        const char *v = im_stick_value(game, global, from, w);
+        const char *under = game ? im_stick_value(NULL, global, !from, w) : NULL;
+        char t[64];
+        snprintf(t, sizeof(t), "%s", v ? v : def[w]);
+        if (!strcmp(t, under ? under : def[w])) {
+            cfg_unset(c, im_stick_key(!from, w));   /* (what it has without one) */
+        } else {
+            cfg_set(c, im_stick_key(!from, w), t);
+        }
+    }
+}
+
+bool im_slots_migrate(Config *c, const Config *global)
+{
+    static const char *const old[NC_SLOT_KINDS] = {NULL, "voice", "mu", "usbkbd"};
+    const char *now = cfg_get(c, "slots");
+    const bool had = now != NULL;
+    int s[2];
+    nc_slots_read(now ? now : global ? cfg_get(global, "slots") : NULL, s);
+    bool any = false;
+    for (int k = 1; k < NC_SLOT_KINDS; k++) {
+        const char *v = cfg_get(c, old[k]);
         if (!v) {
             continue;
         }
-        char both[64];
-        snprintf(both, sizeof(both), "%s", v);
-        for (int s = 0; s < 2; s++) {
-            if (!cfg_get(c, k_sk[s][w])) {
-                cfg_set(c, k_sk[s][w], both);
-            }
+        any = true;
+        if (!had) {
+            nc_slots_plug(s, k, strcmp(v, "0") != 0);
         }
-        cfg_unset(c, k_sk_both[w]);
-        changed = true;
+        cfg_unset(c, old[k]);
     }
-    return changed;
+    if (any && !had) {
+        char t[32];
+        nc_slots_write(s, t, sizeof(t));
+        cfg_set(c, "slots", t);
+    }
+    return any;
+}
+
+/* a strength: on (1), off (0) or in percent (#543) */
+static float shake_gain(const Config *c, const char *key)
+{
+    const char *v = cfg_get(c, key);
+    if (!cfg_bool(c, key, true)) {
+        return 0.0f;
+    }
+    return !v || !strcmp(v, "1") || !strcmp(v, "on") || !strcmp(v, "true") ? 1.0f : SDL_clamp(atoi(v), 0, 300) / 100.0f;
 }
 
 void im_resolve(ImMap *m, const Config *global, const Config *game)
@@ -1737,7 +1854,6 @@ void im_resolve(ImMap *m, const Config *global, const Config *game)
         const char *pv = cfg_get(global, k);
         m->hk_pad[h] = hkpad_code(pv ? pv : k_hkp_def[h]);
     }
-    m->ff_speed = (unsigned)SDL_clamp(cfg_int(global, "ff.speed", IM_FF_SPEED), 2, 16);
     for (int s = 0; s < 2; s++) {
         const char *v = im_stick_value(game, global, s, IM_SK_DEADZONE);
         m->deadzone[s] = (v ? atoi(v) : 5) / 100.0f;
@@ -1751,27 +1867,28 @@ void im_resolve(ImMap *m, const Config *global, const Config *game)
     }
     m->linvert = invert_bits(game, global, "stick.linvert");
     m->rinvert = invert_bits(game, global, "stick.rinvert");
-    const Config *td = game && cfg_get(game, "trigger.deadzone") ? game : global;
-    m->trigger_dz = cfg_int(td, "trigger.deadzone", 10) / 100.0f;
-    const Config *tf = game && cfg_get(game, "trigger.full") ? game : global;
-    m->trigger_full = cfg_int(tf, "trigger.full", 100) / 100.0f;
+    for (int t = 0; t < 2; t++) {
+        im_trigger_get(game, global, t, &m->trigger_dz[t], &m->trigger_full[t]);
+    }
     const Config *pa = game && cfg_get(game, "press.amount") ? game : global;
     m->press_amount = cfg_int(pa, "press.amount", 50) / 100.0f;
     /* rumble: on (1), off (0) or its strength in percent (#543), the game's
      * over the global */
     const Config *rc = game && cfg_get(game, "rumble") ? game : global;
-    const char *rv = cfg_get(rc, "rumble");
-    m->rumble = cfg_bool(rc, "rumble", true);
-    m->rumble_gain = !m->rumble ? 0.0f : !rv || !strcmp(rv, "1") || !strcmp(rv, "on") || !strcmp(rv, "true")
-                                             ? 1.0f
-                                             : SDL_clamp(atoi(rv), 0, 300) / 100.0f;
+    m->shake_gain[IM_SHAKE_PAD] = shake_gain(rc, "rumble");
+    const Config *wf = game && cfg_get(game, "wheel.force") ? game : global;
+    m->shake_gain[IM_SHAKE_WHEEL] =
+        cfg_get(wf, "wheel.force") ? shake_gain(wf, "wheel.force") : m->shake_gain[IM_SHAKE_PAD];
+    const Config *gr = game && cfg_get(game, "gun.rumble") ? game : global;
+    m->shake_gain[IM_SHAKE_GUN] =
+        cfg_get(gr, "gun.rumble") ? shake_gain(gr, "gun.rumble") : m->shake_gain[IM_SHAKE_PAD];
     m->dc_pause = cfg_bool(global, "pad.dcpause", true);
 #ifdef XBASED_UWP
     m->bg_ignore = false;   /* (the Xbox: the app is always the one in front) */
 #else
     m->bg_ignore = cfg_bool(global, "pad.bgignore", false);
 #endif
-    im_set_face(global);
+    im_set_face(game, global);
     const Config *ms = game && cfg_get(game, "mouse.stick") ? game : global;
     const char *stick = cfg_get(ms, "mouse.stick");
     m->mouse_stick = !stick ? 0 : !strcmp(stick, "left") ? 1 : !strcmp(stick, "right") ? 2 : 0;
@@ -1790,9 +1907,9 @@ void im_resolve(ImMap *m, const Config *global, const Config *game)
 
 static bool g_face_swap;
 
-void im_set_face(const Config *global)
+void im_set_face(const Config *game, const Config *global)
 {
-    const char *v = cfg_get(global, "pad.face");
+    const char *v = cfg_get(game && cfg_get(game, "pad.face") ? game : global, "pad.face");
     g_face_swap = v && !strcmp(v, "nintendo");
 }
 
@@ -2041,6 +2158,13 @@ static bool mouse_stick(const ImMap *m, float *ox, float *oy)
     return true;
 }
 
+/* a pad's element as its trigger's settings have it (any other as it is) */
+static float trigger_value(const ImMap *m, int pe, float pv)
+{
+    const int t = pe >= 1000 ? (pe - 1000) / 2 - SDL_GAMEPAD_AXIS_LEFT_TRIGGER : -1;
+    return t == 0 || t == 1 ? im_trigger(pv, m->trigger_dz[t], m->trigger_full[t]) : pv;
+}
+
 /* a Duke's input as a pad's element gives it */
 static float elem_value(const ImMap *m, SDL_Gamepad *pad, int i, int pe)
 {
@@ -2049,9 +2173,17 @@ static float elem_value(const ImMap *m, SDL_Gamepad *pad, int i, int pe)
         /* the Duke's pressure-sensitive buttons: a controller's own pressure */
         const float pr = pad_pressure(pad, im_face(pe - 1));
         pv = pr >= 0 ? pr : pv;
-    } else if (i >= IM_A && i <= IM_WHITE && (pe - 1000) / 2 >= SDL_GAMEPAD_AXIS_LEFT_TRIGGER) {
-        /* ... or a trigger's travel, as the triggers take it */
-        pv = im_trigger(pv, m->trigger_dz, m->trigger_full);
+    } else if (pe >= 1000 && (pe - 1000) / 2 >= SDL_GAMEPAD_AXIS_LEFT_TRIGGER) {
+        /* a trigger's travel, by its own settings; on a button that's on or
+         * off (the d-pad, Start...) only a digital one's */
+        const int t = (pe - 1000) / 2 - SDL_GAMEPAD_AXIS_LEFT_TRIGGER;
+        if ((i >= IM_A && i <= IM_WHITE) || i == IM_LT || i == IM_RT || (t < 2 && m->trigger_full[t] <= 0)) {
+            pv = trigger_value(m, pe, pv);
+        }
+    } else if (pe >= 1000 && (i == IM_LT || i == IM_RT)) {
+        /* a stick's way on a trigger: that trigger's settings */
+        const int t = i == IM_RT;
+        pv = im_trigger(pv, m->trigger_dz[t], m->trigger_full[t]);
     }
     return pv;
 }
@@ -2088,7 +2220,6 @@ void im_read_mouse(const ImMap *m, int p, const bool *keys, SDL_Gamepad *pad, bo
     for (int i = 0; i < 8; i++) {
         float a = v[IM_A + i];
         if (IM_A + i == IM_LT || IM_A + i == IM_RT) {
-            a = im_trigger(a, m->trigger_dz, m->trigger_full);
             out->analog[i] = (uint8_t)(a >= 1 ? 255 : a * 255);
             continue;
         }
@@ -2137,10 +2268,7 @@ void im_wheel_inputs(const ImMap *m, int p, int wheel, const bool *keys, SDL_Gam
             kv = keys[SDL_GetScancodeFromKey(k, NULL)] ? 1.0f : 0.0f;
         }
         const int pe = m->wpad[p][i];
-        float pv = pad_value(pad, pe);
-        if (pe >= 1000 && (pe - 1000) / 2 >= SDL_GAMEPAD_AXIS_LEFT_TRIGGER) {
-            pv = im_trigger(pv, m->trigger_dz, m->trigger_full);
-        }
+        const float pv = trigger_value(m, pe, pad_value(pad, pe));
         v[i] = kv > pv ? kv : pv;
         const int code = wheel < 0 ? 0 : mi >= 0 && m->wm_src[mi][i] >= 0 ? m->wm_src[mi][i] : wh_default(wheel, i);
         wv[i] = wh_value(wheel, code);
@@ -2219,10 +2347,7 @@ static float sbc_input(const ImMap *m, int p, const bool *keys, SDL_Gamepad *pad
         kv = keys[SDL_GetScancodeFromKey(k, NULL)] ? 1.0f : 0.0f;
     }
     const int pe = m->spad[p][i];
-    float pv = pad_value(pad, pe);
-    if (pe >= 1000 && (pe - 1000) / 2 >= SDL_GAMEPAD_AXIS_LEFT_TRIGGER) {
-        pv = im_trigger(pv, m->trigger_dz, m->trigger_full);
-    }
+    const float pv = trigger_value(m, pe, pad_value(pad, pe));
     return kv > pv ? kv : pv;
 }
 
@@ -2239,10 +2364,7 @@ void im_gun_inputs(const ImMap *m, int p, const bool *keys, SDL_Gamepad *pad, ui
             kv = keys[SDL_GetScancodeFromKey(k, NULL)] ? 1.0f : 0.0f;
         }
         const int pe = m->gpad[p][i];
-        float pv = pad_value(pad, pe);
-        if (pe >= 1000 && (pe - 1000) / 2 >= SDL_GAMEPAD_AXIS_LEFT_TRIGGER) {
-            pv = im_trigger(pv, m->trigger_dz, m->trigger_full);
-        }
+        const float pv = trigger_value(m, pe, pad_value(pad, pe));
         v[i] = kv > pv ? kv : pv;
     }
 }
@@ -2406,11 +2528,8 @@ void im_apply_modes(const ImMap *m, int p, ImPad *io, uint64_t now_ms)
     }
 }
 
-uint16_t im_rumble(const ImMap *m, uint16_t v)
+uint16_t im_rumble(const ImMap *m, int what, uint16_t v)
 {
-    if (!m->rumble) {
-        return 0;
-    }
-    const float g = (float)v * m->rumble_gain;
+    const float g = (float)v * m->shake_gain[what];
     return (uint16_t)(g >= 65535.0f ? 65535 : g);
 }

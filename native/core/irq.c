@@ -75,7 +75,7 @@ static unsigned g_speed = 1;
 
 void nc_speed_set(unsigned n)
 {
-    __atomic_store_n(&g_speed, n < 1 ? 1u : n > 16 ? 16u : n, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_speed, n < 1 ? 1u : n > 32 ? 32u : n, __ATOMIC_RELEASE);
 }
 
 unsigned nc_speed(void)

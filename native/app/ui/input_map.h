@@ -75,8 +75,12 @@ void im_clear_map(Config *c, int player);
  * written beside a controller's change takes the new default. True if c had
  * any. */
 bool im_keys_migrate(Config *c, const Config *base);
+void im_pad_name(SDL_JoystickID id, char *out, size_t n);    /* a controller, by its name */
 void im_device_name(const Config *c, int player, char *out, size_t n);
 void im_cycle_device(Config *c, int player, int delta);
+/* what vibrates: a controller, a wheel, a controller that is a light gun */
+enum { IM_SHAKE_PAD, IM_SHAKE_WHEEL, IM_SHAKE_GUN, IM_SHAKES };
+
 /* A player's device as the settings have it: IM_DEV_NONE, IM_DEV_KEYBOARD,
  * IM_DEV_TOUCH (Android: the touch screen's controller), 0 auto, k the k-th
  * gamepad, IM_DEV_WHEEL + k the k-th wheel */
@@ -221,12 +225,12 @@ int im_pad_extra_button(SDL_JoystickID id, int raw);
  * and SDL's button (SDL_BUTTON_LEFT..X2); no key's code has it. */
 #define IM_KEY_MOUSE 0x10000000u
 
-/* The face buttons' layout (pad.face, global): "nintendo" swaps A and B,
+/* The face buttons' layout (pad.face): "nintendo" swaps A and B,
  * and X and Y (A on the right, B at the bottom, as Nintendo prints them),
  * everywhere a controller's buttons are read: the menus, the games, the
  * buttons assigned and the shortcuts (#337). im_face turns a button SDL
  * reports by position into the one it stands for, and back. */
-void im_set_face(const Config *global);
+void im_set_face(const Config *game, const Config *global);
 int im_face(int button);
 /* An original Xbox pad's white or black on Linux's xpad driver (raw
  * joystick buttons SDL's gamepad mapping leaves out): the shoulder button
@@ -258,7 +262,6 @@ typedef struct ImMap {
     SDL_Keycode hotkey[IM_HOTKEYS];
     uint8_t hk_mod[IM_HOTKEYS];     /* 1 Ctrl, 2 Alt, 4 Shift: held with the key */
     int hk_pad[IM_HOTKEYS];         /* IM_HKP_* */
-    unsigned ff_speed;              /* ff.speed: how many times as fast fast forward goes (#910) */
     /* each stick's own, [0] the left one and [1] the right one (im_stick_value) */
     float deadzone[2];
     float stick_antidz[2];      /* the least a stick out of its dead zone gives, 0..1 */
@@ -267,11 +270,13 @@ typedef struct ImMap {
     bool curve_on[2];           /* a response curve other than linear (#356) */
     float curve[2][4];          /* ... the output at 20, 40, 60 and 80 % of the travel, 0..1 */
     uint8_t linvert, rinvert;   /* stick.linvert, stick.rinvert: the axes turned over, 1 X, 2 Y */
-    float trigger_dz;           /* trigger.deadzone: travel ignored at the start, 0..1 */
-    float trigger_full;         /* trigger.full: the travel that is already a full press */
+    float trigger_dz[2];        /* trigger.ldeadzone, rdeadzone: travel ignored at the start, 0..1 */
+    float trigger_full[2];      /* trigger.lfull, rfull: the travel that is already a full press (0 trigger.digital's) */
     float press_amount;         /* press.amount: the face buttons' pressure while IM_PRESS is held, 0..1 */
-    bool rumble;
-    float rumble_gain;          /* rumble: its strength, 1 = the game's own (0..3, the game's over the global) */
+    /* the strengths, 1 = the game's own (0..3, the game's over the global):
+     * rumble, a wheel's (wheel.force) and a light gun's (gun.rumble), these
+     * two the first's while they aren't set */
+    float shake_gain[IM_SHAKES];
     uint8_t mode[4][IM_MODES];  /* each button's IM_MODE_* (mode.p1.a), with the mapping */
     bool dc_pause;          /* a player's controller gone mid-game: the menu (pad.dcpause, #400) */
     bool bg_ignore;         /* the controllers not the game's while its window isn't in front (pad.bgignore, #592) */
@@ -283,9 +288,6 @@ typedef struct ImMap {
     bool gun_point;         /* gun.aim=point: a stick's push is where the sight is, the middle at rest (#771) */
 } ImMap;
 void im_resolve(ImMap *m, const Config *global, const Config *game);
-/* Fast forward's speed (ff.speed, #910): 4 unless set, at most the 16 the
- * console's own can go to (nc_speed_set) */
-#define IM_FF_SPEED 4
 
 /* The sticks' settings, each stick its own (#404): stick.ldeadzone,
  * stick.lantidz, stick.lrange and stick.lshape for the left one, the same
@@ -295,7 +297,7 @@ void im_resolve(ImMap *m, const Config *global, const Config *game);
  * strong or custom, custom's points stick.lcp1-4 (the output in % at 20,
  * 40, 60 and 80 % of the travel). */
 enum { IM_SK_DEADZONE, IM_SK_ANTIDZ, IM_SK_RANGE, IM_SK_SHAPE, IM_SK_CURVE, IM_SK_CP1, IM_SK_CP2, IM_SK_CP3,
-       IM_SK_CP4, IM_SK_COUNT };
+       IM_SK_CP4, IM_SK_INVERT, IM_SK_COUNT };
 const char *im_stick_key(int stick, int what);
 /* A stick's settings taken out of c: the defaults again (a game's: the global ones) */
 void im_stick_reset(Config *c, int stick);
@@ -306,6 +308,22 @@ const char *im_stick_value(const Config *game, const Config *global, int stick, 
 /* A file's keys for both sticks turned into each side's (a side already
  * set keeps its value), so the two can be set apart; true when it changed. */
 bool im_stick_split(Config *c);
+/* A trigger's settings (0 left, 1 right) as they apply: its dead zone and the
+ * travel of a full press, 0 when any press past the dead zone is one
+ * (trigger.digital). game may be NULL. */
+enum { IM_TR_DEADZONE, IM_TR_FULL, IM_TR_COUNT };
+const char *im_trigger_key(int trigger, int what);
+bool im_trigger_digital(const Config *game, const Config *global, int trigger);
+void im_trigger_get(const Config *game, const Config *global, int trigger, float *dz, float *full);
+/* both triggers' settings taken out of c, as im_stick_reset */
+void im_trigger_reset(Config *c);
+/* A stick's settings, as they apply in c (a game's: over global), given to
+ * the other one */
+void im_stick_copy(Config *c, const Config *global, int from);
+/* The accessories' options from before the slots (voice, mu, usbkbd) turned
+ * into slots= (native/dev/usb.h); global: a game's c over it, else NULL;
+ * true when it changed. */
+bool im_slots_migrate(Config *c, const Config *global);
 /* A stick's response curve as it applies (game may be NULL): its four
  * points (0..1) in out; false when it's linear. */
 bool im_stick_curve(const Config *game, const Config *global, int stick, float out[4]);
@@ -364,7 +382,7 @@ void im_sbc_seed(int p, uint8_t switches, int gear, int tuner);
  * read: toggled buttons held down until pressed again, held ones tapped as
  * they go down and as they come up. Called once a read, in order. */
 void im_apply_modes(const ImMap *m, int p, ImPad *io, uint64_t now_ms);
-/* a game's rumble (0..65535 each motor) at the strength set */
-uint16_t im_rumble(const ImMap *m, uint16_t v);
+/* a game's rumble (0..65535 each motor) at the strength set for what (IM_SHAKE_*) */
+uint16_t im_rumble(const ImMap *m, int what, uint16_t v);
 
 #endif

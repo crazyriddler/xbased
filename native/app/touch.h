@@ -22,6 +22,7 @@
 #define NC_TOUCH_H
 
 #ifdef __ANDROID__
+#include "native/app/ui/config.h"
 #include "native/dev/usb.h"
 #include <SDL3/SDL.h>
 #include <stdbool.h>
@@ -61,8 +62,11 @@ void touch_release_all(void);
 bool touch_take_tap(void);
 /* the controller's menu button pressed since the last ask */
 bool touch_take_menu(void);
-/* the editor on (from the in-game menu), until its Done */
+/* the editor on (from the in-game menu, or the settings), until its Done */
 void touch_edit(bool on);
+/* what the editor sets, into a settings file's lines: the layout, the
+ * opacity and the sticks' clicks */
+void touch_store(Config *c);
 bool touch_editing(void);
 #endif
 #endif

@@ -100,8 +100,9 @@ static const CfgDoc k_docs[] = {
     {"stick.*curve", "Response curve: linear, relaxed, aggressive, strong or custom (the cp1 to cp4 lines)"},
     {"stick.*cp#", "Custom response curve: percent out at 20, 40, 60 and 80% of the travel (cp1 to cp4)"},
     {"stick.*invert", "Invert stick: off, y, x or xy"},
-    {"trigger.deadzone", "Trigger dead zone: percent where a trigger starts to count, 0 to 50"},
-    {"trigger.full", "Full press at: percent of a trigger's travel that is a full press, 50 to 100"},
+    {"trigger.*deadzone", "Trigger dead zone (l left, r right): percent where a trigger starts to count, 0 to 50"},
+    {"trigger.digital", "Triggers in digital mode (any press past the dead zone is a full one): off, left, right or both"},
+    {"trigger.*full", "Full press at (l left, r right): percent of a trigger's travel that is a full press, 50 to 100"},
     {"press.amount", "Pressure with the modifier: how hard face buttons press while it's held, percent 10 to 90"},
     {"rumble", "Vibration: 0 off, 1 full, or a percent (25 to 300)"},
     {"pad.dcpause", "Pause when a controller disconnects: 1 opens the menu until Resume, 0 doesn't"},
@@ -125,16 +126,15 @@ static const CfgDoc k_docs[] = {
 #endif
     {"mouse.stick", "Player 1's mouse moves a stick: off, right or left"},
     {"mouse.sens", "Mouse sensitivity: percent, 10 to 400"},
+    {"wheel.force", "A wheel's force feedback: 0 off, 1 full, or a percent (25 to 300); unset, as rumble"},
+    {"gun.rumble", "A light gun's vibration: 0 off, 1 full, or a percent (25 to 300); unset, as rumble"},
     {"gun.sight", "Light gun sight: on, stick (only guns aimed with a stick) or off"},
     {"gun.aim", "A light gun on a stick: move (the stick moves the sight) or point (the stick points at the spot)"},
-    {"voice", "Xbox Communicator in player 1's controller: 1 plugged in, 0 not"},
+    {"slots", "Accessories in player 1's controller, its two slots: none, voice (the Communicator), mu (a memory unit) or "
+              "keyboard (yours, as the console's USB one), as in voice,mu"},
     {"voice.mic", "Communicator microphone: the device's name (empty: the system's default)"},
-    {"voice.device", "Communicator output: the name of the device its voices are heard on (empty: the system's default; "
-                     "xbased.ini only)"},
+    {"voice.device", "Communicator output: the name of the device its voices are heard on (empty: the system's default)"},
     {"voice.volume", "Communicator volume: percent, 0 to 200"},
-    {"mu", "Memory unit in player 1's controller: 1 plugged in, 0 not"},
-    {"usbkbd", "USB keyboard, for the games that take one (Phantasy Star Online): 1 plugged in, 0 not"},
-    {"ff.speed", "Fast forward speed: how many times faster the game goes, 2 to 16"},
     {"hk.*", "Keyboard shortcut: [Ctrl+][Alt+][Shift+]<key's name>, or none"},
     {"hkpad.*", "Controller shortcut: none, guide, touchpad, share, paddle1-4, misc2-6, button<n> (a controller's own button outside SDL's mapping, a handheld's M1 or M2), or guide+ or back+ a button (back+start)"},
     /* system */

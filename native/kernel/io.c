@@ -255,7 +255,7 @@ static char g_hdd_root[256] = "/data/local/tmp/native/hdd";
 #define PART_NUMBERS 10
 /* A memory unit in a controller (#533): \Device\MU_n, XAPI's name for it
  * (one for each slot), the folder mu beside the hard disk's (part_dir) and
- * this number past the partitions'. Only with mu=1 (NC_MU), as its USB
+ * this number past the partitions'. Only with one in a slot (NC_MU), as its USB
  * device is plugged in (dev/xmu.c): one unit, whichever n the title opens.
  * 8 MB, as FATX lays it out: the superblock and the FAT in the first 8 KB,
  * 511 clusters of 16 KB after them, one the root folder's. */

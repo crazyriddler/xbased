@@ -853,7 +853,7 @@ static void gun_button(float bx, float by, float r, UiColor col, const char *tex
 }
 
 /* The parts, over the lines: l->lx, ly the sight's push, rx, ry the thumbstick's */
-static void gun_parts(const Place *p, const Lit *l)
+static void gun_parts(const Place *p, const Lit *l, bool sight)
 {
     const float s = p->s;
     const UiColor body = {0x19, 0x2E, 0x13, 0xFF}, deep = {0x0C, 0x16, 0x0A, 0xFF};
@@ -944,7 +944,7 @@ static void gun_parts(const Place *p, const Lit *l)
         ui_ring(kx, ky, r * 0.6f, r * 0.6f, 0, 1.2f, ui_alpha(on > 0 ? UI_GREEN_HI : UI_GREEN_DIM, 0.7f));
     }
     /* the sight in front of the muzzle, moved the way it's pushed */
-    {
+    if (sight) {
         const float on = fmaxf(fmaxf(l->on[IG_AIM_UP], l->on[IG_AIM_DOWN]),
                                fmaxf(l->on[IG_AIM_LEFT], l->on[IG_AIM_RIGHT]));
         const float cx = PX(p, k_gaim[0] + l->lx * 26), cy = PY(p, k_gaim[1] - l->ly * 26), r = 30 * s;
@@ -1081,7 +1081,9 @@ static void binding_parts(const Config *c, int input, char *k, size_t kn, char *
 /* the keys beside the elements: not on an Xbox without a keyboard, not for a wheel's own */
 static bool keys_shown(void)
 {
-    return im_keyboard() && !(g_set == SET_WHEEL && g_wk >= 0);
+    const int dev = im_device_for(&D.global, D.editing_game ? &D.game : NULL, D.player);
+    return im_keyboard() && !(g_set == SET_WHEEL && g_wk >= 0) &&
+           (dev == IM_DEV_KEYBOARD || !dash_player_pad(D.player, dev));
 }
 
 /* "key  ·  element": a stick's four keys (up, left, down, right: WASD) and
@@ -1252,24 +1254,25 @@ typedef struct {
     int tex_w;
 } Layout;
 
-static void layout(Layout *L, float top)
+/* (from x0 on where the options are at its left, 0 the whole width) */
+static void layout(Layout *L, float x0, float top)
 {
     const float W = ui_w(), H = ui_h();
-    const float margin = W < 1100 ? 36 : 56, gap = 22;
+    const float margin = W < 1100 ? 36 : 56, left = x0 > 0 ? x0 : margin, gap = x0 > 0 ? 18 : 22;
     L->top = top;
     const float bottom = H - 86;
     /* the picture as wide as the columns leave, as tall as the rows */
-    float pw = W - 2 * margin - 2 * gap - 2 * 250;
+    float pw = W - left - margin - 2 * gap - 2 * (x0 > 0 ? 205 : 250);
     pw = fminf(pw, (bottom - L->top + 10) * DK_CW / DK_CH);
     pw = pw > 560 ? 560 : pw < 280 ? 280 : pw;
-    L->colw = (W - 2 * margin - 2 * gap - pw) / 2;
-    L->lx = margin;
+    L->colw = (W - left - margin - 2 * gap - pw) / 2;
+    L->lx = left;
     L->rx = W - margin - L->colw;
     L->row_h = fminf(48, (bottom - L->top) / (float)NR);
     const float s = pw / DK_CW;
     const float ph = DK_CH * s;
     L->pic.s = s;
-    L->pic.x = margin + L->colw + gap;
+    L->pic.x = left + L->colw + gap;
     L->pic.y = L->top + ((bottom - L->top) - ph) / 2;
     L->tex_w = (int)(pw * ui_scale() + 0.5f);
 }
@@ -1326,7 +1329,8 @@ static bool draw_item(const Layout *L, const Config *c, const Item *it, bool rig
     const float tx = right ? x + 8 : x + w - 8, fs1 = L->row_h >= 44 ? 17 : 15, fs2 = L->row_h >= 44 ? 21 : 19;
     ui_text_fit(tx, y + 1, item_label(it), fs1, sel ? UI_FONT_BOLD : UI_FONT_REGULAR, sel ? UI_WHITE : UI_GREY, align,
                 w - 16);
-    ui_text_fit(tx, y + fs1 + 2, val, fs2, sel ? UI_FONT_BOLD : UI_FONT_REGULAR,
+    const float vw = ui_text_width(val, fs2, UI_FONT_BOLD), vfs = vw > w - 16 ? fmaxf(fs2 * (w - 16) / vw, 14) : fs2;
+    ui_text_fit(tx, y + fs1 + 2 + (fs2 - vfs) / 2, val, vfs, sel ? UI_FONT_BOLD : UI_FONT_REGULAR,
                 sel || on > 0 ? UI_GREEN_HI : UI_GREEN, align, w - 16);
     return over;
 }
@@ -1423,8 +1427,24 @@ static void reset_yes(Dash *d)
 
 /* ---- the rows over the picture: the device, what the console sees, whose controls are shown */
 
-enum { TOP_DEVICE, TOP_KIND, TOP_VIEW };
-static const enum UiStr k_top_label[3] = {S_DEVICE, S_KIND, S_VIEW_OF};
+enum { TOP_DEVICE, TOP_KIND, TOP_VIEW, TOP_MOUSE, TOP_SENS, TOP_SIGHT, TOP_FORCE, TOP_GUN_RUMBLE, TOPS };
+static const enum UiStr k_top_label[TOPS] = {S_DEVICE,     S_KIND,      S_VIEW_OF, S_MOUSE_STICK,
+                                             S_MOUSE_SENS, S_GUN_SIGHT, S_W_FORCE, S_RUMBLE};
+
+/* The rows that are settings of their own, a game's over the global ones:
+ * their values in turn. The strengths are the vibration's while they aren't
+ * set (input_map.c im_resolve), and shown by their number. */
+static const struct {
+    const char *key;
+    const char *vals[9];
+    int n, def;
+    enum UiStr names[3];
+} k_top_opt[TOPS] = {
+    [TOP_MOUSE] = {"mouse.stick", {"off", "right", "left"}, 3, 0, {S_OFF, S_IN_RSTICK, S_IN_LSTICK}},
+    [TOP_SIGHT] = {"gun.sight", {"on", "stick", "off"}, 3, 0, {S_ON, S_SIGHT_STICK, S_OFF}},
+    [TOP_FORCE] = {"wheel.force", {"0", "25", "50", "75", "1", "125", "150", "200", "300"}, 9, 4, {0}},
+    [TOP_GUN_RUMBLE] = {"gun.rumble", {"0", "25", "50", "75", "1", "125", "150", "200", "300"}, 9, 4, {0}},
+};
 
 /* A game's controls as its screens show them: the global ones, its own over
  * them (#404); what's changed on them the game's own, which that turns on */
@@ -1456,14 +1476,39 @@ static int device_shown(int p)
     return im_device_for(&D.global, D.editing_game ? &D.game : NULL, p);
 }
 
+/* a player's device in these settings; on auto, what that is now after it:
+ * the controller connected, the wheel, or player 1's keyboard and mouse */
+void dash_device_name(const Config *c, int p, char *out, size_t n)
+{
+    im_device_name(c, p, out, n);
+    if (im_device(c, p) != 0) {
+        return;
+    }
+    char now[128] = "";
+    SDL_Gamepad *pad = dash_player_pad(p, 0);
+    const int wheel = dash_player_wheel(p, 0);
+    if (pad) {
+        im_pad_name(SDL_GetGamepadID(pad), now, sizeof(now));
+    } else if (wheel >= 0) {
+        snprintf(now, sizeof(now), "%s", wh_name(wheel));
+#ifndef __ANDROID__     /* (there: the touch screen, im_device_name's) */
+    } else if (p == 0 && im_keyboard()) {
+        snprintf(now, sizeof(now), "%s", T(S_KB_MOUSE));
+#endif
+    }
+    if (now[0]) {
+        snprintf(out, n, "%s (%s)", T(S_AUTO), now);
+    }
+}
+
 void dash_device_text(int p, char *out, size_t n)
 {
     if (D.editing_game && !im_device_own(&D.game, p)) {
         char g[96];
-        im_device_name(&D.global, p, g, sizeof(g));
+        dash_device_name(&D.global, p, g, sizeof(g));
         snprintf(out, n, "%s (%s)", T(S_DEFAULT_GLOBAL), g);
     } else {
-        im_device_name(D.editing_game ? &D.game : &D.global, p, out, n);
+        dash_device_name(D.editing_game ? &D.game : &D.global, p, out, n);
     }
 }
 static int g_view[4] = {-1, -1, -1, -1};    /* "Show controls of": IM_KIND_*, -1 what the console sees */
@@ -1475,9 +1520,108 @@ static int kind_seen(bool device_is_wheel)
     return im_kind_of(set, im_kind_set(&D.global, D.player), D.player, device_is_wheel, dash_seen_title());
 }
 
+/* a row's place among its values: a game's own (-1 none), or with own false
+ * what applies */
+static int opt_at(int what, bool own)
+{
+    const char *key = k_top_opt[what].key;
+    const char *v = D.editing_game ? cfg_get(&D.game, key) : NULL;
+    if (!v && D.editing_game && own) {
+        return -1;
+    }
+    v = v ? v : cfg_get(&D.global, key);
+    if (!v && k_top_opt[what].n == 9) {
+        v = D.editing_game ? cfg_get(&D.game, "rumble") : NULL;
+        v = v ? v : cfg_get(&D.global, "rumble");
+    }
+    for (int i = 0; v && i < k_top_opt[what].n; i++) {
+        if (!strcmp(v, k_top_opt[what].vals[i])) {
+            return i;
+        }
+    }
+    return k_top_opt[what].def;
+}
+
+/* a strength's, 0..3 */
+static float opt_gain(int what)
+{
+    const int i = opt_at(what, false);
+    return i == 4 ? 1.0f : (float)atoi(k_top_opt[what].vals[i]) / 100.0f;
+}
+
+static void opt_value(int what, char *out, size_t n)
+{
+    char name[96];
+    const int at = opt_at(what, false);
+    if (k_top_opt[what].n == 3) {
+        snprintf(name, sizeof(name), "%s", T(k_top_opt[what].names[at]));
+    } else if (!at) {
+        snprintf(name, sizeof(name), "%s", T(S_OFF));
+    } else {
+        snprintf(name, sizeof(name), "%d%%", (int)lrintf(opt_gain(what) * 100));
+    }
+    if (opt_at(what, true) < 0) {
+        snprintf(out, n, "%s (%s)", T(S_DEFAULT_GLOBAL), name);
+    } else {
+        snprintf(out, n, "%s", name);
+    }
+}
+
+/* the values in turn; a game's: the global one before the first */
+static void opt_cycle(int what, int delta)
+{
+    Config *c = D.editing_game ? &D.game : &D.global;
+    const int first = D.editing_game ? -1 : 0, slots = k_top_opt[what].n - first;
+    const int to = first + (opt_at(what, true) - first + (delta < 0 ? slots - 1 : 1)) % slots;
+    if (to < 0) {
+        cfg_unset(c, k_top_opt[what].key);
+    } else {
+        cfg_set(c, k_top_opt[what].key, k_top_opt[what].vals[to]);
+    }
+}
+
+static int sens_shown(void)
+{
+    const Config *c = D.editing_game && cfg_get(&D.game, "mouse.sens") ? &D.game : &D.global;
+    return cfg_int(c, "mouse.sens", 100);
+}
+
+/* The mouse is shown for this player: player 1 with the keyboard, chosen or
+ * on auto with no controller connected */
+static bool mouse_plays(void)
+{
+#if defined(XBASED_UWP) || defined(__ANDROID__)
+    return false;
+#else
+    const int dev = device_shown(D.player);
+    return D.player == 0 && (dev == IM_DEV_KEYBOARD || (dev == 0 && !dash_player_pad(0, 0)));
+#endif
+}
+
+/* A mouse between the controller's grips, moved to where its stick goes */
+static void mouse_draw(const Place *p, float mx, float my)
+{
+    const float s = p->s, w = 130 * s, h = 200 * s;
+    const float cx = PX(p, k_jewel[0] + mx * 45), cy = PY(p, 1225 - my * 45), x = cx - w / 2, y = cy - h / 2;
+    ui_glow(cx, cy, h, ui_alpha(UI_GREEN, 0.3f));
+    ui_round(x, y, w, h, w * 0.48f, (UiColor){0x19, 0x2E, 0x13, 0xFF});
+    ui_round_outline(x, y, w, h, w * 0.48f, 2, UI_GREEN_HI);
+    ui_line(cx, y + 2, cx, y + h * 0.4f, 1.4f, UI_GREEN);
+    ui_line(x + 2, y + h * 0.4f, x + w - 2, y + h * 0.4f, 1.4f, UI_GREEN);
+    ui_round(cx - 9 * s, y + h * 0.12f, 18 * s, h * 0.2f, 9 * s, UI_GREEN_HI);
+}
+
 static void top_value(int what, bool device_is_wheel, char *out, size_t n)
 {
-    if (what == TOP_DEVICE) {
+    if (k_top_opt[what].key) {
+        opt_value(what, out, n);
+    } else if (what == TOP_SENS) {
+        if (D.editing_game && !cfg_get(&D.game, "mouse.sens")) {
+            snprintf(out, n, "%s (%d%%)", T(S_DEFAULT_GLOBAL), sens_shown());
+        } else {
+            snprintf(out, n, "%d%%", sens_shown());
+        }
+    } else if (what == TOP_DEVICE) {
         dash_device_text(D.player, out, n);
     } else if (what == TOP_KIND) {
         const int set = im_kind_set(D.editing_game ? &D.game : &D.global, D.player);
@@ -1493,9 +1637,62 @@ static void top_value(int what, bool device_is_wheel, char *out, size_t n)
     }
 }
 
+/* An option's block: its name over its value, which has the arrows that
+ * change it at its sides while it's selected. A value too long for a line
+ * has what it stands for, in brackets, on a line of its own. */
+static void top_draw(float x, float y, float w, float h, int what, bool device_is_wheel, bool sel)
+{
+    char val[160], more[160] = "";
+    top_value(what, device_is_wheel, val, sizeof(val));
+    const float room = w - 60, cx = x + w / 2;
+    char *in = strstr(val, " (");
+    if (in && ui_text_width(val, 21, UI_FONT_BOLD) > room) {
+        snprintf(more, sizeof(more), "%s", in + 2);
+        more[strlen(more) - 1] = 0;
+        *in = 0;
+    }
+    if (sel) {
+        const float pulse = 0.75f + 0.25f * sinf((float)ui_time() * 4);
+        ui_round(x, y, w, h, 12, UI_GREEN_DARK);
+        ui_round(x, y, w, h, 12, ui_alpha(UI_GREEN, 0.26f * pulse));
+        ui_round_outline(x, y, w, h, 12, 2, ui_alpha(UI_GREEN_HI, 0.9f * pulse));
+    } else {
+        ui_round(x, y, w, h, 12, UI_PANEL);
+        ui_round_outline(x, y, w, h, 12, 1.5f, ui_alpha(UI_GREEN, 0.4f));
+    }
+    const float vw = ui_text_width(val, 21, UI_FONT_BOLD), fs = vw > room ? fmaxf(21 * room / vw, 14) : 21;
+    const float th = 17 + 7 + fs + (more[0] ? 5 + 17 : 0), ty = y + (h - th) / 2 - 2, vy = ty + 17 + 7;
+    const UiColor vc = sel ? UI_GREEN_HI : UI_GREEN;
+    ui_text_fit(cx, ty, T(k_top_label[what]), 17, UI_FONT_REGULAR, sel ? UI_WHITE : UI_GREY, UI_ALIGN_CENTER, w - 24);
+    ui_text_fit(cx, vy, val, fs, UI_FONT_BOLD, vc, UI_ALIGN_CENTER, room);
+    if (more[0]) {
+        ui_text_fit(cx, vy + fs + 5, more, 17, UI_FONT_REGULAR, vc, UI_ALIGN_CENTER, w - 24);
+    }
+    if (sel) {
+        ui_text(x + 14, vy, "<", 21, UI_FONT_BOLD, vc, UI_ALIGN_LEFT);
+        ui_text(x + w - 14, vy, ">", 21, UI_FONT_BOLD, vc, UI_ALIGN_RIGHT);
+    }
+}
+
 static void top_cycle(int what, int delta, bool device_is_wheel)
 {
-    if (what == TOP_DEVICE) {
+    if (k_top_opt[what].key) {
+        opt_cycle(what, delta);
+        SDL_Gamepad *gp = what == TOP_GUN_RUMBLE ? dash_player_pad(D.player, device_shown(D.player)) : NULL;
+        if (gp) {
+            /* felt as it changes (a third: what 300% makes whole) */
+            const Uint16 m = (Uint16)(65535 * fminf(opt_gain(what) / 3, 1));
+            SDL_RumbleGamepad(gp, m, m, m ? 400 : 0);
+        }
+    } else if (what == TOP_SENS) {
+        const char *gv = cfg_get(&D.global, "mouse.sens");
+        const int g = gv ? atoi(gv) : 100, x = sens_shown() + (delta < 0 ? -10 : 10);
+        if (D.editing_game && x == g) {
+            cfg_unset(&D.game, "mouse.sens");   /* back at the global one: that again */
+        } else {
+            cfg_set_int(D.editing_game ? &D.game : &D.global, "mouse.sens", x < 10 ? 10 : x > 400 ? 400 : x);
+        }
+    } else if (what == TOP_DEVICE) {
         if (D.editing_game) {
             im_cycle_game_device(&D.game, D.player, delta);
         } else {
@@ -1558,10 +1755,11 @@ static void sbc_remap_all(void)
 
 /* The page under the rows over it (col 0, those rows; col 3, the panel's
  * boxes) */
-static void sbc_page(const Config *c, float top, int *sel, int ntop, const int *tops, bool dev_wheel, bool focused)
+static void sbc_page(const Config *c, float left, float top, int *sel, int ntop, const int *tops, bool dev_wheel, bool focused)
 {
     const float W = ui_w(), bottom = ui_h() - 98;
-    const float w = fminf(W - 2 * (W < 1100 ? 36 : 56), (bottom - top) / 0.6f), x = (W - w) / 2, k = w / 1000;
+    const float wide = W - left - (W < 1100 ? 36 : 56), w = fminf(wide, (bottom - top) / 0.6f);
+    const float x = left + (wide - w) / 2, k = w / 1000;
     int col = *sel / 100, row = *sel % 100;
     g_sc = c;
     sbc_draw(x, top + 6, w, 1.0f, col == 3 ? row : -1, NULL, sbc_value, 0, -3, -1);
@@ -1625,7 +1823,8 @@ static void sbc_page(const Config *c, float top, int *sel, int ntop, const int *
         }
     }
     const int t = col == 0 ? tops[row] : -1;
-    const char *line = t == TOP_KIND ? T(S_H_KIND_SBC) : t == TOP_VIEW ? T(S_H_VIEW_OF) : NULL;
+    const char *line = t == TOP_KIND ? T(S_H_KIND_SBC) : t == TOP_VIEW ? T(S_H_VIEW_OF)
+                       : t == TOP_SENS ? T(S_H_MOUSE_SENS) : NULL;
     if (line) {
         ui_text_fit(W / 2, ui_h() - 84, line, 16, UI_FONT_REGULAR, UI_GREY, UI_ALIGN_CENTER, W - 120);
     }
@@ -1646,6 +1845,9 @@ void scr_padmap(void)
     const int dev = device_shown(D.player);
     g_wk = dash_player_wheel(D.player, dev);
     const bool dev_wheel = g_wk >= 0 || dev > IM_DEV_WHEEL;
+    if (D.editing_game) {
+        g_view[D.player] = -1;      /* (a game's has no row for it: what the console sees) */
+    }
     const int shown_kind = g_view[D.player] >= 0 ? g_view[D.player] : kind_seen(dev_wheel);
     g_set = g_wk >= 0 || shown_kind == IM_KIND_WHEEL ? SET_WHEEL : shown_kind == IM_KIND_GUN ? SET_GUN : SET_DUKE;
     const bool sbc = g_set == SET_DUKE && shown_kind == IM_KIND_SBC;
@@ -1653,17 +1855,47 @@ void scr_padmap(void)
     set_columns();
     /* the rows over the picture: the device and what the console sees (a
      * game's: its own, else the global ones), whose controls are shown (not
-     * for a wheel: its own) */
-    int tops[3], ntop = 0;
+     * for a wheel: its own), then what the mouse does for player 1 and a
+     * light gun's sight */
+    int tops[TOPS], ntop = 0;
     tops[ntop++] = TOP_DEVICE;
     tops[ntop++] = TOP_KIND;
     if (!D.editing_game && g_wk < 0) {
         tops[ntop++] = TOP_VIEW;
     }
-    /* under the header's line (110) with room around it, apart from each other */
-    const float top_y = 124, top_h = 32, top_gap = 8;
+    if (g_set == SET_GUN) {
+        tops[ntop++] = TOP_SIGHT;
+        if (dash_player_pad(D.player, dev)) {
+            tops[ntop++] = TOP_GUN_RUMBLE;  /* (the keyboard and the mouse have none) */
+        }
+    } else if (g_set == SET_WHEEL) {
+        tops[ntop++] = TOP_FORCE;
+    }
+    if (g_set != SET_GUN && g_wk < 0 && mouse_plays()) {
+        /* (a wheel is turned by it and Steel Battalion's lever moved, no stick to choose) */
+        if (g_set == SET_DUKE && !sbc) {
+            tops[ntop++] = TOP_MOUSE;
+        }
+        if (g_set == SET_WHEEL || sbc || opt_at(TOP_MOUSE, false)) {
+            tops[ntop++] = TOP_SENS;
+        }
+    }
+    /* each option a block of its own: one under another at the picture's
+     * left, or over it in a narrow window (4:3), as many a line as leave
+     * the lines alike */
+    const bool side = W >= 1100;
+    const float top_x = 60, top_y = side ? 134 : 122, top_gap = side ? 12 : 10;
+    const int a_line = side ? 1 : ntop <= 3 ? ntop : (ntop + 1) / 2, nlines = (ntop + a_line - 1) / a_line;
+    const float top_h = !side ? 70 : fminf(86, (ui_h() - 110 - top_y + top_gap) / (float)ntop - top_gap);
+    float tx[TOPS], ty[TOPS], tw[TOPS];
+    for (int i = 0; i < ntop; i++) {
+        const int ln = i / a_line, n = ln < nlines - 1 ? a_line : ntop - ln * a_line;
+        tw[i] = side ? 272 : (W - 2 * top_x - (float)(n - 1) * top_gap) / (float)n;
+        tx[i] = top_x + (float)(i % a_line) * (tw[i] + top_gap);
+        ty[i] = top_y + (float)ln * (top_h + top_gap);
+    }
     Layout L;
-    layout(&L, top_y + ntop * (top_h + top_gap) + 2);
+    layout(&L, side ? top_x + 272 + 20 : 0, side ? 126 : top_y + (float)nlines * (top_h + top_gap));
     /* the selection: row r of the rows over the picture (col 0), 100 + row
      * the left column, 200 + row the right */
     int *sel = &D.sel[SCR_PADMAP];
@@ -1726,28 +1958,41 @@ void scr_padmap(void)
             shown.on[it->input + i] = fmaxf(shown.on[it->input + i], pulse);
         }
     }
-    /* the rows over the picture */
+    /* what the selected option does, on the picture: the mouse and its
+     * stick, the wheel turned as hard as it's pushed */
+    const int opt = col == 0 && !testing ? tops[row] : -1;
+    const int mstick = g_set == SET_DUKE && (opt == TOP_MOUSE || opt == TOP_SENS) ? opt_at(TOP_MOUSE, false) : 0;
+    const float ot = (float)ui_time() * (opt == TOP_SENS ? 1.2f + sens_shown() / 60.0f : 2.4f);
+    if (mstick) {
+        const int at = mstick == 1 ? IM_RUP : IM_LUP;
+        *(mstick == 1 ? &shown.rx : &shown.lx) = cosf(ot);
+        *(mstick == 1 ? &shown.ry : &shown.ly) = sinf(ot);
+        for (int i = 0; i < 4; i++) {
+            shown.on[at + i] = 0.8f;
+        }
+    } else if (opt == TOP_SIGHT) {
+        shown.lx = cosf(ot) * 0.6f;
+        shown.ly = sinf(ot) * 0.6f;
+        shown.on[IG_AIM_UP] = 0.8f;
+    } else if (opt == TOP_FORCE && opt_gain(TOP_FORCE) > 0) {
+        shown.lx = sinf((float)ui_time() * 9) * 0.05f * opt_gain(TOP_FORCE);
+        shown.on[IW_STEER_L] = fminf(0.3f + opt_gain(TOP_FORCE) / 3, 1);
+    }
+    /* the options */
     for (int i = 0; i < ntop; i++) {
-        char val[160], line[240];
-        top_value(tops[i], dev_wheel, val, sizeof(val));
-        const bool s0 = col == 0 && row == i && !testing;
-        snprintf(line, sizeof(line), "%s   %s%s%s", T(k_top_label[tops[i]]), s0 ? "<  " : "", val, s0 ? "  >" : "");
-        const float tw = fminf(ui_text_width(line, 20, UI_FONT_BOLD) + 48, W - 160), bx = (W - tw) / 2;
-        const float by = top_y + i * (top_h + top_gap);
-        ui_capsule(bx, by, tw, top_h, s0, 1);
-        ui_capsule_text(W / 2, by + 5, line, 20, s0 ? UI_FONT_BOLD : UI_FONT_REGULAR, s0 ? UI_WHITE : UI_GREY,
-                        UI_ALIGN_CENTER, tw - 24);
-        if (focused && !testing && D.in.mx >= bx && D.in.mx < bx + tw && D.in.my >= by && D.in.my < by + top_h) {
+        const float bx = tx[i], bw = tw[i], by = ty[i];
+        top_draw(bx, by, bw, top_h, tops[i], dev_wheel, col == 0 && row == i && !testing);
+        if (focused && !testing && D.in.mx >= bx && D.in.mx < bx + bw && D.in.my >= by && D.in.my < by + top_h) {
             if (D.in.moved) {
                 *sel = i;
             }
             if (D.in.click) {
-                top_cycle(tops[i], D.in.mx > W / 2 ? 1 : -1, dev_wheel);
+                top_cycle(tops[i], D.in.mx > bx + bw / 2 ? 1 : -1, dev_wheel);
             }
         }
     }
     if (sbc) {
-        sbc_page(c, L.top, sel, ntop, tops, dev_wheel, focused);
+        sbc_page(c, L.lx, L.top, sel, ntop, tops, dev_wheel, focused);
         return;
     }
     if (g_set == SET_WHEEL) {
@@ -1764,8 +2009,15 @@ void scr_padmap(void)
     }
     if (g_set == SET_DUKE) {
         duke_parts(&L.pic, &shown, L.tex_w);
+        if (mstick) {
+            mouse_draw(&L.pic, cosf(ot), sinf(ot));
+        }
     } else if (g_set == SET_GUN) {
-        gun_parts(&L.pic, &shown);
+        Place gp = L.pic;
+        if (opt == TOP_GUN_RUMBLE) {
+            gp.x += sinf((float)ui_time() * 60) * 1.5f * opt_gain(TOP_GUN_RUMBLE);
+        }
+        gun_parts(&gp, &shown, opt != TOP_SIGHT || opt_at(TOP_SIGHT, false) != 2);
     }
     int hover = -1;
     for (int k = 0; k < 2; k++) {
@@ -1808,6 +2060,9 @@ void scr_padmap(void)
         } else if (D.in.left && col == 2) {
             col = 1;
             row = (int)lrintf(row * (g_ncol[0] - 1) / (float)(g_ncol[1] - 1));
+        } else if (D.in.left && col == 1 && side) {
+            col = 0;
+            row = 0;
         } else if (D.in.right && col == 1) {
             col = 2;
             row = (int)lrintf(row * (g_ncol[1] - 1) / (float)(g_ncol[0] - 1));
@@ -1899,6 +2154,11 @@ void scr_padmap(void)
                                              : kind_seen(dev_wheel) == IM_KIND_GUN ? S_H_KIND_GUN
                                                                                    : S_H_KIND)
                        : top == TOP_VIEW    ? T(S_H_VIEW_OF)
+                       : top == TOP_MOUSE   ? T(S_H_MOUSE)
+                       : top == TOP_SENS    ? T(S_H_MOUSE_SENS)
+                       : top == TOP_SIGHT   ? T(S_H_GUN_SIGHT)
+                       : top == TOP_FORCE   ? T(S_H_W_FORCE)
+                       : top == TOP_GUN_RUMBLE ? T(S_H_GUN_RUMBLE)
                        : si && si->input == IT_DEGREES ? T(S_H_DEGREES)
                        : si && si->input == IT_TEST    ? T(S_H_W_TEST)
                        : si && g_set == SET_GUN && si->ways == 4 && si->input == IG_AIM_UP ? T(S_H_G_AIM)
@@ -1959,6 +2219,32 @@ void pad_draw_target(float cx, float top, float w, int input)
     duke_parts(&p, &l, (int)(w * ui_scale() + 0.5f));
 }
 
+/* The Duke with what's pressed now on the controller used last, as the game
+ * gets it; its height */
+float pad_draw_live(float cx, float top, float w)
+{
+    const Place p = {.x = cx - w / 2, .y = top, .s = w / DK_CW};
+    const int player = D.player, set = g_set, wk = g_wk;
+    SDL_Gamepad *now = dash_active_pad();
+    D.player = 0;
+    for (int i = 0; i < 4 && now; i++) {
+        if (dash_player_pad(i, device_shown(i)) == now) {
+            D.player = i;
+            break;
+        }
+    }
+    g_set = SET_DUKE;
+    g_wk = -1;
+    Lit l;
+    read_lit(&l);
+    D.player = player;
+    g_set = set;
+    g_wk = wk;
+    duke_back(&p, &l, (int)(w * ui_scale() + 0.5f));
+    duke_parts(&p, &l, (int)(w * ui_scale() + 0.5f));
+    return DK_CH * p.s;
+}
+
 /* ... a light gun's, the sight or its stick pushed the way being set */
 void pad_draw_gun_target(float cx, float top, float w, int input)
 {
@@ -1981,7 +2267,7 @@ void pad_draw_gun_target(float cx, float top, float w, int input)
         }
     }
     gun_back(&p, (int)(w * ui_scale() + 0.5f));
-    gun_parts(&p, &l);
+    gun_parts(&p, &l, true);
 }
 
 /* ... and a wheel's, turned the way being set */

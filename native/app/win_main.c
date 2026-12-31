@@ -35,6 +35,7 @@
 #include "native/app/ui/pointer.h"
 #include "native/app/ui/ui.h"
 #include "hw/xbox/hle/calib.h"
+#include "hw/xbox/hle/vk/back.h"
 #include "hw/xbox/hle/vk/swapchain.h"
 #include "hw/xbox/hle/vk/display.h"
 #include "native/app/ui/xbox_data.h"
@@ -1517,15 +1518,17 @@ static void update_pads(bool focused)
         nc_pad_set(i, &s);
         uint16_t l = 0, r = 0;
         nc_pad_rumble(i, &l, &r);
-        l = pads ? im_rumble(&g_map, l) : 0;   /* at the strength set (#543) */
-        r = pads ? im_rumble(&g_map, r) : 0;
+        SDL_Gamepad *rp = pad ? pad : player_pad((int)i);
+        const int what = kind == IM_KIND_GUN ? IM_SHAKE_GUN : wk >= 0 && !rp ? IM_SHAKE_WHEEL : IM_SHAKE_PAD;
+        l = pads ? im_rumble(&g_map, what, l) : 0;   /* at the strength set (#543) */
+        r = pads ? im_rumble(&g_map, what, r) : 0;
         /* player 1's wheel with force feedback: a Chihiro game's motor
-         * turns it, at the rumble's strength (its shakes come with it) */
+         * turns it, at its own strength (its shakes come with it) */
         bool forced = false;
         if (i == 0 && wk >= 0) {
             NcWheelForce f;
             nc_wheel_force(&f);
-            const float gain = (float)im_rumble(&g_map, 32768) / 32768.0f;
+            const float gain = (float)im_rumble(&g_map, IM_SHAKE_WHEEL, 16384) / 16384.0f;
             forced = wh_force(wk, f.on && gain > 0 ? &f : NULL, gain);
             forced_wk = forced ? wk : -1;
         }
@@ -1534,7 +1537,6 @@ static void update_pads(bool focused)
             touch_rumble(l, r);     /* (the device's own: while its touch controller plays, or always, #836) */
         }
 #endif
-        SDL_Gamepad *rp = pad ? pad : player_pad((int)i);
         if ((rp || (wk >= 0 && !forced)) && (l != g_rumble[i][0] || r != g_rumble[i][1])) {
             if (rp) {
                 SDL_RumbleGamepad(rp, l, r, l || r ? 1000 : 0);
@@ -2437,19 +2439,24 @@ static void live_read(const Config *global, const Config *game, int *aniso, int 
     snprintf(shaders, sn, "%s", cfg_eff(global, game, "shaders", "hybrid"));
 }
 
-/* the devices it's heard on and its screen: the game's over the global
- * ones, an empty one the system's own */
+/* a device chosen by its name: the game's over the global one, "" the
+ * system's own */
+static void live_name(const Config *global, const Config *game, const char *key, char *out, size_t n)
+{
+    const char *v = cfg_get(game, key);
+    v = v ? v : cfg_get(global, key);
+    snprintf(out, n, "%s", v ? v : "");
+}
+
+/* the devices it's heard on and its screen */
 static void live_devices(const Config *global, const Config *game, LiveDevices *d)
 {
     static const char *const keys[NC_SOUND_KINDS] = {"audio.device", "voice.mic", "voice.device"};
     memset(d, 0, sizeof(*d));
-    for (int i = 0; i <= NC_SOUND_KINDS; i++) {
-        const char *key = i < NC_SOUND_KINDS ? keys[i] : "monitor";
-        const char *v = cfg_get(game, key);
-        v = v ? v : cfg_get(global, key);
-        snprintf(i < NC_SOUND_KINDS ? d->sound[i] : d->screen, i < NC_SOUND_KINDS ? NC_SOUND_NAME : SCREEN_NAME, "%s",
-                 v ? v : "");
+    for (int i = 0; i < NC_SOUND_KINDS; i++) {
+        live_name(global, game, keys[i], d->sound[i], sizeof(d->sound[i]));
     }
+    live_name(global, game, "monitor", d->screen, sizeof(d->screen));
     d->voice = atoi(cfg_eff(global, game, "voice.volume", "100"));
 }
 
@@ -2786,9 +2793,6 @@ static void ingame_menu(SDL_Window *win, bool *paused, bool minimized)
     touch_reload(&global);
 #endif
     pads_changed();
-    if (nc_speed() > 1) {
-        ff_apply();     /* (fast forward's own speed, changed with it on) */
-    }
     apply_cfg(&global, &game, true);
     if (act == DASH_INGAME_SAVE) {
         save_state(slot);
@@ -3042,11 +3046,83 @@ static SDL_Keymod mods_held(SDL_Keymod m)
 
 /* Fast forward: its shortcut held, or the toggle's on (#404), never in
  * online mode or a network game (the others' consoles go at theirs): the
- * console ff.speed times as fast (#910), whatever it is at (nc_speed_set,
- * #871: the frame rate lifted alone, before, sped up only the games that go
- * by their frames), its sign in the picture's corner. The frame rate's limit
- * goes meanwhile. */
+ * console as fast as the device can (ff_pace), whatever it is at
+ * (nc_speed_set, #871: the frame rate lifted alone, before, sped up only the
+ * games that go by their frames), its sign in the picture's corner. The
+ * frame rate's limit goes meanwhile. */
 static bool g_ff_hold, g_ff_on;
+
+/* How many times as fast: the most the device gets anything out of. Asked
+ * for more than it can do, the console's vblanks, timers and sound, as many
+ * times more, take the time its game needs (Area 51's intro held to two
+ * hardware threads: 120 frames a second at 4 times, 155 at 8, 140 at 16, 83
+ * at 32). The game's frames alone tell, whatever its own frame rate is: a
+ * step down that keeps them is taken, one up that brings more too, any other
+ * goes back, each tried after a longer while. No frame at all (a load) tells
+ * nothing. The speed found stays for the next time. */
+enum { FF_LOOK_MS = 750, FF_WAIT = 8, FF_WAIT_MOST = 64 };
+static const uint8_t k_ff_step[] = {2, 3, 5, 7, 11, 16, 24, 32};
+
+static struct {
+    int step;               /* in k_ff_step */
+    int trial;              /* the step on trial: -1 down, 1 up, 0 none */
+    int next;               /* the one to try next */
+    int wait, waits;        /* looks left before it, and how many it takes after one that fails */
+    float ref;              /* the frames a second before the trial */
+    uint64_t at, frames;    /* the look's start */
+} g_ffp = {.step = 5, .next = -1, .waits = FF_WAIT};
+
+static void ff_look(void)
+{
+    g_ffp.at = SDL_GetTicks();
+    g_ffp.frames = hle_back_swap_count();
+}
+
+/* The next step on trial, or none if it is past an end */
+static void ff_try(float fps)
+{
+    const int to = g_ffp.step + g_ffp.next;
+    g_ffp.trial = 0;
+    if (to < 0 || to >= (int)SDL_arraysize(k_ff_step)) {
+        g_ffp.next = -g_ffp.next;
+        g_ffp.wait = g_ffp.waits;
+        return;
+    }
+    g_ffp.trial = g_ffp.next;
+    g_ffp.ref = fps;
+    g_ffp.step = to;
+}
+
+static void ff_pace(void)
+{
+    const uint64_t ms = SDL_GetTicks() - g_ffp.at;
+    if (nc_speed() <= 1 || ms < FF_LOOK_MS) {
+        return;
+    }
+    const uint64_t n = hle_back_swap_count() - g_ffp.frames;
+    ff_look();
+    if (!n || ms > 2 * FF_LOOK_MS) {
+        return;     /* a load, or a menu over the game meanwhile */
+    }
+    const float fps = (float)n * 1000 / (float)ms;
+    if (!g_ffp.trial) {
+        if (g_ffp.wait > 0) {
+            g_ffp.wait--;
+        } else {
+            ff_try(fps);
+        }
+    } else if (fps >= g_ffp.ref * (g_ffp.trial < 0 ? 0.97f : 1.04f)) {
+        g_ffp.waits = FF_WAIT;
+        ff_try(fps);    /* on the same way */
+    } else {
+        g_ffp.step -= g_ffp.trial;
+        g_ffp.next = -g_ffp.trial;
+        g_ffp.trial = 0;
+        g_ffp.wait = g_ffp.waits;
+        g_ffp.waits = SDL_min(g_ffp.waits * 2, FF_WAIT_MOST);
+    }
+    nc_speed_set(k_ff_step[g_ffp.step]);
+}
 
 static void ff_apply(void)
 {
@@ -3056,7 +3132,12 @@ static void ff_apply(void)
         snprintf(cap, sizeof(cap), "%d", on ? 0 : g_fps_cap);
         nc_prop_set("debug.xbased.fpscap", cap);
     }
-    nc_speed_set(on ? g_map.ff_speed : 1);
+    if (on && nc_speed() == 1) {
+        g_ffp.step -= g_ffp.trial;      /* (one cut short) */
+        g_ffp.trial = g_ffp.wait = 0;
+        ff_look();
+    }
+    nc_speed_set(on ? k_ff_step[g_ffp.step] : 1);
     hle_present_set_ff(on);
 }
 
@@ -3071,7 +3152,8 @@ static void cap_to_screen(SDL_Window *win)
     }
 }
 
-/* Each pass of the window's loop: off once a network game begins */
+/* Each pass of the window's loop: off once a network game begins, its
+ * speed as the device keeps up */
 static void ff_tick(void)
 {
     if (nc_speed() > 1 && nc_net_in_play()) {
@@ -3079,6 +3161,7 @@ static void ff_tick(void)
         g_ff_hold = g_ff_on = false;
         ff_apply();
     }
+    ff_pace();
 }
 
 void nc_win_ff_toggle(void)
@@ -4043,6 +4126,9 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
                     g_guide_alone = false;
                 } else if (gp && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_BACK) &&
                            SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_START)) {
+                    /* (the other's press, if it came with this one, would
+                     * close it: Start is Resume there, #980) */
+                    SDL_FlushEvent(SDL_EVENT_GAMEPAD_BUTTON_DOWN);
                     ingame_menu(win, &paused, minimized);
                 } else if (gp && b != SDL_GAMEPAD_BUTTON_BACK && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_BACK)) {
                     code = IM_HKP_BACK_WITH + b;

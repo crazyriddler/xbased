@@ -303,7 +303,7 @@ NcUsbDev *nc_comm_new(void)
         c->out_raw = fopen(raw, "wb");
     }
 #endif
-    nc_log("xbased-native-usb", "communicator in player 1's controller (slot A)%s", c->out_raw ? ", earpiece to a file" : "");
+    nc_log("xbased-native-usb", "communicator%s", c->out_raw ? ", earpiece to a file" : "");
     return &c->dev;
 }
 

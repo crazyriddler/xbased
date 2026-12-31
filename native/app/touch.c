@@ -329,15 +329,18 @@ static void take(int i, float x, float y)
 
 /* ---- the editor ---- */
 
-enum { BAR_SMALLER, BAR_BIGGER, BAR_FAINTER, BAR_STRONGER, BAR_RESET, BAR_DONE, BAR_N };
+/* two rows of buttons, BAR_CLICKS (L3 and R3 on their own, or the sticks
+ * tapped twice) as wide as two */
+enum { BAR_SMALLER, BAR_BIGGER, BAR_FAINTER, BAR_STRONGER, BAR_CLICKS, BAR_RESET, BAR_DONE, BAR_N };
 
 static void bar_box(int b, float *x, float *y, float *w, float *h)
 {
-    *w = 150;
+    const float bw = 160, gap = 14, all = 4 * bw + 3 * gap;
+    const int row = b >= BAR_CLICKS, col = !row ? b : b == BAR_CLICKS ? 0 : b - BAR_RESET + 2;
+    *w = b == BAR_CLICKS ? 2 * bw + gap : bw;
     *h = 54;
-    const float gap = 14, all = BAR_N * *w + (BAR_N - 1) * gap;
-    *x = (g_tc.uw - all) / 2 + b * (*w + gap);
-    *y = g_tc.uh / 2 - *h / 2;
+    *x = (g_tc.uw - all) / 2 + col * (bw + gap);
+    *y = g_tc.uh / 2 - *h - gap / 2 + row * (*h + gap);
 }
 
 static int bar_hit(float x, float y)
@@ -354,9 +357,8 @@ static int bar_hit(float x, float y)
 
 /* What the editor did, written as each finger lifts: left any other way than
  * by its Done (Back, the app closed), it lost the changes (#946) */
-static void save(void)
+void touch_store(Config *c)
 {
-    g_tc.dirty = false;
     char layout[1024] = "";
     size_t n = 0;
     for (int i = 0; i < NCTL; i++) {
@@ -368,18 +370,29 @@ static void save(void)
             }
         }
     }
-    Config c;
-    cfg_load(&c, cfg_global_path());
     if (layout[0]) {
-        cfg_set(&c, "touch.layout", layout);
+        cfg_set(c, "touch.layout", layout);
     } else {
-        cfg_unset(&c, "touch.layout");
+        cfg_unset(c, "touch.layout");
     }
     if (g_tc.opacity != 60) {
-        cfg_set_int(&c, "touch.opacity", g_tc.opacity);
+        cfg_set_int(c, "touch.opacity", g_tc.opacity);
     } else {
-        cfg_unset(&c, "touch.opacity");
+        cfg_unset(c, "touch.opacity");
     }
+    if (!g_tc.clicks) {
+        cfg_set(c, "touch.sticks", "tap");
+    } else {
+        cfg_unset(c, "touch.sticks");
+    }
+}
+
+static void save(void)
+{
+    g_tc.dirty = false;
+    Config c;
+    cfg_load(&c, cfg_global_path());
+    touch_store(&c);
     cfg_save(&c);
 }
 
@@ -401,12 +414,17 @@ static void bar_do(int b)
     case BAR_STRONGER:
         g_tc.opacity = g_tc.opacity < 90 ? g_tc.opacity + 10 : 100;
         break;
+    case BAR_CLICKS:
+        g_tc.clicks = !g_tc.clicks;
+        g_tc.sel = -1;
+        break;
     case BAR_RESET:
         for (int i = 0; i < NCTL; i++) {
             g_tc.dx[i] = g_tc.dy[i] = 0;
             g_tc.size[i] = 100;
         }
         g_tc.opacity = 60;
+        g_tc.clicks = true;
         g_tc.sel = -1;
         break;
     case BAR_DONE:
@@ -802,8 +820,8 @@ static void draw_all(void)
     if (!g_tc.editing) {
         return;
     }
-    static const enum UiStr k_bar[BAR_N] = {S_TOUCH_SMALLER, S_TOUCH_BIGGER, S_TOUCH_FAINTER,
-                                            S_TOUCH_STRONGER, S_TOUCH_RESET, S_TOUCH_DONE};
+    static const enum UiStr k_bar[BAR_N] = {S_TOUCH_SMALLER, S_TOUCH_BIGGER, S_TOUCH_FAINTER,  S_TOUCH_STRONGER,
+                                            S_TOUCH_STICKS_BTN, S_TOUCH_RESET, S_TOUCH_DONE};
     float bx, by, bw, bh;
     bar_box(0, &bx, &by, &bw, &bh);
     {
@@ -818,7 +836,13 @@ static void draw_all(void)
         const bool down = g_tc.bar_hit == b;
         ui_round(bx, by, bw, bh, 12, down ? (UiColor){0x3E, 0x7A, 0x12, 0xF0} : UI_PANEL);
         ui_round_outline(bx, by, bw, bh, 12, 1.5f, b == BAR_DONE ? UI_GREEN_HI : UI_GREEN);
-        ui_text_fit(bx + bw / 2, by + bh / 2 - 18 * 0.59f, T(k_bar[b]), 18, UI_FONT_REGULAR, UI_WHITE,
+        char t[128];
+        if (b == BAR_CLICKS) {
+            snprintf(t, sizeof(t), "L3 / R3: %s", T(g_tc.clicks ? S_TOUCH_STICKS_BTN : S_TOUCH_STICKS_TAP));
+        } else {
+            snprintf(t, sizeof(t), "%s", T(k_bar[b]));
+        }
+        ui_text_fit(bx + bw / 2, by + bh / 2 - 18 * 0.59f, t, 18, UI_FONT_REGULAR, UI_WHITE,
                     UI_ALIGN_CENTER, bw - 12);
     }
 }
