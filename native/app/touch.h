@@ -68,5 +68,13 @@ void touch_edit(bool on);
  * opacity and the sticks' clicks */
 void touch_store(Config *c);
 bool touch_editing(void);
+/* The settings' own way to what the editor sets for all the controls at
+ * once: their size in percent (the one most of them have), d steps of 10
+ * bigger or smaller, each control from its own; everything as it came */
+int touch_size(void);
+void touch_size_step(Config *c, int d);
+void touch_reset(Config *c);
+/* this phone in a box, with the controls on its screen to scale, as set */
+void touch_preview(float x, float y, float w, float h);
 #endif
 #endif

@@ -705,13 +705,13 @@ void scr_find(void)
         D.in.mx = D.in.my = -1;
         D.in.pad = in.pad;
     }
-    float lw = W - 140, ks = 52;
+    const float lx = 74, ly = 150, lh = F.editing ? H - ly - 110 : dash_list_h(ly, LIST_ROW);
+    float lw = W - 148, ks = 52;
     if (F.editing) {
-        dash_osk_fit(70, 520, 60, &lw, &ks);    /* (the keyboard beside it) */
+        dash_osk_fit(lx, 520, 60, &lw, &ks);    /* (the keyboard beside it) */
     }
-    const float lx = 70, ly = 140, lh = F.editing ? H - 140 - 110 : dash_list_h(140, 52);
     List l;
-    list_begin(&l, lx, ly, lw, lh, 52);
+    list_begin(&l, lx, ly, lw, lh, LIST_ROW);
     l.focused = !F.editing && !D.ask;
     char shown[96];
     snprintf(shown, sizeof(shown), "%s%s", F.q[0] ? F.q : (F.editing ? "" : T(S_SEARCH_HINT)),

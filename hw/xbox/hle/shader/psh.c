@@ -807,6 +807,9 @@ size_t hle_psh_glsl(const HlePshKey *k, char *buf, size_t cap, unsigned *unsuppo
             "  return (((c.a << 24) | (c.r << 16) | (c.g << 8) | c.b) & mask) == (key & mask);\n"
             "}\n" : "",
         cyl_decl);
+    if (k->compare & HLE_PSH_EVEN) {
+        put(&b, "%s", HLE_EVEN_GLSL);
+    }
     if (k->two_d) {
         /* a 2D stage's read at one of the pixel's places (ff.h HLE_2D_GLSL), by the
          * image's own steps, and the pixel's program at one. A stage off the console's
@@ -917,11 +920,18 @@ size_t hle_psh_glsl(const HlePshKey *k, char *buf, size_t cap, unsigned *unsuppo
             }
             if ((k->vol >> s) & 1) {
                 put(&b, "  vec4 t%u = samp3(%uu, vec3(nvproj(vTex%u).xy, 0.0));\n", s, s, s);
+            } else if (!s && (k->compare & HLE_PSH_EVEN)) {
+                put(&b, "  vec4 t0 = nveven();\n");
             } else if (k->two_d && plain_2d(k, s)) {
                 put(&b, "  vec4 t%u = samp2d(%uu, pl);\n", s, s);
             } else {
                 put(&b, "  vec4 t%u = samp(%uu, nvproj(vTex%u%s).xy);\n", s, s, s,
                     plain_2d(k, s) ? "S" : "");
+            }
+            if (!s && (k->compare & HLE_PSH_FINE)) {
+                const bool att = (k->fbfetch & ~HLE_FB_ZEQ) != 0;
+                put(&b, "  t0.rgb = %s%s.rgb;\n", att ? "subpassLoad(uFb)" : HLE_FINE_GLSL,
+                    att && k->out_bgra ? ".bgra" : "");
             }
             break;
         case HLE_PST_PROJECT3D:
@@ -975,11 +985,12 @@ size_t hle_psh_glsl(const HlePshKey *k, char *buf, size_t cap, unsigned *unsuppo
         case HLE_PST_DPNDNT_AR:
         case HLE_PST_DPNDNT_GB: {
             /* dependent read: the input stage's (a, r) or (g, b), colours in
-             * 0..1, are this stage's 2D coordinates, normalised whatever the
-             * texture's layout. Mercenaries' sky dome looks its fade up by
-             * the scene depth's top bytes (the depth read as A8R8G8B8): at
-             * its own coordinates (none written) the fade was 0 and the sky
-             * black. */
+             * 0..1 (NVIDIA's patent on these programs, US 6664963, divides
+             * their 255 steps by 255), are this stage's 2D coordinates,
+             * normalised whatever the texture's layout. Mercenaries' sky
+             * dome looks its fade up by the scene depth's top bytes (the
+             * depth read as A8R8G8B8): at its own coordinates (none
+             * written) the fade was 0 and the sky black. */
             unsigned in = s == 3 ? (k->input_tex >> 20) & 3 : s == 2 ? (k->input_tex >> 16) & 1 : 0;
             if (!s) {
                 unsup |= 1u << m;
@@ -991,6 +1002,9 @@ size_t hle_psh_glsl(const HlePshKey *k, char *buf, size_t cap, unsigned *unsuppo
                     "    t%u = texture(sampler2D(uTex2D[nonuniformEXT(ti)], "
                     "uSmp[nonuniformEXT(si)]), %s.%s); }\n",
                 s, s, s, white, s, tex_in(k, in, tn), m == HLE_PST_DPNDNT_AR ? "ar" : "gb");
+            if ((k->compare & HLE_PSH_EVEN) && m == HLE_PST_DPNDNT_AR && !((k->alpha_kill >> s) & 1)) {
+                put(&b, "  t%u = nvclear(%uu, t%u);\n", s, s, s);
+            }
             break;
         }
         case HLE_PST_DOT_STR_3D:                    /* stage 3: (dot1, dot2, dot3) */

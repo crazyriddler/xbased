@@ -240,6 +240,14 @@ static bool caps_off(const char *name)
  * ones lost the same dashes as its in-pass reads went off. Neither is used:
  * what reads its own target has a copy of it.
  *
+ * Vertices of three 16-bit integers: a draw whose positions are in that format
+ * is not there: Azurik without its floor and walls, Driver: Parallel Lines
+ * without its streets and cars, Counter-Strike without its houses, Def Jam:
+ * Fight for NY's menus black (101.4502 on an Iris Xe, 101.2145 on an HD 610,
+ * 101.2115 on a UHD 630, #981, #714, #996, #998), while what they draw from
+ * floats, and from two or four integers, is right. The formats of three 8- or
+ * 16-bit components are read as four, as on AMD's GPUs, which have none of them.
+ *
  * VK_EXT_extended_dynamic_state: before 100.9684 the vertex strides set with
  * it are wrong (ANGLE's notes, anglebug.com/42266992).
  *
@@ -250,7 +258,7 @@ static bool caps_off(const char *name)
  * pipeline they take 0.4 ms each from the second run on, 140 before.
  * vids_uncached: that one, the extension itself right. */
 typedef struct DriverBans {
-    bool vids, eds1, vids_uncached, inpass;
+    bool vids, eds1, vids_uncached, inpass, vfmt3;
 } DriverBans;
 
 static DriverBans driver_bans(const VkPhysicalDeviceProperties *p)
@@ -259,7 +267,7 @@ static DriverBans driver_bans(const VkPhysicalDeviceProperties *p)
 #ifdef _WIN32
     if (p->vendorID == 0x8086) {
         const uint32_t rel = p->driverVersion >> 14, build = p->driverVersion & 0x3FFFu;
-        b.vids = b.inpass = true;
+        b.vids = b.inpass = b.vfmt3 = true;
         b.eds1 = rel < 100 || (rel == 100 && build < 9684);
     }
     b.vids_uncached = p->vendorID == 0x1002;
@@ -273,6 +281,7 @@ static DriverBans driver_bans(const VkPhysicalDeviceProperties *p)
         b.eds1 = strstr(e, "eds1") != NULL;
         b.vids_uncached = strstr(e, "uncached") != NULL;
         b.inpass = strstr(e, "inpass") != NULL;
+        b.vfmt3 = strstr(e, "v3") != NULL;
     }
     return b;
 }
@@ -603,6 +612,9 @@ static int vk_init_one(void)
     if (bans.inpass) {
         hle_log("xbased-hle-back", "vk: no reads of a target in its own pass with this driver");
     }
+    if (bans.vfmt3) {
+        hle_log("xbased-hle-back", "vk: vertices of three 8- or 16-bit components read as four with this driver");
+    }
     bool e_pd = has_ext(ext, ne, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
     /* Below 1.3 (vk/compat.c): what 1.2 and 1.3 made core, from extensions;
      * a 1.2 device has 1.2's in its core (the structs are core 1.2's then) */
@@ -869,7 +881,7 @@ static int vk_init_one(void)
         c->d24s8 = (dp.optimalTilingFeatures & ds) == ds &&
                    ((dp.optimalTilingFeatures & lin) == lin || (fp.optimalTilingFeatures & lin) != lin);
     }
-    c->vfmt3 = true;
+    c->vfmt3 = !bans.vfmt3;
     c->max_lod_bias = v->props.limits.maxSamplerLodBias;
     c->lod_bias = true;
 #ifdef __APPLE__

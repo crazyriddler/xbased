@@ -268,12 +268,13 @@ static void labels(int pat, float x, float y, float w, float h)
 {
     char s[16];
     if (pat == R_RANGE) {
+        const float size = dash_text_size("255", 16, 11, UI_FONT_REGULAR, w / 7 - 5);
         for (int i = 0; i < 7; i++) {
             const float cx = x + w * ((float)i + 0.5f) / 7.0f;
             snprintf(s, sizeof(s), "%d", k_dark[i]);
-            ui_text(cx, y + h * 0.42f, s, 16, UI_FONT_REGULAR, UI_BLACK, UI_ALIGN_CENTER);
+            ui_text(cx, y + h * 0.42f, s, size, UI_FONT_REGULAR, UI_BLACK, UI_ALIGN_CENTER);
             snprintf(s, sizeof(s), "%d", k_light[i]);
-            ui_text(cx, y + h * 0.89f, s, 16, UI_FONT_REGULAR, UI_BLACK, UI_ALIGN_CENTER);
+            ui_text(cx, y + h * 0.89f, s, size, UI_FONT_REGULAR, UI_BLACK, UI_ALIGN_CENTER);
         }
     } else if (pat == R_BRIGHT || pat == R_CONTRAST) {
         const int *lv = pat == R_BRIGHT ? k_pluge : k_white;
@@ -297,9 +298,9 @@ void scr_calib(void)
 {
     const float W = ui_w(), sc = ui_scale();
     draw_header(T(S_CALIBRATION), D.editing_game && D.cur ? D.cur->g.title : NULL);
-    const float lx = 74, ly = 190, lw = 600, lh = dash_list_h(ly, 58);
+    const float lx = 74, ly = 150, lw = 600, lh = dash_list_h(ly, LIST_ROW);
     List l;
-    list_begin(&l, lx, ly, lw, lh, 58);
+    list_begin(&l, lx, ly, lw, lh, LIST_ROW);
     l.focused = !D.ask;
     int pat = R_RESET;
     for (int k = 0; k < R_RESET; k++) {
@@ -335,8 +336,8 @@ void scr_calib(void)
         dash_help(T(D.editing_game ? S_H_CAL_RESET_GAME : S_H_CAL_RESET), HELP_NOW);
     }
     list_end(&l);
-    /* the pattern beside the list, on whole window pixels */
-    const float bx = lx + lw + 40, by = ly, bw = W - 74 - bx, bh = dash_help_top() - 26 - by;
+    /* the pattern beside the list, as high as its box, on whole window pixels */
+    const float bx = lx + lw + 38, by = ly - 14, bw = W - 60 - bx, bh = lh + 28;
     const float x0 = floorf(bx * sc) / sc, y0 = floorf(by * sc) / sc;
     const int pw = (int)(bw * sc), ph = (int)(bh * sc);
     if (pw > 16 && ph > 16) {

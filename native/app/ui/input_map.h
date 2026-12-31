@@ -162,6 +162,9 @@ bool im_wheel_ready(const Config *c, int wheel);
 /* The Steel Battalion controller's inputs (ISB_*, sbc.h) as a player's
  * gamepad and keys give them ("sbc.p1.hatch=H|b3", the Duke's syntax) */
 void im_sbinding_parts(const Config *c, int player, int input, char *key, size_t kn, char *el, size_t en);
+/* ... as short as a picture's parts need: the key when keys are shown and it has
+ * one, else the gamepad's, a stick or the d-pad without the way ("" none) */
+void im_sbinding_brief(const Config *c, int player, int input, bool keys, char *out, size_t n);
 void im_sbind_key(Config *c, int player, int input, SDL_Keycode k);
 void im_sbind_button(Config *c, int player, int input, int button);
 void im_sbind_axis(Config *c, int player, int input, int signed_axis);
@@ -198,13 +201,17 @@ bool im_clear_hotkey(Config *c, int h);
  * Guide with another button, the touchpad, Share, a back paddle or another
  * extra button alone (buttons the Xbox controller hasn't: no game can mean
  * them; a handheld's own, as a Retroid's M1 and M2, outside SDL's mapping:
- * by their number, #813), or Back with another button for controllers
- * without a Guide button (the game sees Back pressed, not the button with
- * it) (hkpad.<shortcut>). */
+ * by their number, #813), Back with another button for controllers without
+ * a Guide button (the game sees Back pressed, not the button with it), or
+ * L3 or R3 with any other, the triggers too, in either order (#1000)
+ * (hkpad.<shortcut>). */
 enum { IM_HKP_NONE, IM_HKP_GUIDE, IM_HKP_TOUCHPAD, IM_HKP_SHARE, IM_HKP_WITH,
-       IM_HKP_BACK_WITH = IM_HKP_WITH + 64,     /* IM_HKP_WITH / IM_HKP_BACK_WITH + SDL button */
-       IM_HKP_ALONE = IM_HKP_BACK_WITH + 64,    /* + SDL button: a paddle, MISC2-6 */
+       IM_HKP_BACK_WITH = IM_HKP_WITH + 64,     /* IM_HKP_..._WITH + SDL button (IM_PB_* the triggers) */
+       IM_HKP_LS_WITH = IM_HKP_BACK_WITH + 64,
+       IM_HKP_RS_WITH = IM_HKP_LS_WITH + 64,
+       IM_HKP_ALONE = IM_HKP_RS_WITH + 64,      /* + SDL button: a paddle, MISC2-6 */
        IM_HKP_RAW = IM_HKP_ALONE + 64 };        /* + the joystick's button: one SDL's mapping hasn't */
+enum { IM_PB_LT = 62, IM_PB_RT };           /* the triggers, as buttons after SDL's */
 int im_hkpad_count(void);                   /* the choices, for the settings' row */
 const char *im_hkpad_value(int i);          /* "none", "guide", "guide+a", ... */
 const char *im_hkpad_label(int i);          /* "Guide + A" */
@@ -215,8 +222,18 @@ void im_hkpad_key(int h, char *out, size_t n);
 void im_hkpad_label_of(const char *v, char *out, size_t n);
 /* the value of a code (the button pressed for it), "" if none */
 void im_hkpad_value_of(int code, char *out, size_t n);
-/* a gamepad button the game never has (alone it can be a shortcut) */
-bool im_hkp_alone(int sdl_button);
+/* the code of a gamepad button the game never has (alone it can be a
+ * shortcut: the touchpad, Share, a paddle...), else IM_HKP_NONE */
+int im_hkp_alone(int button);
+/* the code button makes as it's pressed with Guide, Back, L3 or R3 held
+ * (the first of them that is), IM_HKP_NONE with none */
+int im_hkp_pair(SDL_Gamepad *pad, int button);
+/* whether button, pressed now, makes a combination (not Guide's tap) */
+bool im_hkp_made(int code, SDL_Gamepad *pad, int button);
+/* a combination's two buttons; false: one button's */
+bool im_hkp_two(int code, int out[2]);
+/* a button of the controller's held, as its label says (im_face), or a trigger pulled */
+bool im_pad_held(SDL_Gamepad *pad, int button);
 /* a joystick's button that its gamepad mapping doesn't use (a handheld's
  * extra buttons on Android, #813): its number, else -1 */
 int im_pad_extra_button(SDL_JoystickID id, int raw);

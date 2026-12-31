@@ -676,6 +676,24 @@ void im_sbinding_parts(const Config *c, int player, int input, char *key, size_t
     pad_name(p, el, en);
 }
 
+void im_sbinding_brief(const Config *c, int player, int input, bool keys, char *out, size_t n)
+{
+    SDL_Keycode k;
+    int p;
+    sparse(c, player, input, &k, &p);
+    if (keys && k) {
+        snprintf(out, n, "%s", key_name(k));
+    } else if (!p) {
+        out[0] = 0;
+    } else if (p >= 1000 && p < 1000 + SDL_GAMEPAD_AXIS_LEFT_TRIGGER * 2) {
+        snprintf(out, n, "%s", p < 1000 + SDL_GAMEPAD_AXIS_RIGHTX * 2 ? "LS" : "RS");
+    } else if (p > SDL_GAMEPAD_BUTTON_DPAD_UP && p <= SDL_GAMEPAD_BUTTON_DPAD_RIGHT + 1) {
+        snprintf(out, n, "D-pad");
+    } else {
+        pad_name(p, out, n);
+    }
+}
+
 void im_sbind_key(Config *c, int player, int input, SDL_Keycode key)
 {
     SDL_Keycode k;
@@ -1375,8 +1393,8 @@ static const struct { const char *v, *label; int code; } k_hkp[] = {
     {"guide+rb", "Guide + RB", IM_HKP_WITH + SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER},
     {"guide+back", "Guide + Back", IM_HKP_WITH + SDL_GAMEPAD_BUTTON_BACK},
     {"guide+start", "Guide + Start", IM_HKP_WITH + SDL_GAMEPAD_BUTTON_START},
-    {"guide+ls", "Guide + LS", IM_HKP_WITH + SDL_GAMEPAD_BUTTON_LEFT_STICK},
-    {"guide+rs", "Guide + RS", IM_HKP_WITH + SDL_GAMEPAD_BUTTON_RIGHT_STICK},
+    {"guide+ls", "Guide + L3", IM_HKP_WITH + SDL_GAMEPAD_BUTTON_LEFT_STICK},
+    {"guide+rs", "Guide + R3", IM_HKP_WITH + SDL_GAMEPAD_BUTTON_RIGHT_STICK},
     {"guide+up", "Guide + D-pad up", IM_HKP_WITH + SDL_GAMEPAD_BUTTON_DPAD_UP},
     {"guide+down", "Guide + D-pad down", IM_HKP_WITH + SDL_GAMEPAD_BUTTON_DPAD_DOWN},
     {"guide+left", "Guide + D-pad left", IM_HKP_WITH + SDL_GAMEPAD_BUTTON_DPAD_LEFT},
@@ -1387,12 +1405,41 @@ static const struct { const char *v, *label; int code; } k_hkp[] = {
     {"back+y", "Back + Y", IM_HKP_BACK_WITH + SDL_GAMEPAD_BUTTON_NORTH},
     {"back+lb", "Back + LB", IM_HKP_BACK_WITH + SDL_GAMEPAD_BUTTON_LEFT_SHOULDER},
     {"back+rb", "Back + RB", IM_HKP_BACK_WITH + SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER},
-    {"back+ls", "Back + LS", IM_HKP_BACK_WITH + SDL_GAMEPAD_BUTTON_LEFT_STICK},
-    {"back+rs", "Back + RS", IM_HKP_BACK_WITH + SDL_GAMEPAD_BUTTON_RIGHT_STICK},
+    {"back+ls", "Back + L3", IM_HKP_BACK_WITH + SDL_GAMEPAD_BUTTON_LEFT_STICK},
+    {"back+rs", "Back + R3", IM_HKP_BACK_WITH + SDL_GAMEPAD_BUTTON_RIGHT_STICK},
     {"back+up", "Back + D-pad up", IM_HKP_BACK_WITH + SDL_GAMEPAD_BUTTON_DPAD_UP},
     {"back+down", "Back + D-pad down", IM_HKP_BACK_WITH + SDL_GAMEPAD_BUTTON_DPAD_DOWN},
     {"back+left", "Back + D-pad left", IM_HKP_BACK_WITH + SDL_GAMEPAD_BUTTON_DPAD_LEFT},
     {"back+right", "Back + D-pad right", IM_HKP_BACK_WITH + SDL_GAMEPAD_BUTTON_DPAD_RIGHT},
+    {"ls+rs", "L3 + R3", IM_HKP_LS_WITH + SDL_GAMEPAD_BUTTON_RIGHT_STICK},
+    {"ls+a", "L3 + A", IM_HKP_LS_WITH + SDL_GAMEPAD_BUTTON_SOUTH},
+    {"ls+b", "L3 + B", IM_HKP_LS_WITH + SDL_GAMEPAD_BUTTON_EAST},
+    {"ls+x", "L3 + X", IM_HKP_LS_WITH + SDL_GAMEPAD_BUTTON_WEST},
+    {"ls+y", "L3 + Y", IM_HKP_LS_WITH + SDL_GAMEPAD_BUTTON_NORTH},
+    {"ls+lb", "L3 + LB", IM_HKP_LS_WITH + SDL_GAMEPAD_BUTTON_LEFT_SHOULDER},
+    {"ls+rb", "L3 + RB", IM_HKP_LS_WITH + SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER},
+    {"ls+lt", "L3 + LT", IM_HKP_LS_WITH + IM_PB_LT},
+    {"ls+rt", "L3 + RT", IM_HKP_LS_WITH + IM_PB_RT},
+    {"ls+back", "L3 + Back", IM_HKP_LS_WITH + SDL_GAMEPAD_BUTTON_BACK},
+    {"ls+start", "L3 + Start", IM_HKP_LS_WITH + SDL_GAMEPAD_BUTTON_START},
+    {"ls+up", "L3 + D-pad up", IM_HKP_LS_WITH + SDL_GAMEPAD_BUTTON_DPAD_UP},
+    {"ls+down", "L3 + D-pad down", IM_HKP_LS_WITH + SDL_GAMEPAD_BUTTON_DPAD_DOWN},
+    {"ls+left", "L3 + D-pad left", IM_HKP_LS_WITH + SDL_GAMEPAD_BUTTON_DPAD_LEFT},
+    {"ls+right", "L3 + D-pad right", IM_HKP_LS_WITH + SDL_GAMEPAD_BUTTON_DPAD_RIGHT},
+    {"rs+a", "R3 + A", IM_HKP_RS_WITH + SDL_GAMEPAD_BUTTON_SOUTH},
+    {"rs+b", "R3 + B", IM_HKP_RS_WITH + SDL_GAMEPAD_BUTTON_EAST},
+    {"rs+x", "R3 + X", IM_HKP_RS_WITH + SDL_GAMEPAD_BUTTON_WEST},
+    {"rs+y", "R3 + Y", IM_HKP_RS_WITH + SDL_GAMEPAD_BUTTON_NORTH},
+    {"rs+lb", "R3 + LB", IM_HKP_RS_WITH + SDL_GAMEPAD_BUTTON_LEFT_SHOULDER},
+    {"rs+rb", "R3 + RB", IM_HKP_RS_WITH + SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER},
+    {"rs+lt", "R3 + LT", IM_HKP_RS_WITH + IM_PB_LT},
+    {"rs+rt", "R3 + RT", IM_HKP_RS_WITH + IM_PB_RT},
+    {"rs+back", "R3 + Back", IM_HKP_RS_WITH + SDL_GAMEPAD_BUTTON_BACK},
+    {"rs+start", "R3 + Start", IM_HKP_RS_WITH + SDL_GAMEPAD_BUTTON_START},
+    {"rs+up", "R3 + D-pad up", IM_HKP_RS_WITH + SDL_GAMEPAD_BUTTON_DPAD_UP},
+    {"rs+down", "R3 + D-pad down", IM_HKP_RS_WITH + SDL_GAMEPAD_BUTTON_DPAD_DOWN},
+    {"rs+left", "R3 + D-pad left", IM_HKP_RS_WITH + SDL_GAMEPAD_BUTTON_DPAD_LEFT},
+    {"rs+right", "R3 + D-pad right", IM_HKP_RS_WITH + SDL_GAMEPAD_BUTTON_DPAD_RIGHT},
     /* the back paddles alone (an Elite's P1-P4, a Steam Deck's R4 R5 L4 L5,
      * a DualSense Edge's), and the extra buttons past Share */
     {"paddle1", "Paddle P1 (R4)", IM_HKP_ALONE + SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1},
@@ -1520,10 +1567,67 @@ void im_hkpad_value_of(int code, char *out, size_t n)
     }
 }
 
-bool im_hkp_alone(int b)
+int im_hkp_alone(int b)
 {
-    return (b >= SDL_GAMEPAD_BUTTON_MISC1 && b <= SDL_GAMEPAD_BUTTON_TOUCHPAD) ||
-           (b >= SDL_GAMEPAD_BUTTON_MISC2 && b <= SDL_GAMEPAD_BUTTON_MISC6);
+    return b == SDL_GAMEPAD_BUTTON_TOUCHPAD ? IM_HKP_TOUCHPAD
+           : b == SDL_GAMEPAD_BUTTON_MISC1  ? IM_HKP_SHARE
+           : (b > SDL_GAMEPAD_BUTTON_MISC1 && b < SDL_GAMEPAD_BUTTON_TOUCHPAD) ||
+                   (b >= SDL_GAMEPAD_BUTTON_MISC2 && b <= SDL_GAMEPAD_BUTTON_MISC6)
+               ? IM_HKP_ALONE + b
+               : IM_HKP_NONE;
+}
+
+/* the button held in each kind of combination */
+static const struct { int base, held; } k_hkp_with[] = {{IM_HKP_WITH, SDL_GAMEPAD_BUTTON_GUIDE},
+                                                        {IM_HKP_BACK_WITH, SDL_GAMEPAD_BUTTON_BACK},
+                                                        {IM_HKP_LS_WITH, SDL_GAMEPAD_BUTTON_LEFT_STICK},
+                                                        {IM_HKP_RS_WITH, SDL_GAMEPAD_BUTTON_RIGHT_STICK}};
+
+bool im_hkp_two(int code, int out[2])
+{
+    for (size_t i = 0; i < SDL_arraysize(k_hkp_with); i++) {
+        if (code >= k_hkp_with[i].base && code < k_hkp_with[i].base + 64) {
+            out[0] = k_hkp_with[i].held;
+            out[1] = code - k_hkp_with[i].base;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool im_pad_held(SDL_Gamepad *g, int b)
+{
+    if (b == IM_PB_LT || b == IM_PB_RT) {
+        return g && SDL_GetGamepadAxis(g, b == IM_PB_LT ? SDL_GAMEPAD_AXIS_LEFT_TRIGGER
+                                                        : SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 8192;
+    }
+    return g && SDL_GetGamepadButton(g, (SDL_GamepadButton)im_face(b));
+}
+
+int im_hkp_pair(SDL_Gamepad *g, int b)
+{
+    for (size_t i = 0; i < SDL_arraysize(k_hkp_with); i++) {
+        if (b != k_hkp_with[i].held && im_pad_held(g, k_hkp_with[i].held)) {
+            /* (L3 and R3: one, whichever came first) */
+            return b == SDL_GAMEPAD_BUTTON_LEFT_STICK && k_hkp_with[i].base == IM_HKP_RS_WITH
+                       ? IM_HKP_LS_WITH + SDL_GAMEPAD_BUTTON_RIGHT_STICK
+                       : k_hkp_with[i].base + b;
+        }
+    }
+    return IM_HKP_NONE;
+}
+
+bool im_hkp_made(int code, SDL_Gamepad *g, int b)
+{
+    int two[2];
+    if (!im_hkp_two(code, two)) {
+        return code != IM_HKP_NONE && code == im_hkp_alone(b);
+    }
+    if (two[0] != SDL_GAMEPAD_BUTTON_GUIDE && im_pad_held(g, SDL_GAMEPAD_BUTTON_GUIDE)) {
+        return false;       /* (with Guide held all are Guide's) */
+    }
+    return (b == two[1] && im_pad_held(g, two[0])) ||
+           (b == two[0] && code >= IM_HKP_LS_WITH && im_pad_held(g, two[1]));
 }
 
 int im_pad_extra_button(SDL_JoystickID id, int raw)

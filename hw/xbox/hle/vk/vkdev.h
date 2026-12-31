@@ -91,8 +91,9 @@ typedef struct HleCaps {
     bool d24s8;                 /* D24_UNORM_S8_UINT a sampled, filtered depth attachment,
                                    else D32_SFLOAT_S8_UINT (vk/surf.c) */
     bool vfmt3;                 /* the 3-component 8- and 16-bit vertex formats as the driver
-                                   reports them; off (debug), taken as missing, as on AMD's:
-                                   their 4-component forms then (vk/draw.c vfmt) */
+                                   reports them; off (Intel's for Windows, debug), taken as
+                                   missing, as on AMD's: their 4-component forms then
+                                   (vk/draw.c vfmt) */
     /* Below Vulkan 1.3 (older drivers, Mesa's hasvk): 1.3's parts from their
      * extensions where the driver has them, else emulated (vk/compat.c); each
      * true on a 1.3 device */

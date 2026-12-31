@@ -75,13 +75,13 @@ feel like a console. You don't need a BIOS, an MCPX ROM or a hard disk image.
 
 | Platform | File | |
 |---|---|---|
-| **Windows** 10/11 (x64) | `xbased-1.4.14-windows-x64.zip` | Unzip it into any folder and run `xbased.exe`. There's nothing to install, and everything stays in that folder. |
-| **Windows** 11 (ARM64), experimental | `xbased-1.4.14-windows-arm64.zip` | The same as on x64, for computers with an ARM processor. |
-| **Linux** (x86-64) | `xbased-1.4.14-x86_64.AppImage` | Make it executable with `chmod +x` and run it. It needs Ubuntu 22.04 or newer, or any distribution of the same age. |
-| **Linux** (ARM64), experimental | `xbased-1.4.14-aarch64.AppImage` | The same as on x86-64, for ARM computers. |
-| **Mac** (Apple Silicon), experimental | `xbased-1.4.14-macos-arm64.zip` | Unzip it and move `xbased.app` to Applications. It needs macOS 13 or newer, and the [Mac guide](docs/MAC.md) shows how to open it the first time. |
-| **Android** (ARM64), experimental | `xbased-1.4.14-android-arm64.apk` | Open it on the phone or tablet to install it. It needs Android 10 or newer, and the [Android guide](docs/ANDROID.md) has the steps. On Snapdragon phones the Turnip driver is highly recommended, since with Qualcomm's own many games draw wrong. |
-| **Xbox** Series X\|S (Developer Mode) | `xbased-1.4.14-xbox-x64.appx` | Install it from your PC through the console's Device Portal. The [Xbox guide](docs/XBOX.md) has the steps. |
+| **Windows** 10/11 (x64) | `xbased-1.4.15-windows-x64.zip` | Unzip it into any folder and run `xbased.exe`. There's nothing to install, and everything stays in that folder. |
+| **Windows** 11 (ARM64), experimental | `xbased-1.4.15-windows-arm64.zip` | The same as on x64, for computers with an ARM processor. |
+| **Linux** (x86-64) | `xbased-1.4.15-x86_64.AppImage` | Make it executable with `chmod +x` and run it. It needs Ubuntu 22.04 or newer, or any distribution of the same age. |
+| **Linux** (ARM64), experimental | `xbased-1.4.15-aarch64.AppImage` | The same as on x86-64, for ARM computers. |
+| **Mac** (Apple Silicon), experimental | `xbased-1.4.15-macos-arm64.zip` | Unzip it and move `xbased.app` to Applications. It needs macOS 13 or newer, and the [Mac guide](docs/MAC.md) shows how to open it the first time. |
+| **Android** (ARM64), experimental | `xbased-1.4.15-android-arm64.apk` | Open it on the phone or tablet to install it. It needs Android 10 or newer, and the [Android guide](docs/ANDROID.md) has the steps. On Snapdragon phones the Turnip driver is highly recommended, since with Qualcomm's own many games draw wrong. |
+| **Xbox** Series X\|S (Developer Mode) | `xbased-1.4.15-xbox-x64.appx` | Install it from your PC through the console's Device Portal. The [Xbox guide](docs/XBOX.md) has the steps. |
 
 You can get them all from **[Releases](https://github.com/crazyriddler/xbased/releases/latest)**.
 
@@ -400,6 +400,9 @@ controller doesn't have those buttons, so no game uses them. Controllers
 without a Guide button can use Back plus a button instead. The game sees Back
 pressed, but not the button that goes with it.
 
+L3 or R3 can go with any other button too, or the two of them together. Many
+games have a use of their own for them, so choose a pair the game leaves free.
+
 ### Playing on Insignia
 
 [Insignia](https://insignia.live) is the community's free replacement for Xbox
@@ -523,7 +526,7 @@ here thanks to them.
 
 ## Code signing policy
 
-The Windows versions up to 1.4.14 aren't signed. I've applied to get the next
+The Windows versions up to 1.4.15 aren't signed. I've applied to get the next
 ones signed. Free code signing provided by [SignPath.io](https://about.signpath.io),
 certificate by [SignPath Foundation](https://signpath.org).
 

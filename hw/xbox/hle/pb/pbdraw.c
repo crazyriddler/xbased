@@ -259,6 +259,14 @@ typedef struct PbObj {
     bool z_sum_ok;
     bool zw_due;                        /* bound over a colour target's memory: its words not
                                            looked at yet (zwrite_due) */
+    /* which draws test it (aa_corner) */
+    uint32_t z_clears;                  /* its depth cleared, */
+    uint32_t z_plain, z_aa;             /* ... that count + 1 at its last draw without antialiasing
+                                           and with (0: none) */
+    bool z_shared;                      /* both between two clears, once */
+    bool z_aa_color;                    /* an antialiased one gave colour: a frame's */
+    bool z_corner;                      /* an antialiased one placed at the NV2A's samples (logged) */
+    uint64_t z_aa_first;                /* the swap (+ 1) of the first antialiased one */
 } PbObj;
 
 /* A texture the stage registers described: the back end's image of it,
@@ -2617,6 +2625,9 @@ static void clear(uint32_t flags)
     }
     if (c->flags & (HLE_CLEAR_ZBUFFER | HLE_CLEAR_STENCIL)) {
         ds_written();
+        if (g_pd.ds_obj && (c->flags & HLE_CLEAR_ZBUFFER)) {
+            g_pd.ds_obj->z_clears++;
+        }
     }
     g_pd.clears++;
 }
@@ -6597,6 +6608,38 @@ static bool flat_near(bool ff, uint64_t prog, float zs)
     return fn == 0x204 || fn == 0x206 ? z >= 0.4999f : z <= 0.5001f;    /* GREATER, GEQUAL: near is 1 */
 }
 
+/* An antialiased draw goes where the NV2A samples it (shader/ff.h
+ * HLE_AA_CORNER_GLSL) when it tests a depth buffer that draws without
+ * antialiasing test too between two clears, or one that holds depth alone, a
+ * shadow map: there half a pixel is the scene's light or its shadow. A frame
+ * antialiased whole has all its draws half a pixel off together, and stays
+ * so: its samples fall evenly round the pixel's centre, where the NV2A takes
+ * their one colour, and a texture drawn texel by texel is read there. */
+static bool aa_corner(const HleCmdDraw *d)
+{
+    PbObj *z = g_pd.ds ? g_pd.ds_obj : NULL;
+    const bool depth = R(0x030C) && (R(0x0354) != 0x207 || R(0x035C));  /* SET_DEPTH_TEST_ENABLE, _FUNC, _MASK */
+    if (!z || z->id != g_pd.ds || !(depth || (R(0x032C) && !d->flat2d))) {      /* SET_STENCIL_TEST_ENABLE */
+        return false;
+    }
+    const bool aa = g_pd.aa_x > 1;
+    if (aa) {
+        z->z_aa = z->z_clears + 1;
+        z->z_aa_first = z->z_aa_first ? z->z_aa_first : g_pd.swaps + 1;
+        z->z_aa_color |= g_pd.rt && R(0x0358);                          /* SET_COLOR_MASK */
+    } else if (!d->flat2d) {                                            /* (a HUD's: no scene) */
+        z->z_plain = z->z_clears + 1;
+    }
+    z->z_shared |= z->z_plain && z->z_plain == z->z_aa;
+    const bool at = aa && (z->z_shared || (!z->z_aa_color && g_pd.swaps + 1 > z->z_aa_first + 1));
+    if (at && !z->z_corner) {
+        z->z_corner = true;
+        hle_log("xbased-hle-pb", "depth buffer %u (%08x %ux%u) %s: its antialiased draws at the NV2A's samples", z->id,
+                z->d.pa, z->d.w, z->d.h, z->z_shared ? "drawn with antialiasing and without" : "of depth alone");
+    }
+    return at;
+}
+
 /* where the vertex shaders draw a vertex along an axis (its outputs) */
 static float pos_at(const float out[13][4], unsigned a)
 {
@@ -7340,6 +7383,7 @@ static void emit(HleCmdDraw *d)
     if (d->flat2d == 1 && !flat_near(ff, prog, d->zscale)) {
         d->flat2d = 2;
     }
+    d->aa_corner = aa_corner(d);
     d->tex_edge = ff ? 0 : edge_stages(d, prog);
     if (g_mov.on) {
         movie_draw(d, ff, prog);

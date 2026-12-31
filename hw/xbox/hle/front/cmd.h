@@ -353,6 +353,10 @@ typedef struct HleCmdDraw {
     uint32_t one_w;             /* 1: one w for all its vertices, no perspective: their
                                    depths reach the buffer as they are (shader/ff.h
                                    HLE_ZCLIP_INV_GLSL) */
+    uint32_t aa_corner;         /* 1: an antialiased draw placed where the NV2A samples it
+                                   (shader/ff.h HLE_AA_CORNER_GLSL), over a depth buffer
+                                   that draws without antialiasing share, or that holds
+                                   depth alone (pb/pbdraw.c aa_corner) */
     uint32_t taps;              /* bit s: the stage is one of a filter's taps, two or more
                                    stages of one quad reading one colour target
                                    (pb/pbdraw.c obj_native; vk/draw.c guest copies);

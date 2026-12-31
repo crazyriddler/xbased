@@ -617,6 +617,7 @@
 53450086/Shadow the Hedgehog {Widescreen} (NTSC) [Esppiral].JMP
 53450087/Sonic Riders {Widescreen} (NTSC) [Esppiral].JMP
 5345008B/Spartan - Total Warrior {MISC} (NTSC+JPN) [Jay].JMP
+5345008B/Spartan - Total Warrior {Widescreen} (NTSC+JPN) [Spook50].JMP
 534E0002/Metal Slug 3 {480i Fix} (All Regions) [Zorlon].JMP
 534E0005/Metal Slug 4 {720p} (NTSC&PAL) [SPPV].JMP
 534E0007/The King of Fighters - Maximum Impact - Maniax {Widescreen} (NTSC) [Nemesis2000].JMP

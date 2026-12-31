@@ -49,6 +49,8 @@ An Xbox controller shows on the screen while a game runs, with every button
 of the real one. To move the buttons, choose **Edit touch controls** in the
 in-game menu or in **Settings > Controls > Touch controls**. Drag a button where you want it, tap one to size it
 alone, and use Smaller, Bigger, Fainter or Stronger. Reset puts them all back.
+The size and the visibility of them all are in that settings page as well, next
+to a small picture of your phone with the controls on it.
 
 In **Settings > Controls > Touch controls**, **Touch controller** says where it shows. In
 **Games and menus** (the default) you also get it in the dashboard while no
@@ -67,6 +69,11 @@ screen** and player 2 to the controller.
 
 A tap just beside a button does nothing, so a near miss doesn't reach the menu
 behind it.
+
+Some games can be written in with the console's own keyboard, such as Phantasy
+Star Online. Put **USB keyboard** in one of the slots of **Settings > Controls >
+Accessories**, and while you play tap the screen with three fingers to show it
+and again to put it away.
 
 In the dashboard you tap to choose, drag to scroll, and the back gesture works
 as B. Text fields open the phone's keyboard.

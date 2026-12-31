@@ -1215,6 +1215,75 @@ void ui_capsule(float x, float y, float w, float h, bool lit, float a)
     ui_round_outline(x, y, w, h, r, lit ? 2.5f : 1.5f, ui_alpha(lit ? UI_GREEN_HI : UI_GREEN_DIM, a));
 }
 
+void ui_shine_at(float x, float y, float w, float h, float r, float u, float a)
+{
+    enum { NC = 32 };
+    if (u <= 0 || u >= 1 || !U.glow) {
+        return;
+    }
+    r = fminf(r, fminf(w, h) / 2);
+    /* a wide soft hump, no edge to it: in gently, out over the last half */
+    const float half = fminf(w * 0.32f, 200), at = x + w * u;
+    const float in = clamp01(u * 5), out = clamp01((1 - u) * 1.7f);
+    a *= in * in * (3 - 2 * in) * out * out * (3 - 2 * out);
+    const float x0 = fmaxf(x, at - half), x1 = fminf(x + w, at + half);
+    SDL_Vertex v[NC * 2];
+    int idx[6 * (NC - 1)], k = 0;
+    for (int i = 0; i < NC; i++) {
+        const float px = x0 + (x1 - x0) * (float)i / (NC - 1);
+        const float dx = fmaxf(fmaxf(x + r - px, px - (x + w - r)), 0);
+        const float cut = r - sqrtf(fmaxf(r * r - dx * dx, 0)), q = clamp01(1 - fabsf(px - at) / half);
+        /* (the glow's middle, its brightest: light added to what's under) */
+        const SDL_FColor f = fc(ui_alpha(UI_GREEN_HI, a * q * q * (3 - 2 * q)));
+        v[i * 2] = (SDL_Vertex){{px * U.scale, (y + cut) * U.scale}, f, {0.5f, 0.5f}};
+        v[i * 2 + 1] = (SDL_Vertex){{px * U.scale, (y + h - cut) * U.scale}, f, {0.5f, 0.5f}};
+        if (i + 1 < NC) {
+            const int e = i * 2, t[6] = {e, e + 2, e + 1, e + 1, e + 2, e + 3};
+            memcpy(idx + k, t, sizeof(t));
+            k += 6;
+        }
+    }
+    geom(U.glow, v, NC * 2, idx, k);
+}
+
+/* since when what's at this place has been selected, in seconds */
+static double shine_since(float x, float y, float w, int key)
+{
+    static struct {
+        float x, y, w;
+        int key;
+        double since, seen;
+    } s_at[8];
+    const double now = ui_time();
+    int old = 0;
+    for (int i = 0; i < 8; i++) {
+        if (s_at[i].key == key && fabsf(s_at[i].x - x) + fabsf(s_at[i].y - y) + fabsf(s_at[i].w - w) < 1 &&
+            now - s_at[i].seen < 0.25) {
+            s_at[i].seen = now;
+            return now - s_at[i].since;
+        }
+        if (s_at[i].seen < s_at[old].seen) {
+            old = i;
+        }
+    }
+    s_at[old].x = x;
+    s_at[old].y = y;
+    s_at[old].w = w;
+    s_at[old].key = key;
+    s_at[old].since = s_at[old].seen = now;
+    return 0;
+}
+
+void ui_shine(float x, float y, float w, float h, float r, int key, float a)
+{
+    ui_shine_at(x, y, w, h, r, (float)fmod(shine_since(x, y, w, key), 4.5) / UI_SHINE_S, a);
+}
+
+void ui_shine_once(float x, float y, float w, float h, float r, int key, float a)
+{
+    ui_shine_at(x, y, w, h, r, (float)(shine_since(x, y, w, key) / UI_SHINE_S), a);
+}
+
 void ui_capsule_text(float x, float y, const char *s, float size, int font, UiColor c, int align, float max_w)
 {
     ui_text_fit(x + 1, y + 2, s, size, font, ui_alpha((UiColor){0, 0x0C, 0, 0xFF}, 0.55f * c.a / 255.0f), align,
@@ -1222,14 +1291,45 @@ void ui_capsule_text(float x, float y, const char *s, float size, int font, UiCo
     ui_text_fit(x, y, s, size, font, c, align, max_w);
 }
 
-void ui_polyline(const float *xy, int n, float t, UiColor c0, UiColor c1)
+/* n points in window pixels */
+static int points_px(const float *xy, int n, SDL_FPoint *pt)
 {
-    SDL_FPoint pt[SHAPE_PTS];
     n = n > SHAPE_PTS ? SHAPE_PTS : n;
     for (int i = 0; i < n; i++) {
         pt[i] = (SDL_FPoint){xy[i * 2] * U.scale, xy[i * 2 + 1] * U.scale};
     }
-    stroke_px(pt, n, t * U.scale, c0, c1, false);
+    return n;
+}
+
+void ui_polyline(const float *xy, int n, float t, UiColor c0, UiColor c1)
+{
+    SDL_FPoint pt[SHAPE_PTS];
+    stroke_px(pt, points_px(xy, n, pt), t * U.scale, c0, c1, false);
+}
+
+void ui_poly(const float *xy, int n, UiColor top, UiColor bottom)
+{
+    SDL_FPoint pt[SHAPE_PTS], m = {0, 0};
+    SDL_FColor col[SHAPE_PTS];
+    n = points_px(xy, n, pt);
+    float y0 = 1e9f, y1 = -1e9f;
+    for (int i = 0; i < n; i++) {
+        m.x += pt[i].x / (float)n;
+        m.y += pt[i].y / (float)n;
+        y0 = fminf(y0, pt[i].y);
+        y1 = fmaxf(y1, pt[i].y);
+    }
+    const float h = fmaxf(y1 - y0, 0.01f);
+    for (int i = 0; i < n; i++) {
+        col[i] = fc(ui_mix(top, bottom, (pt[i].y - y0) / h));
+    }
+    fill_px(pt, col, n, m, fc(ui_mix(top, bottom, (m.y - y0) / h)));
+}
+
+void ui_poly_outline(const float *xy, int n, float t, UiColor c)
+{
+    SDL_FPoint pt[SHAPE_PTS];
+    stroke_px(pt, points_px(xy, n, pt), t * U.scale, c, c, true);
 }
 
 void ui_round_outline(float x, float y, float w, float h, float r, float t, UiColor c)

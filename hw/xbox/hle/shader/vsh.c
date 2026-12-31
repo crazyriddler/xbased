@@ -159,7 +159,7 @@ static void out_write(Buf *b, const Nv2aVshOutput *o, const char *val, bool *fog
 }
 
 static const char k_lib[] =
-    "vec4 dst4(vec4 a, vec4 b) { return vec4(1.0, a.y * b.y, a.z, b.w); }\n"
+    "vec4 dst4(vec4 a, vec4 b) { return vec4(1.0, mulz(a, b).y, a.z, b.w); }\n"
     "vec4 rcp4(float x) { return vec4(x == 0.0 ? uintBitsToFloat(0x7F800000u) : 1.0 / x); }\n"
     "vec4 rcc4(float x) {\n"
     "  float r = 1.0 / x;\n"
@@ -215,7 +215,7 @@ static void head(Buf *bp, const HleVshKey *k)
     if (k->wbuf) {      /* W-buffering: perspective-correct w for the depth */
         put(&b, "layout(location = 9) out float vW;\n");
     }
-    put(&b, "%s%s%s", HLE_NVDOT_GLSL, hle_mulz_glsl(), k_lib);
+    put(&b, "%s%s%s", hle_mulz_glsl(), HLE_NVDOT_GLSL, k_lib);
     put(&b, "void main() {\n  vSnap = vec2(0.0);\n  vKey = vec3(0.0);\n");
     for (unsigned i = 0; i < 16; i++) {
         if (k->in_mask & (1u << i) && (k->cmp_mask >> i) & 1) {
@@ -709,6 +709,7 @@ static void tail(Buf *bp, const HleVshKey *k, bool fogw, bool carry, bool points
             "  if (isinf(w)) w = w > 0.0 ? uintBitsToFloat(0x5F800000u) : uintBitsToFloat(0xDF800000u);\n"
             "  vec2 scr = oPos.xy;\n"
             HLE_SUBPIXEL_GLSL("scr", "w")
+            HLE_AA_CORNER_GLSL("scr")
             HLE_TEXEL_EDGE_GLSL("scr")
             "  vec2 ndc = scr * pc.vp + vec2(-1.0, 1.0);\n");
     /* The NV2A clips on the depth it tests: under W-buffering that is w (the

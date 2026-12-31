@@ -65,6 +65,9 @@ void nc_win_dev_mouse(float dx, float dy, uint32_t buttons, int held);
  * the frame (-1..1, past it: off the screen) with the mouse's buttons down,
  * as the mouse over the window would (on 0: the mouse's own again) */
 void nc_win_dev_gun(int on, float x, float y, uint32_t buttons);
+/* (win_main.c) the "touch" command's: finger 0 to 9 put "down", "move"d or
+ * lifted ("up") at x, y of the window (0..1), or Android's "back" */
+void nc_win_dev_touch(const char *what, int finger, float x, float y);
 #endif
 
 #endif

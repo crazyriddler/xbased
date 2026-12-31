@@ -388,9 +388,9 @@ static const char k_vs_head[] =
     UB_QUOT_GLSL
     "%s"                                                /* VIN(i): attribute i (vs_head) */
     /* vsh.c's k_lib: the operations as the stand-ins do them */
-    HLE_NVDOT_GLSL
     "%s"                                                /* mulz (ff.h) */
-    "vec4 dst4(vec4 a, vec4 b) { return vec4(1.0, a.y * b.y, a.z, b.w); }\n"
+    HLE_NVDOT_GLSL
+    "vec4 dst4(vec4 a, vec4 b) { return vec4(1.0, mulz(a, b).y, a.z, b.w); }\n"
     "vec4 rcp4(float x) { return vec4(x == 0.0 ? uintBitsToFloat(0x7F800000u) : 1.0 / x); }\n"
     "vec4 rcc4(float x) {\n"
     "  float r = 1.0 / x;\n"
@@ -562,7 +562,8 @@ static const char k_vs_tail[] =
 /* the outputs (vsh.c tail) */
 static void vs_tail(Buf *b)
 {
-    put(b, k_vs_tail, HLE_UBER_V_SPECOFF, HLE_SUBPIXEL_GLSL("scr", "w") HLE_TEXEL_EDGE_GLSL("scr"),
+    put(b, k_vs_tail, HLE_UBER_V_SPECOFF,
+        HLE_SUBPIXEL_GLSL("scr", "w") HLE_AA_CORNER_GLSL("scr") HLE_TEXEL_EDGE_GLSL("scr"),
         HLE_UBER_ZSNAP,
         g_hle_glsl_zinv ? HLE_ZNORM_GLSL("oPos.z", "zN") HLE_ZRANGE_GLSL("zN") HLE_ZCLIP_INV_GLSL("zN", "w", "zC")
                         : HLE_ZNORM_GLSL("oPos.z", "zN") HLE_ZRANGE_GLSL("zN") HLE_ZCLIP_GLSL("zN", "w", "zC"),
@@ -1476,8 +1477,9 @@ bool hle_uber_ps_ok(const HlePshKey *k)
     /* psh.c's text past this subset: the target's pixel (the signed blending that
      * reads it too), debug views */
     /* (bits 20-24, HLE_PSH_YUV, are done here too; 25-28, a border's colour, for a 2D
-     * image alone: a volume's and a cube map's are black meanwhile) */
-    if (k->compare & ~0x1FFFFFFFu) {
+     * image alone: a volume's and a cube map's are black meanwhile; 29 and 30, a title's
+     * passes over its frame, as the console's meanwhile) */
+    if (k->compare & ~0x7FFFFFFFu) {
         return false;
     }
     /* (a cylinder wrap's coordinates, psh.c nvcyl, are drawn without it: a moment's

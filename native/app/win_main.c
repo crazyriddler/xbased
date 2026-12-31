@@ -50,6 +50,7 @@
 #ifdef __ANDROID__
 #include "native/app/gpu_driver.h"
 #include "native/app/touch.h"
+#include "native/app/touch_kbd.h"
 #include "native/compat/android/android_app.h"
 #endif
 #include "native/app/win_session.h"
@@ -906,23 +907,22 @@ static bool pad_guide_held(SDL_Gamepad *pad)
     return pad && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_GUIDE);
 }
 
-/* The pad whose Back + button shortcut went: let go for the game until
- * Back and that button are both up (Back + X no X in the game, even with
- * Back let go first) */
-static SDL_Gamepad *g_back_pad;
-static int g_back_btn;
+/* The pad whose Back + button shortcut went, or L3's or R3's: let go for the
+ * game until the two are up (Back + X no X in the game, even with Back let
+ * go first) */
+static SDL_Gamepad *g_two_pad;
+static int g_two[2];
 
 static bool pad_in_shortcut(SDL_Gamepad *pad)
 {
     if (!pad) {
         return false;
     }
-    if (pad == g_back_pad) {
-        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_BACK) ||
-            SDL_GetGamepadButton(pad, (SDL_GamepadButton)im_face(g_back_btn))) {
+    if (pad == g_two_pad) {
+        if (im_pad_held(pad, g_two[0]) || im_pad_held(pad, g_two[1])) {
             return true;
         }
-        g_back_pad = NULL;
+        g_two_pad = NULL;
     }
     return pad_guide_held(pad);
 }
@@ -1451,7 +1451,13 @@ static void update_pads(bool focused)
     int forced_wk = -1;     /* the wheel a Chihiro game's motor drives */
     const bool usb_kb = nc_kbd_on();    /* the title has the keyboard as one (#939) */
     if (usb_kb) {
+#ifdef __ANDROID__
+        bool down[SDL_SCANCODE_COUNT];      /* and the touch screen's */
+        touch_kbd_keys(focused ? keys : NULL, down);
+        nc_kbd_set(down);
+#else
         nc_kbd_set(focused ? keys : NULL);
+#endif
     }
     for (unsigned i = 0; i < 4; i++) {
         NcPadState s;
@@ -1917,6 +1923,31 @@ void nc_win_dev_mouse(float dx, float dy, uint32_t buttons, int held)
     g_mbuttons = g_mgrab ? buttons : 0;
     im_mouse_move(dx, dy);
 }
+
+/* (dev control) a finger on the screen, or Android's back (win_devctl.h) */
+void nc_win_dev_touch(const char *what, int finger, float x, float y)
+{
+    SDL_Event e = {0};
+    if (!strcmp(what, "back")) {
+        e.type = SDL_EVENT_KEY_DOWN;
+        e.key.key = SDLK_AC_BACK;
+        e.key.down = true;
+        SDL_PushEvent(&e);
+        return;
+    }
+    int n = 0;
+    SDL_Window **win = SDL_GetWindows(&n);
+    e.type = !strcmp(what, "down") ? SDL_EVENT_FINGER_DOWN
+             : !strcmp(what, "up") ? SDL_EVENT_FINGER_UP
+                                   : SDL_EVENT_FINGER_MOTION;
+    e.tfinger.windowID = n ? SDL_GetWindowID(win[0]) : 0;
+    e.tfinger.touchID = 1;
+    e.tfinger.fingerID = (SDL_FingerID)finger + 1;
+    e.tfinger.x = x;
+    e.tfinger.y = y;
+    SDL_free(win);
+    SDL_PushEvent(&e);
+}
 #endif
 
 /* The pointer over the game: hidden, shown as the mouse moves (2 pixels in
@@ -2135,7 +2166,7 @@ static void overlay_tick(void)
         ui_begin();
         const float w = fminf(ui_w() * 0.94f, ui_h() * 0.78f / 0.6f), h = w * 0.6f;
         const float x = (ui_w() - w) / 2, y = (ui_h() - h) / 2 - 18;
-        sbc_draw(x, y, w, 1.0f, g_sbp.sel, lights, NULL, sw, gear, tuner);
+        sbc_draw(x, y, w, g_sbp.sel, lights, NULL, sw, gear, tuner);
         ui_text_fit(ui_w() / 2, y + h + 18, T(S_SB_HINT), 18, UI_FONT_REGULAR, UI_GREEN_HI, UI_ALIGN_CENTER, w);
         nc_osd_draw();
         ui_overlay_submit(false);
@@ -2179,7 +2210,7 @@ static void overlay_tick(void)
     }
     /* the light guns' sights, the frame rate's panel (#699) */
 #ifdef __ANDROID__
-    if (gun_sights(false) || nc_osd_panel() || touch_shown()) {
+    if (gun_sights(false) || nc_osd_panel() || touch_shown() || touch_kbd_shown()) {
         ui_begin();
         gun_sights(true);
         touch_draw();
@@ -2741,6 +2772,7 @@ static void ingame_menu(SDL_Window *win, bool *paused, bool minimized)
 #ifdef __ANDROID__
     touch_edit(false);
     touch_release_all();    /* (the fingers on it lift in the menu) */
+    touch_kbd_show(false);
 #endif
     memset(g_gun.shot, 0, sizeof(g_gun.shot));
     int slot = 0;
@@ -3257,6 +3289,54 @@ static void hotkey_do(SDL_Window *win, int h, bool down, int slot, bool *paused,
     }
 }
 
+/* A trigger pulled, as a button (L3 + LT, #1000): each player's controller's; NULL another's */
+static bool *pad_pulled(SDL_Gamepad *gp, int b)
+{
+    static bool pulled[4][2];
+    for (int i = 0; gp && i < 4; i++) {
+        if (g_pads[i] == gp) {
+            return &pulled[i][b == IM_PB_RT];
+        }
+    }
+    return NULL;
+}
+
+/* The controller's shortcut that a button pressed now makes (b, as its label says) */
+static void pad_shortcut(SDL_Window *win, SDL_Gamepad *gp, int b, bool *paused, bool minimized)
+{
+    for (int h = 0; h < IM_HOTKEYS; h++) {
+        const int code = g_map.hk_pad[h];
+        if (!im_hkp_made(code, gp, b)) {
+            continue;
+        }
+        g_pad_held_hk = h;
+        g_pad_held_code = code;
+        if (im_hkp_two(code, g_two)) {
+            g_two_pad = gp;
+            /* (the other's press, if it came with this one, would make it
+             * again, or press something in the menu: #980) */
+            SDL_FlushEvent(SDL_EVENT_GAMEPAD_BUTTON_DOWN);
+            bool *const pulled = g_two[1] >= IM_PB_LT ? pad_pulled(gp, g_two[1]) : NULL;
+            if (pulled) {
+                *pulled = true;
+            }
+        }
+        hotkey_do(win, h, true, 1, paused, minimized);
+        return;
+    }
+}
+
+/* A held shortcut (fast forward) ends with any of its buttons let go */
+static void pad_shortcut_up(SDL_Window *win, int b, bool *paused, bool minimized)
+{
+    int two[2];
+    if (g_pad_held_hk >= 0 && (im_hkp_two(g_pad_held_code, two) ? b == two[0] || b == two[1]
+                                                                : g_pad_held_code == im_hkp_alone(b))) {
+        hotkey_do(win, g_pad_held_hk, false, 1, paused, minimized);
+        g_pad_held_hk = -1;
+    }
+}
+
 /* -h, --help: what the command line takes (#226). Windows: into the console
  * it was started from, if any, else a message box. */
 static const char k_usage[] =
@@ -3493,7 +3573,7 @@ static void run_reset(void)
     g_front = true;
     g_pad_held_hk = -1;
     g_guide_alone = false;
-    g_back_pad = NULL;
+    g_two_pad = NULL;
     memset(g_hk_eaten, 0, sizeof(g_hk_eaten));
     g_hk_any_eaten = false;
     memset(&g_next, 0, sizeof(g_next));
@@ -3987,6 +4067,7 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
     window_fullscreen(win);
 #ifdef __ANDROID__
     touch_in_menus(false, true);    /* the touch controller the game's now */
+    touch_kbd_show(false);
 #endif
     {
         char path[MAX_PATH + 16];
@@ -4023,12 +4104,12 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
 #ifdef __ANDROID__
             if (ev.type == SDL_EVENT_FINGER_DOWN || ev.type == SDL_EVENT_FINGER_MOTION ||
                 ev.type == SDL_EVENT_FINGER_UP || ev.type == SDL_EVENT_FINGER_CANCELED) {
-                touch_event(&ev);
+                touch_kbd_event(&ev);   /* (the controller's too) */
                 continue;
             }
             /* the fingers' own mouse (SDL's, a pen's too: its fingers come
-             * as well) while the touch controller has them */
-            if (touch_shown() &&
+             * as well) while the touch controller or the keyboard has them */
+            if ((touch_shown() || touch_kbd_shown()) &&
                 ((ev.type == SDL_EVENT_MOUSE_MOTION &&
                   (ev.motion.which == SDL_TOUCH_MOUSEID || ev.motion.which == SDL_PEN_MOUSEID)) ||
                  ((ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN || ev.type == SDL_EVENT_MOUSE_BUTTON_UP) &&
@@ -4054,8 +4135,10 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
                 if (ev.key.key == SDLK_AC_BACK) {
                     /* Android's back, the gesture's or a handheld's key (#813):
                      * the menu (and no keyboard for it); out of the touch
-                     * controller's editor */
-                    if (touch_editing()) {
+                     * controller's editor, the touch screen's keyboard */
+                    if (touch_kbd_shown()) {
+                        touch_kbd_show(false);
+                    } else if (touch_editing()) {
                         touch_edit(false);
                     } else {
                         ingame_menu(win, &paused, minimized);
@@ -4105,46 +4188,25 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
                 g_pad_last = true;
                 /* the controller's shortcuts: Guide with a button (Guide
                  * alone, a tap: on its release, nothing else pressed), the
-                 * touchpad, Share, Back with a button; and the menu with
-                 * Back and Start */
+                 * touchpad, Share, Back, L3 or R3 with a button; and the
+                 * menu with Back and Start */
                 if (!g_front && g_map.bg_ignore) {
                     break;      /* another program's (#592) */
                 }
                 SDL_Gamepad *gp = SDL_GetGamepadFromID(ev.gbutton.which);
                 const int b = im_face(ev.gbutton.button);   /* as its label says (pad.face) */
-                int code = IM_HKP_NONE;
                 if (b == SDL_GAMEPAD_BUTTON_GUIDE) {
                     g_guide_alone = true;
-                } else if (b == SDL_GAMEPAD_BUTTON_TOUCHPAD) {
-                    code = IM_HKP_TOUCHPAD;
-                } else if (b == SDL_GAMEPAD_BUTTON_MISC1) {
-                    code = IM_HKP_SHARE;
-                } else if (im_hkp_alone(b)) {
-                    code = IM_HKP_ALONE + b;    /* a back paddle, an extra button (#813) */
                 } else if (pad_guide_held(gp)) {
-                    code = IM_HKP_WITH + b;
                     g_guide_alone = false;
-                } else if (gp && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_BACK) &&
-                           SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_START)) {
+                } else if (im_pad_held(gp, SDL_GAMEPAD_BUTTON_BACK) && im_pad_held(gp, SDL_GAMEPAD_BUTTON_START)) {
                     /* (the other's press, if it came with this one, would
                      * close it: Start is Resume there, #980) */
                     SDL_FlushEvent(SDL_EVENT_GAMEPAD_BUTTON_DOWN);
                     ingame_menu(win, &paused, minimized);
-                } else if (gp && b != SDL_GAMEPAD_BUTTON_BACK && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_BACK)) {
-                    code = IM_HKP_BACK_WITH + b;
+                    break;
                 }
-                for (int h = 0; code != IM_HKP_NONE && h < IM_HOTKEYS; h++) {
-                    if (g_map.hk_pad[h] == code) {
-                        g_pad_held_hk = h;
-                        g_pad_held_code = code;
-                        if (code >= IM_HKP_BACK_WITH) {
-                            g_back_pad = gp;        /* the game doesn't get the button */
-                            g_back_btn = b;
-                        }
-                        hotkey_do(win, h, true, 1, &paused, minimized);
-                        break;
-                    }
-                }
+                pad_shortcut(win, gp, b, &paused, minimized);
                 break;
             }
             case SDL_EVENT_GAMEPAD_BUTTON_UP: {
@@ -4159,16 +4221,25 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
                         }
                     }
                 }
-                /* a held shortcut (fast forward) ends with either button let go */
-                if (g_pad_held_hk >= 0 &&
-                    (b == SDL_GAMEPAD_BUTTON_GUIDE || IM_HKP_WITH + b == g_pad_held_code ||
-                     IM_HKP_BACK_WITH + b == g_pad_held_code ||
-                     (b == SDL_GAMEPAD_BUTTON_BACK && g_pad_held_code >= IM_HKP_BACK_WITH) ||
-                     (b == SDL_GAMEPAD_BUTTON_TOUCHPAD && g_pad_held_code == IM_HKP_TOUCHPAD) ||
-                     (b == SDL_GAMEPAD_BUTTON_MISC1 && g_pad_held_code == IM_HKP_SHARE) ||
-                     IM_HKP_ALONE + b == g_pad_held_code)) {
-                    hotkey_do(win, g_pad_held_hk, false, 1, &paused, minimized);
-                    g_pad_held_hk = -1;
+                pad_shortcut_up(win, b, &paused, minimized);
+                break;
+            }
+            case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
+                /* a trigger, as a button (L3 + LT, #1000) */
+                const int b = ev.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER    ? IM_PB_LT
+                              : ev.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER ? IM_PB_RT
+                                                                                : 0;
+                if (!b || (!g_front && g_map.bg_ignore)) {
+                    break;
+                }
+                SDL_Gamepad *gp = SDL_GetGamepadFromID(ev.gaxis.which);
+                bool *const pulled = pad_pulled(gp, b);
+                if (pulled && !*pulled && ev.gaxis.value > 16384) {
+                    *pulled = true;
+                    pad_shortcut(win, gp, b, &paused, minimized);
+                } else if (pulled && *pulled && ev.gaxis.value < 8192) {
+                    *pulled = false;
+                    pad_shortcut_up(win, b, &paused, minimized);
                 }
                 break;
             }

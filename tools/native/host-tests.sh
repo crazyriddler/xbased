@@ -7,10 +7,9 @@
 # - tests/hle: the pure modules of the GPU layer and the core (CMake)
 # - tests/native: the kernel's crypto, the upcase table, the GLib subset; and
 #   under the address sanitizer the sound's voices, the disc reader's
-#   directory walk, the
-#   kernel's dispatch of processor exceptions, its files and devices called
-#   with no title, and the savestate's cache-drive section read as a file
-#   from anywhere
+#   directory walk, the kernel's dispatch of processor exceptions, where it
+#   puts a title's memory, its files and devices called with no title, and
+#   the savestate's cache-drive section read as a file from anywhere
 # - cputest: the translator (native/cpu/cpu_x86.cpp) against the host
 #   processor itself, from the app's build folder (default ../build/win;
 #   Windows only for now); on Windows ARM64 a64diff, ARM's translator
@@ -151,6 +150,12 @@ if [ "$PLAT" = win ]; then
   build timer_test -g "${ASAN[@]}" -D_GNU_SOURCE -DWIN32_LEAN_AND_MEAN -DNOMINMAX -D_WIN32_WINNT=0x0A00 -I. -Inative/compat/win/include -include nc_win_posix.h tests/native/kernel/timer_test.c native/kernel/timer.c native/kernel/intr.c native/state/state.c native/compat/win/win.c -lz -lws2_32 -liphlpapi -lwinmm -lbcrypt -lsynchronization -lpthread
 else
   build timer_test -g "${ASAN[@]}" -D_GNU_SOURCE -I. -Inative/compat/linux/include tests/native/kernel/timer_test.c native/kernel/timer.c native/kernel/intr.c native/state/state.c -lz -lpthread
+fi
+# where the kernel puts a title's reservations, as the console's does
+if [ "$PLAT" = win ]; then
+  build mm_test -g "${ASAN[@]}" -D_GNU_SOURCE -DWIN32_LEAN_AND_MEAN -DNOMINMAX -D_WIN32_WINNT=0x0A00 -I. -Inative/compat/win/include -include nc_win_posix.h tests/native/kernel/mm_test.c native/kernel/mm.c native/state/state.c native/compat/win/win.c -lz -lws2_32 -liphlpapi -lwinmm -lbcrypt -lsynchronization -lpthread
+else
+  build mm_test -g "${ASAN[@]}" -D_GNU_SOURCE -I. -Inative/compat/linux/include tests/native/kernel/mm_test.c native/kernel/mm.c native/state/state.c -lz -lpthread
 fi
 # another console's saves accepted as a game checks them, over a hard disk folder of the test's own
 if [ "$PLAT" = win ]; then

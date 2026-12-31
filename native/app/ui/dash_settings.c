@@ -799,9 +799,9 @@ static void opt_crop_even(List *l)
 void scr_crop(void)
 {
     draw_header(T(S_CROP), D.editing_game && D.cur ? D.cur->g.title : NULL);
-    const float ly = 190;
+    const float ly = 150;
     List l;
-    list_begin(&l, 74, ly, ui_w() - 148, dash_list_h(ly, 58), 58);
+    list_begin(&l, 74, ly, ui_w() - 148, dash_list_h(ly, LIST_ROW), LIST_ROW);
     l.focused = !D.ask;
     static const char *const crv[] = {"0", "1", "2", "3", "4", "6", "8", "9", "12", "16", "18", "24", "32", "36", "48"};
     const char *crn[] = {T(S_OFF), "1 px", "2 px", "3 px", "4 px", "6 px", "8 px", "9 px", "12 px",
@@ -960,6 +960,9 @@ static void tab_bar(const enum UiStr *tabs, int n)
             D.sel[dash_top()] = 0;
         }
         ui_capsule(x, 124, w, 44, s, 1);
+        if (s) {
+            ui_shine_once(x, 124, w, 44, 22, i, 0.15f);
+        }
         ui_capsule_text(x + w / 2, 146 - fs * 0.58f, t, fs, UI_FONT_BOLD, s ? UI_WHITE : UI_GREY, UI_ALIGN_CENTER, w);
         x += w + gap;
     }
@@ -1124,7 +1127,7 @@ void scr_settings(void)
     g_sopt_row = false;
     List l;
     /* the rows end above the selected one's help (dash_help) */
-    list_begin(&l, 74, 190, W - 148, dash_list_h(190, 58), 58);
+    list_begin(&l, 74, 190, W - 148, dash_list_h(190, LIST_ROW), LIST_ROW);
     (void)H;
     bool removable = false;     /* the selected row a folder or file X takes out of the library */
     bool clearable = false;     /* the selected row a shortcut X takes off (#468) */
@@ -1610,7 +1613,7 @@ void scr_game_settings(void)
     tab_bar(tabs, GT_N);
     g_sopt_row = false;
     List l;
-    list_begin(&l, 74, 190, W - 148, dash_list_h(190, 58), 58);    /* above the help (dash_help) */
+    list_begin(&l, 74, 190, W - 148, dash_list_h(190, LIST_ROW), LIST_ROW);    /* above the help (dash_help) */
     (void)H;
     switch (D.tab) {
     case GT_DISPLAY:
@@ -2078,7 +2081,7 @@ void scr_mods(void)
     draw_header(T(S_MODS), D.cur->g.title);
     mods_load();
     List l;
-    list_begin(&l, 74, 150, W - 148, dash_list_h(150, 58), 58);
+    list_begin(&l, 74, 150, W - 148, dash_list_h(150, LIST_ROW), LIST_ROW);
     (void)H;
     const ModItem *shown = NULL;
     /* the frame rate, this game's choice: the console's pace (Original), or
@@ -2388,7 +2391,7 @@ void scr_states(void)
         if (g_thumb[sel]) {
             ui_image(g_thumb[sel], px, 150, pw, ph, 1);
         } else {
-            ui_text(px + pw / 2, 150 + ph / 2 - 16, sel_has ? "" : T(S_EMPTY), 28, UI_FONT_REGULAR, UI_GREY,
+            ui_text(px + pw / 2, 150 + ph / 2 - 12, sel_has ? "" : T(S_EMPTY), 22, UI_FONT_REGULAR, UI_GREY,
                     UI_ALIGN_CENTER);
         }
     }
@@ -2418,9 +2421,11 @@ static void stick_box(int s, SDL_Gamepad *pad, float bx, float by, float S, floa
     float cvb[4];   /* its response curve (#356), as the game gets the stick */
     const float *cv = im_stick_curve(D.editing_game ? &D.game : NULL, &D.global, s, cvb) ? cvb : NULL;
     const float cx = bx + S / 2, cy = by + S / 2, h = S / 2;
-    /* the stick the rows below set: its name and its panel lit */
-    ui_text(cx, by - 42, T(s ? S_IN_RSTICK : S_IN_LSTICK), 20, UI_FONT_BOLD, on ? UI_GREEN_HI : UI_GREY,
-            UI_ALIGN_CENTER);
+    /* the stick the rows below set: its name (between LB's and RB's) and its
+     * panel lit */
+    const char *name = T(s ? S_IN_RSTICK : S_IN_LSTICK);
+    ui_text(cx, by - 42, name, dash_text_size(name, 20, 13, UI_FONT_BOLD, S + 24 - 68), UI_FONT_BOLD,
+            on ? UI_GREEN_HI : UI_GREY, UI_ALIGN_CENTER);
     ui_round(bx - 12, by - 12, S + 24, S + 24, 12, UI_PANEL);
     if (on) {
         ui_round_outline(bx - 12, by - 12, S + 24, S + 24, 12, 2, UI_GREEN_HI);
@@ -2564,13 +2569,17 @@ void scr_sticks(void)
     }
 
     /* the legend: the square, the outline, the dead zone's ring and the
-     * anti dead zone's disc */
+     * anti dead zone's disc (its words smaller where 4:3 asks for it) */
     const float ly = 128;
     const enum UiStr leg[4] = {S_STICK_NEEDED, S_STICK_REACHED, S_DEADZONE, S_ANTI_DEADZONE};
-    float lw = 0;
-    for (int i = 0; i < 4; i++) {
-        lw += ui_text_width(T(leg[i]), 16, UI_FONT_REGULAR) + (i ? 54 : 24);
-    }
+    float lw, lfs = 19;
+    do {
+        lfs--;
+        lw = 4 * 24 + 3 * 30;
+        for (int i = 0; i < 4; i++) {
+            lw += ui_text_width(T(leg[i]), lfs, UI_FONT_REGULAR);
+        }
+    } while (lw > W - 120 && lfs > 14);
     float lx = W / 2 - lw / 2;
     for (int i = 0; i < 4; i++) {
         if (i) {
@@ -2589,7 +2598,7 @@ void scr_sticks(void)
             ui_ring(lx + 8, ly + 10, 7, 7, 0, 2, ui_alpha(UI_RED, 0.8f));
         }
         lx += 24;
-        lx += ui_text(lx, ly, T(leg[i]), 16, UI_FONT_REGULAR, UI_GREY, UI_ALIGN_LEFT);
+        lx += ui_text(lx, ly + (18 - lfs) / 2, T(leg[i]), lfs, UI_FONT_REGULAR, UI_GREY, UI_ALIGN_LEFT);
     }
 
     SDL_Gamepad *pad = dash_active_pad();
@@ -2597,9 +2606,9 @@ void scr_sticks(void)
      * screen), the selected row's help under both. A narrow window (4:3) has
      * room for one stick, the one being set. */
     const char *cur = im_stick_value(D.editing_game ? &D.game : NULL, &D.global, g_stick_on, IM_SK_CURVE);
-    const float top = 190, lh = dash_list_h(top, 58), by = top + 48;
+    const float top = 190, lh = dash_list_h(top, LIST_ROW), by = top + 48;
     const bool one = W < 1180;
-    const float lwid = one ? W - 148 - 250 : 600;
+    const float lwid = one ? W - 148 - 218 : 600;
     const float rx = 74 + lwid + (one ? 30 : 40), rw = W - 74 - rx, gap = 52;
     const float S = fminf(fminf(220, one ? rw - 24 : (rw - gap - 24) / 2), lh - 48 - 84);
     const float cx = rx + rw / 2;
@@ -2624,8 +2633,7 @@ void scr_sticks(void)
     }
 
     List l;
-    list_begin(&l, 74, top, lwid, lh, 58);
-    l.fs = one ? 21 : 0;
+    list_begin(&l, 74, top, lwid, lh, LIST_ROW);
     const int s = g_stick_on;
     opt_int(&l, S_STICK_RANGE, im_stick_key(s, IM_SK_RANGE), 50, 150, 5, 100, "%");
     static const char *const sv[] = {"round", "square"};
@@ -2685,7 +2693,9 @@ static void trigger_bar(int t, SDL_Gamepad *pad, float cx, float by, float BH, f
     const float TW = 64, OW = 30, tx = cx - 62, ox = cx + 30;
     const float bot = by + BH;
 #define TY(v) (bot - (v) * BH)
-    ui_text(cx, by - 46, T(t ? S_IN_RT : S_IN_LT), 20, UI_FONT_BOLD, UI_WHITE, UI_ALIGN_CENTER);
+    char s[64];
+    snprintf(s, sizeof(s), t ? "%s (RT)" : "%s (LT)", T(t ? S_IN_RT : S_IN_LT));
+    ui_text(cx, by - 46, s, 20, UI_FONT_BOLD, UI_WHITE, UI_ALIGN_CENTER);
     ui_round(cx - 118, by - 16, 236, BH + 32, 14, UI_PANEL);
     float a = 0;
     if (pad) {
@@ -2699,7 +2709,6 @@ static void trigger_bar(int t, SDL_Gamepad *pad, float cx, float by, float BH, f
         const float y = TY(q / 4.0f);
         ui_line(tx - 12, y, tx - 4, y, 1.5f, ui_alpha(UI_GREEN, 0.45f));
         if (q % 2 == 0) {
-            char s[8];
             snprintf(s, sizeof(s), "%d", q * 25);
             ui_text(tx - 16, y - 8, s, 14, UI_FONT_REGULAR, UI_GREY, UI_ALIGN_RIGHT);
         }
@@ -2735,7 +2744,6 @@ static void trigger_bar(int t, SDL_Gamepad *pad, float cx, float by, float BH, f
         ui_circle(ox - 2, TY(out), 4, UI_GREEN_HI);
     }
     ui_round_outline(ox, by, OW, BH, 8, out >= 1 ? 2.5f : 1.5f, out >= 1 ? UI_GREEN_HI : ui_alpha(UI_GREEN, 0.55f));
-    char s[64];
     snprintf(s, sizeof(s), "%d%%", (int)lroundf(out * 100));
     ui_text(ox + OW + 10, TY(out) - 10, s, 18, UI_FONT_BOLD, out >= 1 ? UI_GREEN_HI : UI_WHITE, UI_ALIGN_LEFT);
 #undef TY
@@ -2787,11 +2795,10 @@ void scr_triggers(void)
 
     List l;
     if (side) {
-        list_begin(&l, 74, 190, 600, dash_list_h(190, 58), 58);
+        list_begin(&l, 74, 190, 600, dash_list_h(190, LIST_ROW), LIST_ROW);
     } else {
         list_begin(&l, 74, 408, W - 148, 3 * 44, 44);
     }
-    l.fs = D.editing_game && side ? 19 : 22;
     opt_int(&l, S_TRIGGER_DEADZONE_L, im_trigger_key(0, IM_TR_DEADZONE), 0, 50, 2, 10, "%");
     opt_int(&l, S_TRIGGER_DEADZONE_R, im_trigger_key(1, IM_TR_DEADZONE), 0, 50, 2, 10, "%");
     for (int t = 0; t < 2; t++) {
@@ -2801,7 +2808,7 @@ void scr_triggers(void)
         opt_int(&l, t ? S_TRIGGER_FULL_R : S_TRIGGER_FULL_L, im_trigger_key(t, IM_TR_FULL), 50, 100, 5, 100, "%");
     }
     static const char *const gv[] = {"off", "left", "right", "both"};
-    const char *gn[] = {T(S_NONE), T(S_TRIGGER_LEFT), T(S_TRIGGER_RIGHT), T(S_TRIGGER_BOTH)};
+    const char *gn[] = {T(S_NONE), "LT", "RT", T(S_TRIGGER_BOTH)};
     opt_choice(&l, S_TRIGGER_DIGITAL, "trigger.digital", gv, gn, 4, "off");
     if (list_row(&l, T(S_SO_RESET), NULL, NULL)) {
         im_trigger_reset(c);
@@ -2831,11 +2838,10 @@ typedef struct {
 
 static Panel list_and_panel(List *l)
 {
-    const float W = ui_w(), top = 150, h = dash_list_h(top, 58);
+    const float W = ui_w(), top = 150, h = dash_list_h(top, LIST_ROW);
     const bool one = W < 1180;
-    const float lw = one ? W - 148 - 290 : 620;
-    list_begin(l, 74, top, lw, h, 58);
-    l->fs = one ? 21 : 24;
+    const float lw = one ? W - 148 - 218 : 600;
+    list_begin(l, 74, top, lw, h, LIST_ROW);
     const float x = 74 + lw + 14 + 24;
     return (Panel){x, top - 14, W - 60 - x, h + 28};
 }
@@ -2849,7 +2855,8 @@ static void panel_draw(const Panel *p)
 /* a strength from 0 to 1 as a bar with its name over it */
 static void strength_bar(float x, float y, float w, enum UiStr name, float v, bool on)
 {
-    ui_text_fit(x, y, T(name), 18, UI_FONT_REGULAR, on ? UI_WHITE : UI_GREY, UI_ALIGN_LEFT, w);
+    const float size = dash_text_size(T(name), 18, 14, UI_FONT_REGULAR, w);
+    ui_text_fit(x, y, T(name), size, UI_FONT_REGULAR, on ? UI_WHITE : UI_GREY, UI_ALIGN_LEFT, w);
     ui_round(x, y + 28, w, 14, 7, ui_alpha(UI_GREEN_DARK, 0.95f));
     if (v > 0) {
         ui_round_grad(x, y + 28, fmaxf(w * v, 14), 14, 7, UI_GREEN_HI, UI_GREEN_DIM);
@@ -2913,7 +2920,8 @@ void scr_pad(void)
         SDL_RumbleGamepad(pad, m, m, m ? 400 : 0);
     }
     panel_draw(&p);
-    const float bars = 2 * 58, in = 24, w = fminf(p.w - 2 * in, (p.h - bars - 2 * in - 16) * 1500 / 1240);
+    const float bars = 2 * 58, in = p.w < 300 ? 12 : 24;
+    const float w = fminf(p.w - 2 * in, (p.h - bars - 2 * in - 16) * 1500 / 1240);
     pad_draw_live(p.x + p.w / 2, p.y + in, w);
     const float press = (float)atoi(applied("press.amount", "50")) / 100.0f;
     strength_bar(p.x + in, p.y + p.h - in - bars + 10, p.w - 2 * in, S_PRESS_AMOUNT, press, on_press);
@@ -2927,9 +2935,20 @@ void scr_pad(void)
 
 /* ------------------------------------------------------------ player 1's accessories */
 
+/* (Android's keyboard is on the touch screen, touch_kbd.c: always there) */
+#ifdef __ANDROID__
+#define KBD_NAME S_HD_KEYBOARD
+#define KBD_HELP S_H_TOUCH_KEYBOARD
+#define KBD_THERE true
+#else
+#define KBD_NAME S_USB_KEYBOARD
+#define KBD_HELP S_H_USB_KEYBOARD
+#define KBD_THERE im_keyboard()
+#endif
+
 static enum UiStr slot_name(int kind)
 {
-    static const enum UiStr n[NC_SLOT_KINDS] = {S_EMPTY, S_COMMUNICATOR, S_MEMORY_UNIT, S_USB_KEYBOARD};
+    static const enum UiStr n[NC_SLOT_KINDS] = {S_EMPTY, S_COMMUNICATOR, S_MEMORY_UNIT, KBD_NAME};
     return n[kind];
 }
 
@@ -2954,7 +2973,7 @@ static void slot_row(List *l, int k)
         delta = 1;
     }
     if (list_selected(l)) {
-        static const enum UiStr help[NC_SLOT_KINDS] = {S_H_PAD_SLOT, S_H_COMMUNICATOR, S_H_MEMORY_UNIT, S_H_USB_KEYBOARD};
+        static const enum UiStr help[NC_SLOT_KINDS] = {S_H_PAD_SLOT, S_H_COMMUNICATOR, S_H_MEMORY_UNIT, KBD_HELP};
         dash_help(T(help[s[k]]), HELP_NEXT_START);
     }
     if (!delta) {
@@ -2967,7 +2986,7 @@ static void slot_row(List *l, int k)
         kinds[n++] = -1;
     }
     for (int i = 0; i < NC_SLOT_KINDS; i++) {
-        if (i == NC_SLOT_KBD && !im_keyboard() && s[k] != i) {
+        if (i == NC_SLOT_KBD && !KBD_THERE && s[k] != i) {
             continue;
         }
         if (s[k] == i && (own || !D.editing_game)) {
@@ -3083,18 +3102,51 @@ void scr_accessories(void)
 #ifdef __ANDROID__
 /* ------------------------------------------------------------ the touch controller */
 
+static void reset_touch(Dash *d)
+{
+    touch_reset(&d->global);
+    dash_save_cfg();
+}
+
 /* The controller over the game (touch.h), the global settings only
- * (win_main.c touch_reload): where it shows, its editor (its opacity and
- * the sticks' clicks are set there), and the device's vibrator */
+ * (win_main.c touch_reload): where it shows, its size, opacity and the
+ * sticks' clicks (its editor has them too, in a game's menu), the editor
+ * and the device's vibrator; beside them, the phone with the controls as
+ * they're set */
 void scr_touch(void)
 {
-    const float W = ui_w();
     draw_header(T(S_TOUCH_SECTION), NULL);
     List l;
-    list_begin(&l, 74, 150, W - 148, dash_list_h(150, 58), 58);
+    const Panel p = list_and_panel(&l);
     static const char *const tv[] = {"auto", "game", "menus", "off"};
     const char *tn[] = {T(S_TOUCH_ALL), T(S_TOUCH_GAME), T(S_TOUCH_MENUS), T(S_OFF)};
     opt_choice(&l, S_TOUCH_PAD, "touch", tv, tn, 4, "auto");
+    const bool off = !strcmp(applied("touch", "auto"), "off");
+    char size[16];
+    snprintf(size, sizeof(size), "%d%%", touch_size());
+    int delta = 0;
+    if (off) {
+        list_next_off(LIST_OFF, S_H_BY_TOUCH_OFF);
+    }
+    if (list_row(&l, T(S_TOUCH_SIZE), size, &delta)) {
+        delta = 1;
+    }
+    if (delta) {
+        touch_size_step(&D.global, delta);
+    }
+    if (list_selected(&l)) {
+        dash_help(T(off ? S_H_BY_TOUCH_OFF : S_H_TOUCH_SIZE), HELP_NOW);
+    }
+    if (off) {
+        list_next_off(LIST_OFF, S_H_BY_TOUCH_OFF);
+    }
+    opt_int(&l, S_TOUCH_VISIBILITY, "touch.opacity", 10, 100, 10, 60, "%");
+    static const char *const cv[] = {"buttons", "tap"};
+    const char *cn[] = {T(S_TOUCH_STICKS_BTN), T(S_TOUCH_STICKS_TAP)};
+    if (off) {
+        list_next_off(LIST_OFF, S_H_BY_TOUCH_OFF);
+    }
+    opt_choice(&l, S_TOUCH_CLICKS, "touch.sticks", cv, cn, 2, "buttons");
     if (list_row(&l, T(S_TOUCH_EDIT), ">", NULL)) {
         dash_push(SCR_TOUCH_EDIT);
         touch_edit(true);
@@ -3107,7 +3159,15 @@ void scr_touch(void)
     static const char *const vv[] = {"0", "1", "always"};
     const char *vn[] = {T(S_OFF), T(S_VIB_TOUCH), T(S_VIB_ALWAYS)};
     opt_choice(&l, S_TOUCH_VIBRATE, "touch.vibrate", vv, vn, 3, "1");
+    if (list_row(&l, T(S_SO_RESET), NULL, NULL)) {
+        dash_ask(T(S_RESET_TOUCH_Q), reset_touch);
+    }
+    if (list_selected(&l)) {
+        dash_help(T(S_H_TOUCH_RESET), HELP_NOW);
+    }
     list_end(&l);
+    panel_draw(&p);
+    touch_preview(p.x + 22, p.y + 22, p.w - 44, p.h - 44);
     dash_help_draw();
     if (D.in.back) {
         dash_pop();
@@ -3129,10 +3189,11 @@ void scr_touch_edit(void)
 }
 #endif
 
-/* A shortcut's controller buttons being set (#813): Guide or Back held with
- * a button, or one the game never has, alone (Guide's tap, the touchpad,
- * Share, a back paddle, a handheld's own extra button); B alone leaves it as
- * it was, X alone takes it off. A button of the game's alone says so. */
+/* A shortcut's controller buttons being set (#813): Guide, Back, L3 or R3
+ * held with a button, or one the game never has, alone (Guide's tap, the
+ * touchpad, Share, a back paddle, a handheld's own extra button); B alone
+ * leaves it as it was, X alone takes it off. A button of the game's alone
+ * says so. */
 static void remap_pad_hotkey(void)
 {
     static bool guide_alone;
@@ -3141,7 +3202,7 @@ static void remap_pad_hotkey(void)
     const int h = D.remap_target - 2000;
     ui_rect(0, 0, W, H, (UiColor){0, 0, 0, 150});
     ui_orb(W / 2, H * 0.36f, 50, 0.5f);
-    ui_text(W / 2, H * 0.55f, T(S_PRESS_HKPAD), 28, UI_FONT_REGULAR, UI_WHITE, UI_ALIGN_CENTER);
+    ui_text_fit(W / 2, H * 0.55f, T(S_PRESS_HKPAD), 28, UI_FONT_REGULAR, UI_WHITE, UI_ALIGN_CENTER, W - 120);
     ui_text(W / 2, H * 0.62f, T(im_hotkey_label(h)), 40, UI_FONT_BOLD, UI_GREEN_HI, UI_ALIGN_CENTER);
     const float left = 8 - (float)(ui_time() - D.remap_since);
     char t[48];
@@ -3165,22 +3226,19 @@ static void remap_pad_hotkey(void)
         done = true;    /* (Android's back: the gesture's, a handheld's key) */
     } else if (D.in.pad_raw) {
         im_hkpad_value_of(IM_HKP_RAW + D.in.pad_raw - 1, v, sizeof(v));
-    } else if (b >= 0 && D.in.pad_with) {
-        im_hkpad_value_of((D.in.pad_with - 1 == SDL_GAMEPAD_BUTTON_GUIDE ? IM_HKP_WITH : IM_HKP_BACK_WITH) + b, v,
-                          sizeof(v));
+    } else if (D.in.pad_pair) {
+        im_hkpad_value_of(D.in.pad_pair, v, sizeof(v));
     } else if (b == SDL_GAMEPAD_BUTTON_GUIDE) {
         guide_alone = true;     /* a tap, or held for another */
-    } else if (b == SDL_GAMEPAD_BUTTON_TOUCHPAD || b == SDL_GAMEPAD_BUTTON_MISC1 || im_hkp_alone(b)) {
-        im_hkpad_value_of(b == SDL_GAMEPAD_BUTTON_TOUCHPAD ? IM_HKP_TOUCHPAD
-                          : b == SDL_GAMEPAD_BUTTON_MISC1  ? IM_HKP_SHARE
-                                                           : IM_HKP_ALONE + b,
-                          v, sizeof(v));
+    } else if (im_hkp_alone(b)) {
+        im_hkpad_value_of(im_hkp_alone(b), v, sizeof(v));
     } else if (b == SDL_GAMEPAD_BUTTON_EAST) {
         done = true;
     } else if (b == SDL_GAMEPAD_BUTTON_WEST && h != IM_HK_MENU) {
         snprintf(v, sizeof(v), "none");
-    } else if (b >= 0 && b != SDL_GAMEPAD_BUTTON_BACK) {
-        told = 1;               /* the game's: with Guide or Back held */
+    } else if (b >= 0 && b != SDL_GAMEPAD_BUTTON_BACK && b != SDL_GAMEPAD_BUTTON_LEFT_STICK &&
+               b != SDL_GAMEPAD_BUTTON_RIGHT_STICK) {
+        told = 1;               /* the game's: with one of those held */
     }
     if (b >= 0 && b != SDL_GAMEPAD_BUTTON_GUIDE) {
         guide_alone = false;
@@ -3242,7 +3300,7 @@ void scr_remap(void)
     } else if (sset) {
         /* its panel, the control being set framed */
         const float sw = fminf(W * 0.6f, H * 0.44f / 0.6f);
-        sbc_draw((W - sw) / 2, H * 0.08f, sw, 1.0f, sbc_box_of(D.remap_target), NULL, NULL, 0, -3, -1);
+        sbc_draw((W - sw) / 2, H * 0.08f, sw, sbc_box_of(D.remap_target), NULL, NULL, 0, -3, -1);
     } else if (wset) {
         pad_draw_wheel_target(W / 2, H * 0.06f, fminf(430, W * 0.44f), D.remap_target);
     } else if (gset) {
@@ -3418,7 +3476,7 @@ void scr_online(void)
         dash_text_take(&osk);
     }
     List l;
-    list_begin(&l, 74, 150, W - 148, 330, 58);
+    list_begin(&l, 74, 150, W - 148, dash_list_h(150, LIST_ROW), LIST_ROW);
     static const char *nv[] = {"off", "nat", "kai", "lan"};
     const char *nn[] = {T(S_NET_OFF), T(S_NET_INSIGNIA), T(S_NET_KAI), T(S_NET_LAN)};
     opt_choice(&l, S_NETWORK, "net", nv, nn, 4, "off");

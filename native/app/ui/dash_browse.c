@@ -1358,6 +1358,9 @@ static void sel_bar(float x, float y, float w, float h, bool focused)
     ui_round(x - 6, y + 3, w + 12, h - 6, 8, ui_alpha(UI_GREEN, 0.22f * pulse));
     ui_round_outline(x - 6, y + 3, w + 12, h - 6, 8, 2, ui_alpha(UI_GREEN_HI, 0.8f * pulse));
     ui_rect(x - 6, y + 9, 4, h - 18, focused ? UI_GREEN_HI : UI_GREEN_DIM);
+    if (focused) {
+        ui_shine(x - 6, y + 3, w + 12, h - 6, 8, 0, 0.07f);
+    }
 }
 
 static void scroll_bar(float x, float y, float h, int count, int visible, int scroll)
@@ -1629,7 +1632,7 @@ void scr_browse(void)
 
     const float top = 196, bottom = H - 104;
     const float px = 74, pw = 330, fx = px + pw + 48, fw = W - fx - 74;
-    const float prow = 58, frow = 54;
+    const float prow = LIST_ROW, frow = LIST_ROW;
 
     /* the bar over the folder: its name, and adding it */
     const bool can_add_dir = (B.games || B.pick_dir) && B.cwd[0] && !B.cur.failed;
@@ -1638,7 +1641,7 @@ void scr_browse(void)
     float bx = 0, bw = 0;
     {
         const char *name = B.cwd[0] ? base_name(B.cwd) : T(S_BR_PLACES);
-        ui_text_fit(fx, 134, name, 28, UI_FONT_BOLD, UI_WHITE, UI_ALIGN_LEFT, fw * 0.55f);
+        ui_text_fit(fx, 135, name, LIST_TEXT, UI_FONT_BOLD, UI_WHITE, UI_ALIGN_LEFT, fw * 0.55f);
         if (dir_in) {
             ui_text(fx + fw, 140, T(S_BR_IN_LIBRARY), 22, UI_FONT_REGULAR, UI_GREEN, UI_ALIGN_RIGHT);
         } else if (can_add_dir) {
@@ -1726,7 +1729,7 @@ void scr_browse(void)
     static int map[65536];
     int nrows = 0;
     if (!B.cwd[0]) {
-        ui_text(fx + fw / 2, top + (bottom - top) / 2 - 30, T(S_BR_PICK_PLACE), 24, UI_FONT_REGULAR, UI_GREY,
+        ui_text(fx + fw / 2, top + (bottom - top) / 2 - 30, T(S_BR_PICK_PLACE), 22, UI_FONT_REGULAR, UI_GREY,
                 UI_ALIGN_CENTER);
     } else if (B.loading) {
         nrows = 1;
@@ -1777,25 +1780,25 @@ void scr_browse(void)
             const UiColor ic = s ? UI_GREEN_HI : UI_GREEN;
             char path[PATH_MAX_B * 2] = "";
             if (ei < 0) {
-                icon(fx + 8, y + 13, 28, 3, ic);
-                ui_text(fx + 50, y + 13, T(S_BR_UP), 24, s ? UI_FONT_BOLD : UI_FONT_REGULAR, s ? UI_WHITE : UI_GREY,
-                        UI_ALIGN_LEFT);
+                icon(fx + 8, y + 15, 28, 3, ic);
+                ui_text(fx + 50, y + 14, T(S_BR_UP), LIST_TEXT, s ? UI_FONT_BOLD : UI_FONT_REGULAR,
+                        s ? UI_WHITE : UI_GREY, UI_ALIGN_LEFT);
             } else {
                 const Entry *e = &B.cur.e[ei];
                 join(path, sizeof(path), B.cwd, e->name);
                 const bool lib = B.games && !dir_in && (e->dir || e->match) && in_library(path, e->dir);
-                icon(fx + 8, y + 13, 28, e->dir ? 0 : e->match ? 1 : 2, e->dir || e->match ? ic : UI_GREY);
+                icon(fx + 8, y + 15, 28, e->dir ? 0 : e->match ? 1 : 2, e->dir || e->match ? ic : UI_GREY);
                 float right = fw - 12;
                 if (!e->dir) {
                     char sz[32];
                     fmt_size(e->size, sz, sizeof(sz));
-                    right -= ui_text(fx + right, y + 15, sz, 20, UI_FONT_REGULAR, UI_GREY, UI_ALIGN_RIGHT) + 18;
+                    right -= ui_text(fx + right, y + 18, sz, 20, UI_FONT_REGULAR, UI_GREY, UI_ALIGN_RIGHT) + 18;
                 }
                 if (lib) {
-                    right -= ui_text(fx + right, y + 15, T(S_BR_IN_LIBRARY), 18, UI_FONT_REGULAR, UI_GREEN,
+                    right -= ui_text(fx + right, y + 18, T(S_BR_IN_LIBRARY), 20, UI_FONT_REGULAR, UI_GREEN,
                                      UI_ALIGN_RIGHT) + 18;
                 }
-                ui_text_fit(fx + 50, y + 13, e->name, 24, s ? UI_FONT_BOLD : UI_FONT_REGULAR,
+                ui_text_fit(fx + 50, y + 14, e->name, LIST_TEXT, s ? UI_FONT_BOLD : UI_FONT_REGULAR,
                             s ? UI_WHITE : e->dir || e->match ? UI_GREY : ui_alpha(UI_GREY, 0.6f), UI_ALIGN_LEFT,
                             right - 54);
             }

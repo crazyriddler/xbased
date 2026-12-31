@@ -3,6 +3,7 @@
  */
 #ifdef __ANDROID__
 #include "native/app/touch.h"
+#include "native/app/touch_kbd.h"
 #include "native/app/ui/config.h"
 #include "native/app/ui/i18n.h"
 #include "native/app/ui/input_map.h"
@@ -169,17 +170,6 @@ bool touch_shown(void)
     return p >= 0 || (g_tc.menus && !SDL_HasGamepad());
 }
 
-/* a control left out here: the menu button in the menus outside a game, L3
- * and R3 while the sticks have their own clicks, and in the menus (over
- * their rows, for nothing) */
-static bool hidden(int i)
-{
-    if (k_ctl[i].kind == TC_CLICK) {
-        return !g_tc.clicks || (g_tc.menus && !g_tc.editing);
-    }
-    return k_ctl[i].kind == TC_MENU && g_tc.menus && !g_tc.menu_btn && !g_tc.editing;
-}
-
 /* a control's centre and radius, in the overlay's units */
 static void place(int i, float *cx, float *cy, float *r)
 {
@@ -188,6 +178,22 @@ static void place(int i, float *cx, float *cy, float *r)
     *cx = (c->ax == AX_L ? c->x : c->ax == AX_R ? W - c->x : W / 2 + c->x) + g_tc.dx[i];
     *cy = (c->ay == AY_T ? c->y : H - c->y) + g_tc.dy[i];
     *r = c->r * g_tc.size[i] / 100.0f;
+}
+
+/* a control left out here: one under the keyboard (touch_kbd.h), the menu
+ * button in the menus outside a game, L3 and R3 while the sticks have their
+ * own clicks, and in the menus (over their rows, for nothing) */
+static bool hidden(int i)
+{
+    float cx, cy, r;
+    place(i, &cx, &cy, &r);
+    if (touch_kbd_over(cy - r, cy + r)) {
+        return true;
+    }
+    if (k_ctl[i].kind == TC_CLICK) {
+        return !g_tc.clicks || (g_tc.menus && !g_tc.editing);
+    }
+    return k_ctl[i].kind == TC_MENU && g_tc.menus && !g_tc.menu_btn && !g_tc.editing;
 }
 
 /* the control under (x, y), the nearest of those it's on (a margin round
@@ -396,6 +402,58 @@ static void save(void)
     cfg_save(&c);
 }
 
+/* the controls from..to a step bigger or smaller, each from its own size */
+static void resize(int from, int to, float step)
+{
+    for (int i = from; i < to; i++) {
+        const float s = g_tc.size[i] + step;
+        g_tc.size[i] = s < 50 ? 50 : s > 200 ? 200 : s;
+    }
+}
+
+/* every control back in its place, its size, the opacity and the clicks */
+static void reset(void)
+{
+    for (int i = 0; i < NCTL; i++) {
+        g_tc.dx[i] = g_tc.dy[i] = 0;
+        g_tc.size[i] = 100;
+    }
+    g_tc.opacity = 60;
+    g_tc.clicks = true;
+    g_tc.sel = -1;
+}
+
+int touch_size(void)
+{
+    int best = 100, most = 0;
+    for (int i = 0; i < NCTL; i++) {
+        int n = 0;
+        for (int j = 0; j < NCTL; j++) {
+            n += g_tc.size[j] == g_tc.size[i];
+        }
+        if (n > most) {
+            most = n;
+            best = (int)lrintf(g_tc.size[i]);
+        }
+    }
+    return best;
+}
+
+void touch_size_step(Config *c, int d)
+{
+    const int to = touch_size() + 10 * d;
+    if (to >= 50 && to <= 200) {
+        resize(0, NCTL, 10.0f * (float)d);
+        touch_store(c);
+    }
+}
+
+void touch_reset(Config *c)
+{
+    reset();
+    touch_store(c);
+}
+
 static void bar_do(int b)
 {
     const int from = g_tc.sel >= 0 ? g_tc.sel : 0, to = g_tc.sel >= 0 ? g_tc.sel + 1 : NCTL;
@@ -403,10 +461,7 @@ static void bar_do(int b)
     switch (b) {
     case BAR_SMALLER:
     case BAR_BIGGER:
-        for (int i = from; i < to; i++) {
-            const float s = g_tc.size[i] + (b == BAR_BIGGER ? 10 : -10);
-            g_tc.size[i] = s < 50 ? 50 : s > 200 ? 200 : s;
-        }
+        resize(from, to, b == BAR_BIGGER ? 10 : -10);
         break;
     case BAR_FAINTER:
         g_tc.opacity = g_tc.opacity > 20 ? g_tc.opacity - 10 : 10;
@@ -419,13 +474,7 @@ static void bar_do(int b)
         g_tc.sel = -1;
         break;
     case BAR_RESET:
-        for (int i = 0; i < NCTL; i++) {
-            g_tc.dx[i] = g_tc.dy[i] = 0;
-            g_tc.size[i] = 100;
-        }
-        g_tc.opacity = 60;
-        g_tc.clicks = true;
-        g_tc.sel = -1;
+        reset();
         break;
     case BAR_DONE:
         g_tc.editing = false;
@@ -728,21 +777,37 @@ static UiColor fade(UiColor c, float a)
     return ui_alpha(c, a);
 }
 
+/* where the controls are drawn: over the whole screen, or in the settings'
+ * small phone (touch_preview) */
+static struct {
+    float x, y, k;
+    bool over;              /* the small phone drawn this frame: the controls over it faint, to see it */
+} g_view = {.k = 1};
+
+/* a line's thickness there */
+static float thick(float t)
+{
+    return fmaxf(t * g_view.k, 1);
+}
+
 static void draw_ctl(int i, float a)
 {
     const TouchCtl *c = &k_ctl[i];
     float cx, cy, r;
     place(i, &cx, &cy, &r);
+    cx = g_view.x + cx * g_view.k;
+    cy = g_view.y + cy * g_view.k;
+    r *= g_view.k;
     const bool on = g_tc.s[i].held > 0;
     const UiColor shade = {0x08, 0x10, 0x06, 0xFF}, line = {0xF2, 0xFF, 0xEA, 0xFF};
     switch (c->kind) {
     case TC_STICK: {
         ui_circle(cx, cy, r, fade(shade, a * 0.45f));
-        ui_ring(cx, cy, r, r, 0, 2.5f, fade(line, a * 0.55f));
+        ui_ring(cx, cy, r, r, 0, thick(2.5f), fade(line, a * 0.55f));
         const float kx = cx + g_tc.s[i].vx * r * 0.6f, ky = cy + g_tc.s[i].vy * r * 0.6f;
         ui_circle(kx, ky, r * 0.46f, fade(c->color, a * (on ? 0.85f : 0.55f)));
         if (g_tc.s[i].click) {
-            ui_ring(kx, ky, r * 0.46f, r * 0.46f, 0, 3, fade(UI_GREEN_HI, a));
+            ui_ring(kx, ky, r * 0.46f, r * 0.46f, 0, thick(3), fade(UI_GREEN_HI, a));
         }
         break;
     }
@@ -761,7 +826,7 @@ static void draw_ctl(int i, float a)
     }
     case TC_BUTTON: {
         ui_circle(cx, cy, r, fade(c->color, a * (on ? 0.9f : 0.5f)));
-        ui_ring(cx, cy, r, r, 0, 2, fade(line, a * (on ? 0.9f : 0.45f)));
+        ui_ring(cx, cy, r, r, 0, thick(2), fade(line, a * (on ? 0.9f : 0.45f)));
         if (c->label[0]) {
             const float sz = r * 0.9f;
             ui_text(cx, cy - sz * 0.59f, c->label, sz, UI_FONT_BOLD, fade(UI_WHITE, a), UI_ALIGN_CENTER);
@@ -772,7 +837,7 @@ static void draw_ctl(int i, float a)
     case TC_SMALL: {
         const float hw = r, hh = c->kind == TC_TRIGGER ? r * 0.42f : r * 0.34f;
         ui_round(cx - hw, cy - hh, 2 * hw, 2 * hh, hh, fade(shade, a * (on ? 0.75f : 0.45f)));
-        ui_round_outline(cx - hw, cy - hh, 2 * hw, 2 * hh, hh, 2, fade(line, a * (on ? 0.95f : 0.5f)));
+        ui_round_outline(cx - hw, cy - hh, 2 * hw, 2 * hh, hh, thick(2), fade(line, a * (on ? 0.95f : 0.5f)));
         const float sz = hh * 0.95f;
         ui_text(cx, cy - sz * 0.59f, c->label, sz, UI_FONT_BOLD, fade(UI_WHITE, a * (on ? 1.0f : 0.8f)),
                 UI_ALIGN_CENTER);
@@ -780,7 +845,7 @@ static void draw_ctl(int i, float a)
     }
     case TC_CLICK: {
         ui_circle(cx, cy, r, fade(shade, a * (on ? 0.75f : 0.45f)));
-        ui_ring(cx, cy, r, r, 0, 2, fade(line, a * (on ? 0.95f : 0.5f)));
+        ui_ring(cx, cy, r, r, 0, thick(2), fade(line, a * (on ? 0.95f : 0.5f)));
         const float sz = r * 0.78f;
         ui_text(cx, cy - sz * 0.59f, c->label, sz, UI_FONT_BOLD, fade(UI_WHITE, a * (on ? 1.0f : 0.8f)),
                 UI_ALIGN_CENTER);
@@ -788,9 +853,10 @@ static void draw_ctl(int i, float a)
     }
     case TC_MENU: {
         ui_circle(cx, cy, r, fade(shade, a * (on ? 0.75f : 0.45f)));
-        ui_ring(cx, cy, r, r, 0, 2, fade(line, a * 0.5f));
+        ui_ring(cx, cy, r, r, 0, thick(2), fade(line, a * 0.5f));
         for (int l = -1; l <= 1; l++) {
-            ui_rect(cx - r * 0.45f, cy + l * r * 0.3f - 1.5f, r * 0.9f, 3, fade(UI_WHITE, a * 0.85f));
+            const float t = thick(3);
+            ui_rect(cx - r * 0.45f, cy + l * r * 0.3f - t / 2, r * 0.9f, t, fade(UI_WHITE, a * 0.85f));
         }
         break;
     }
@@ -802,16 +868,50 @@ static void draw_ctl(int i, float a)
     }
 }
 
+void touch_preview(float x, float y, float w, float h)
+{
+    if (g_tc.uw <= 0 || g_tc.uh <= 0) {
+        return;     /* (the overlay's first frame still to come) */
+    }
+    g_view.over = true;
+    /* the phone, the shape of this screen, round a picture of a game */
+    const float edge = 11, k = fminf((w - 2 * edge) / g_tc.uw, (h - 2 * edge) / g_tc.uh);
+    const float sw = g_tc.uw * k, sh = g_tc.uh * k, sx = x + (w - sw) / 2, sy = y + (h - sh) / 2;
+    ui_round(sx - edge, sy - edge, sw + 2 * edge, sh + 2 * edge, 26, (UiColor){0x0A, 0x0E, 0x08, 0xFF});
+    ui_round_outline(sx - edge, sy - edge, sw + 2 * edge, sh + 2 * edge, 26, 2.5f, UI_GREEN_HI);
+    ui_round_grad(sx, sy, sw, sh, 15, (UiColor){0x24, 0x48, 0x14, 0xFF}, (UiColor){0x0C, 0x1C, 0x06, 0xFF});
+    if (g_tc.mode == TM_OFF) {
+        ui_text(sx + sw / 2, sy + sh / 2 - 22 * 0.59f, T(S_OFF), 22, UI_FONT_REGULAR, UI_GREY, UI_ALIGN_CENTER);
+        return;
+    }
+    ui_clip(sx, sy, sw, sh);
+    g_view.x = sx;
+    g_view.y = sy;
+    g_view.k = k;
+    for (int i = 0; i < NCTL; i++) {
+        /* as in a game; in the menus only, as there */
+        const int kind = k_ctl[i].kind;
+        if (!(kind == TC_CLICK && !g_tc.clicks) && !((kind == TC_CLICK || kind == TC_MENU) && g_tc.mode == TM_MENUS)) {
+            draw_ctl(i, g_tc.opacity / 100.0f);
+        }
+    }
+    g_view.x = g_view.y = 0;
+    g_view.k = 1;
+    ui_unclip();
+}
+
 static void draw_all(void)
 {
     g_tc.uw = ui_w();
     g_tc.uh = ui_h();
     g_tc.scale = ui_scale();
     g_tc.ox = 0;
+    const bool over = g_view.over;
+    g_view.over = false;
     if (!touch_shown()) {
         return;
     }
-    const float a = g_tc.opacity / 100.0f;
+    const float a = g_tc.opacity / 100.0f * (over ? 0.25f : 1);
     for (int i = 0; i < NCTL; i++) {
         if (!hidden(i)) {
             draw_ctl(i, a);
@@ -852,6 +952,7 @@ void touch_draw(void)
     /* over the whole screen: the menus' 4:3 area (ui43) doesn't squeeze it */
     ui_whole_begin();
     draw_all();
+    touch_kbd_draw();
     ui_whole_end();
 }
 #endif

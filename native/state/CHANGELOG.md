@@ -134,3 +134,8 @@ One entry per section version (tools/native/statelock.py).
 
 - HlePbState.disp_mode, blank: the video mode's frame buffer pitch, format, rate and width, and the display blanked by the title (v1, v2 states: not known, 0; the mode known again at the title's next AvSetDisplayMode)
 - upgraded: v1..v2 states load
+
+## MM v4 (2027-01-01, after 4b49f1ed60)
+
+- NcMmState.va_last: the reservation the next one is made after, as the console's kernel does (v1..v3 states: the one with the most room past it)
+- upgraded: v1..v3 states load

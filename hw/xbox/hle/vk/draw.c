@@ -6,6 +6,7 @@
  * draw recording. Render thread only.
  */
 #include "hw/xbox/hle/base.h"
+#include <float.h>
 #include <math.h>
 #include "native/core/devenv.h"
 #include "native/core/props.h"
@@ -1526,6 +1527,77 @@ static bool part_of_target(const HleCmdDraw *c, unsigned st, uint32_t rt_id)
 }
 
 /*
+ * Hitman: Blood Money's passes over its own frame (#989). What they leave on
+ * the console is a pixel or two wide, and grows with the resolution scale:
+ * they are put right at a scale, for this title alone.
+ *
+ * WATER: its first pass writes into the frame, as colours, where each pixel of
+ * the water reads the refraction (alpha, red) and the reflection (green, blue),
+ * and the next ones read those images by them: blocks of one spot, 2.5 of the
+ * console's pixels wide, and a second outline round all that stands before the
+ * water (psh.h HLE_PSH_EVEN, from a copy of the target: the passes write it).
+ * GLOW: laid over the frame in the frame's own colours, which the draw before
+ * copied into a target of half its size: every edge in steps of two pixels
+ * (HLE_PSH_FINE, from a copy too; without descriptor indexing a draw has no
+ * place for a fifth image, and its own pixel is read as an attachment).
+ * EDGES: the last one, where the frame is brighter than a blurred copy of it, puts
+ * the copy: the console's edges against the sky softened, and at a scale a grey
+ * band round each. Not drawn: the scale itself makes them finer.
+ */
+enum { POST_NONE, POST_WATER, POST_GLOW, POST_EDGES };
+static struct { uint32_t from, to; } g_post_copy[2];  /* the last draw, if it copied a target's colours (1: dry) */
+
+/* Stage st's texture, when it is a target */
+static const HleVkSurf *stage_target(const HleCmdDraw *c, unsigned st)
+{
+    return c->tex[st] && !tex_find(c->tex[st]) ? hle_surf_get(c->tex[st]) : NULL;
+}
+
+static unsigned post_rule(const HleCmdDraw *c, uint32_t rt_id)
+{
+    if (g_hle.title.xbe.title_id != 0x534300FAu || !g_dr.st_valid || !g_dr.st.psh) {
+        return POST_NONE;
+    }
+    const HleVkSurf *rt = hle_surf_get(rt_id), *t;
+    if (!snap_ok(rt) || rt->scale <= 1) {
+        return POST_NONE;
+    }
+    const uint32_t *rs = g_dr.st.rs, modes = rs[HLE_PS_TEXMODES], in = rs[HLE_PS_INPUTTEX];
+    if (c->tex[0] != rt_id) {
+        return modes == (HLE_PST_PROJECT2D | HLE_PST_DPNDNT_AR << 5 | HLE_PST_DPNDNT_GB << 10 |
+                         HLE_PST_DPNDNT_GB << 15) && g_post_copy[g_dry].to == c->tex[0] &&
+               g_post_copy[g_dry].from == rt_id && (g_hvk.caps.bindless || g_hvk.caps.fbfetch) ?
+               POST_GLOW : POST_NONE;
+    }
+    if (modes == (HLE_PST_PROJECT2D | HLE_PST_PROJECT2D << 5)) {
+        /* (its first combiner: the frame less the copy) */
+        return rs[HLE_PS_RGB_IN] == 0xC820C940u && (t = stage_target(c, 1)) != NULL && t->scale == 1 ?
+               POST_EDGES : POST_NONE;
+    }
+    for (unsigned st = 1; st < HLE_TSS_STAGES; st++) {
+        const unsigned m = (modes >> (5 * st)) & 0x1F;
+        if ((m == HLE_PST_DPNDNT_AR || m == HLE_PST_DPNDNT_GB) &&
+            !(st == 3 ? (in >> 20) & 3 : st == 2 ? (in >> 16) & 1 : 0) &&
+            (t = stage_target(c, st)) != NULL && t->scale > 1) {
+            return POST_WATER;
+        }
+    }
+    return POST_NONE;
+}
+
+/* The draw noted for the next one's rule */
+static void post_drawn(const HleCmdDraw *c, uint32_t rt_id)
+{
+    const uint32_t *rs = g_dr.st.rs;
+    const HleVkSurf *rt = hle_surf_get(rt_id), *t = stage_target(c, 0);
+    const bool copy = g_dr.st.psh && rt && rt->scale == 1 && t && t->scale > 1 &&
+                      rs[HLE_PS_TEXMODES] == HLE_PST_PROJECT2D && rs[HLE_PS_RGB_IN] == 0x08200000u &&
+                      rs[RS_COLORWRITEENABLE] == 0x00010101u && !rs[RS_ALPHABLENDENABLE];
+    g_post_copy[g_dry].from = copy ? c->tex[0] : 0;
+    g_post_copy[g_dry].to = copy ? rt_id : 0;
+}
+
+/*
  * Stages whose texture is the colour target the draw renders read it where
  * their coordinates say, as the NV2A's texture unit reads the memory being
  * rendered: from a copy of it made just before the draw (hle_draw_snap).
@@ -1551,6 +1623,9 @@ unsigned hle_draw_fb_stages(const HleCmdDraw *c, uint32_t rt_id)
     }
     if (!g_dr.st.psh) {
         return 0;                       /* (no combiners yet: no stage samples) */
+    }
+    if (!g_hvk.caps.bindless && post_rule(c, rt_id) == POST_GLOW) {
+        return 0x10;
     }
     unsigned m = 0;
     for (unsigned st = 0; st < HLE_TSS_STAGES; st++) {
@@ -2068,6 +2143,10 @@ bool hle_draw_snap_needed(const HleCmdDraw *c, uint32_t rt_id)
     if (!rt_id || !g_dr.st_valid || !g_dr.st.psh || !reads_show(&g_dr.st)) {
         return false;
     }
+    const unsigned post = post_rule(c, rt_id);
+    if (post == POST_GLOW || post == POST_EDGES) {
+        return post == POST_GLOW && g_hvk.caps.bindless;
+    }
     unsigned m = 0;
     for (unsigned st = 0; st < HLE_TSS_STAGES; st++) {
         unsigned mode = (g_dr.st.rs[HLE_PS_TEXMODES] >> (5 * st)) & 0x1F;
@@ -2239,6 +2318,9 @@ void hle_draw_zsnap_end(void)
  */
 bool hle_draw_loop_ok(const HleCmdDraw *c, uint32_t rt_id)
 {
+    if (post_rule(c, rt_id)) {
+        return false;
+    }
     if (!g_hvk.caps.fbloop || !snap_ok(hle_surf_get(rt_id))) {
         return false;
     }
@@ -5887,11 +5969,22 @@ static bool cylwrap_text(char *vsrc, size_t cap, uint32_t input_tex)
     return n < cap;
 }
 
+/* A vertex format of three 8- or 16-bit components (caps.vfmt3) */
+static bool vfmt_three(uint32_t f)
+{
+    return f == VK_FORMAT_R8G8B8_UNORM || f == VK_FORMAT_R16G16B16_SNORM || f == VK_FORMAT_R16G16B16_SINT;
+}
+
 /* A key no draw has here: recorded with another card or driver, which has
- * more (the other one of a laptop) */
+ * more (the other one of a laptop), or by a version that used more of it */
 static bool key_foreign(const PipeKey *k)
 {
     const HleCaps *c = &g_hvk.caps;
+    for (unsigned i = 0; !c->vids && !c->vfmt3 && i < MIN(k->vi.nattr, (uint32_t)HLE_DRAW_ATTRS); i++) {
+        if (vfmt_three(k->vi.fmt[i])) {
+            return true;
+        }
+    }
     return ((k->topo_class & 0xFF) && k->topo_class >> 16 && !c->wide_lines) ||
            ((k->topo_class & LINE_QUADS) && !c->line_quads) || ((k->topo_class >> 8 & 3) && !c->fill_lines) ||
            (k->pk.fbfetch && !c->fbfetch) || (HLE_PSH_BORDER(&k->pk) && !c->border_two);
@@ -6807,9 +6900,8 @@ static VkFormat vfmt(VkFormat f, VkFormat wide)
             VkFormatProperties fp;
             vkGetPhysicalDeviceFormatProperties(g_hvk.phys, c[i], &fp);
             *s = (fp.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) ? 1 : -1;
-            if (!g_hvk.caps.vfmt3 && (c[i] == VK_FORMAT_R8G8B8_UNORM || c[i] == VK_FORMAT_R16G16B16_SNORM ||
-                                      c[i] == VK_FORMAT_R16G16B16_SINT)) {
-                *s = -1;                /* debug.xbased.caps=-v3: as AMD's drivers */
+            if (!g_hvk.caps.vfmt3 && vfmt_three(c[i])) {
+                *s = -1;                /* as AMD's drivers */
             }
         }
         if (*s > 0) {
@@ -8196,6 +8288,15 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
             }
         }
     }
+    const unsigned post = post_rule(c, rt_id);
+    if (post == POST_EDGES) {
+#ifdef XBASED_DEVCTL
+        if (!g_dry) {
+            dc_rec(c, rt_id, ds_id, DC_SKIPPED, 0, NULL);
+        }
+#endif
+        return;
+    }
     PipeKey k;
     memset(&k, 0, sizeof(k));
     VkVertexInputAttributeDescription2EXT ad[HLE_DRAW_ATTRS];
@@ -8246,6 +8347,7 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
                 k.pk.ckey[st] = bcol[st];
             }
         }
+        k.pk.compare |= post == POST_WATER ? HLE_PSH_EVEN : 0;
         k.pk.vol = (pc.tex[0] | pc.tex[1] | pc.tex[2] | pc.tex[3]) & HLE_TEX_CONV ? HLE_PSH_CONV : 0;
         k.pk.fbfetch = hle_draw_fb_stages(c, rt_id);
         k.pk.alpha_test = s->rs[RS_ALPHATESTENABLE] != 0;
@@ -8453,6 +8555,11 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
                 pc.bumpl[st - 1] = half2(t[TSS_BUMPENVLSCALE], t[TSS_BUMPENVLSCALE + 1]);
             }
         }
+        const bool copied = g_snap_cur >= 0 && g_snap_rt == rt_id;
+        if (post == POST_GLOW && (k.pk.fbfetch || copied || g_dry)) {
+            k.pk.compare |= HLE_PSH_FINE;
+            pc.bump[0] = copied ? g_snap[g_snap_cur].slot : 0;
+        }
         psframe_log(c, s, &k.pk, rt_id, pc.psc);
         HLE_RUN_STATIC(unsigned, s_logged, 0)
         HLE_RUN_STATIC(unsigned, s_cube, 0)
@@ -8521,6 +8628,7 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
             }
         }
     }
+    post_drawn(c, rt_id);               /* (the rule asked for the last time) */
     k.vsh = c->vsh;
     k.vk.in_mask = in;
     for (uint32_t loc = 0; loc < HLE_DRAW_ATTRS && loc < 16; loc++) {
@@ -9217,16 +9325,6 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
         v.minDepth = fminf(fmaxf(zlo + zmove, 0.0f), 1.0f);
         v.maxDepth = fminf(fmaxf(zhi + zmove, 0.0f), 1.0f);
     }
-    /* under W-buffering the range's start alone, as the distance it is, less
-     * what the pixel stage's own distances round by (a quad standing right
-     * there stays), and the buffer's steps (ff.h HLE_WBUF_*_GLSL) */
-    if (k.vk.wbuf) {
-        if (!s->zclamp && c->zmin > 0.0f && c->zmax > c->zmin) {
-            pc.mvp[8] = c->zmin / c->zscale * (1.0f - 0x1p-20f);
-        }
-        pc.mvp[9] = wfloat ? (f16 ? HLE_WCUT_F16 : HLE_WCUT_F24) :
-                    ds->fmt == VK_FORMAT_D32_SFLOAT_S8_UINT ? HLE_WCUT_INT : HLE_WCUT_NONE;
-    }
     /* the depths upside down through the clip volume (shader/ff.h
      * HLE_ZCLIP_INV_GLSL): an integer buffer's, under a perspective (at one w
      * the plain way is exact, or as good) */
@@ -9235,6 +9333,18 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
         const float n = v.minDepth;
         v.minDepth = v.maxDepth;
         v.maxDepth = n;
+    }
+    /* under W-buffering the range's ends as the distances they are, wider by
+     * what the pixel stage's own distances round by (a quad standing right
+     * there stays), and the buffer's steps (ff.h HLE_WBUF_*_GLSL) */
+    if (k.vk.wbuf) {
+        const bool own = !s->zclamp && c->zmax > c->zmin;
+        pc.mvp[7] = own ? c->zmax / c->zscale * (1.0f + 0x1p-20f) : FLT_MAX;
+        if (own && c->zmin > 0.0f) {
+            pc.mvp[8] = c->zmin / c->zscale * (1.0f - 0x1p-20f);
+        }
+        pc.mvp[9] = wfloat ? (f16 ? HLE_WCUT_F16 : HLE_WCUT_F24) :
+                    ds->fmt == VK_FORMAT_D32_SFLOAT_S8_UINT ? HLE_WCUT_INT : HLE_WCUT_NONE;
     }
     if (k.topo_class & LINE_QUADS) {
         pc.mvp[6] = lineh;
@@ -9261,16 +9371,20 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
     }
     float msx = MAX(s->xs, 1u), msy = MAX(s->ys, 1u);
     float aax = s->aa ? msx : 1.0f, aay = s->aa ? msy : 1.0f;
-    pc.vp[0] = 2.0f * aax / (float)tw;
-    pc.vp[1] = -2.0f * aay / (float)th;
+    const bool by_2d = two_d && (us < 0 || g_ub.sdraws[us] == UB_DRAW_2D);
+    /* triangles at the NV2A's samples: their positions in the target's own
+     * pixels (ff.h HLE_AA_CORNER_GLSL) */
+    const bool corner = c->aa_corner && s->aa && !by_2d && c->prim > VK_PRIMITIVE_TOPOLOGY_LINE_STRIP &&
+                        !(k.topo_class & LINE_QUADS);
+    pc.vp[0] = 2.0f * (corner ? 1.0f : aax) / (float)tw;
+    pc.vp[1] = -2.0f * (corner ? 1.0f : aay) / (float)th;
     pc.zscale = c->zscale * (1.0f + zrel);
     pc.alpha_ref = (s->rs[RS_ALPHAREF] & 0xFF) / 255.0f;
     /* the target's scale (point sizes, texel edges) and the scaled linear
      * surfaces' (stage_slot); antialiased: texel edges as they are, points
      * as wide as the console's pixels (ff.h); 2D points and lines where they
      * are too (only a primitive's edges move to the console's pixels') */
-    const bool by_2d = two_d && (us < 0 || g_ub.sdraws[us] == UB_DRAW_2D);
-    const bool keep_place = aax > 1.0f || aay > 1.0f ||
+    const bool keep_place = ((aax > 1.0f || aay > 1.0f) && !corner) ||
                             (by_2d && c->prim <= VK_PRIMITIVE_TOPOLOGY_LINE_STRIP);
     pc.flags |= MIN(rs, 255u) << 16 | MIN(g_hle_rscale, 255u) << 24 |
                 (keep_place ? HLE_TEXEL_EDGE_FLAG : 0u) | (by_2d ? HLE_FLAT2D_FLAG : 0u) |

@@ -54,17 +54,20 @@ const SbcBox *sbc_box(int i);
 /* The box nearest from box `from` in a direction (dx, dy: -1, 0, 1), or
  * `from` when there's none that way */
 int sbc_box_move(int from, int dx, int dy);
+/* The box at a point of that space, or the nearest close by, -1 none */
+int sbc_box_at(float ux, float uy);
 /* The box of an input, -1 none */
 int sbc_box_of(int input);
 
-/* The panel drawn at (x, y), w wide (its height w * 0.6): each box with
- * its name and, when value is given, the text it returns (what it's bound
- * to); lit as lights (NC_SBC_LIGHTS, 0..15, NULL none); sel the box
- * framed (-1 none); switches the system switches' positions (bit n:
- * ISB_FILTER + n up); gear the gear lever's (-2 R, -1 N, 1..5) and tuner
- * the dial's (-1: neither shown) */
-typedef void (*SbcValueFn)(int input, char *out, size_t n);
-void sbc_draw(float x, float y, float w, float alpha, int sel, const uint8_t *lights, SbcValueFn value,
-              uint8_t switches, int gear, int tuner);
+/* The controller drawn at (x, y), w wide (its height w * 0.6): its three
+ * blocks and its pedals, each control with the text value returns when it's
+ * given (what it's bound to; brief: as short as it goes on the picture); lit
+ * as lights (NC_SBC_LIGHTS, 0..15, NULL none); sel the box framed (-1 none),
+ * its name and value large beside the pedals; switches the system switches'
+ * positions (bit n: ISB_FILTER + n up); gear the gear lever's (-2 R, -1 N,
+ * 1..5) and tuner the dial's (-3 and -1: not known) */
+typedef void (*SbcValueFn)(int input, bool brief, char *out, size_t n);
+void sbc_draw(float x, float y, float w, int sel, const uint8_t *lights, SbcValueFn value, uint8_t switches, int gear,
+              int tuner);
 
 #endif

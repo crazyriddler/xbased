@@ -29,7 +29,7 @@ typedef struct In {
     SDL_Keycode key;        /* the key pressed (remapping), 0 none */
     SDL_Keymod mod;         /* the modifiers held with it */
     int pad_button;         /* the gamepad button pressed, -1 none */
-    int pad_with;           /* 1 + Guide or Back, held as it was pressed; 0 neither */
+    int pad_pair;           /* what a button or a trigger makes with one held (im_hkp_pair); 0 none */
     int pad_up;             /* 1 + the gamepad button let go, 0 none */
     int pad_raw;            /* 1 + a controller's button SDL's mapping hasn't (im_pad_extra_button), 0 none */
     int mouse_button;       /* the mouse button pressed (SDL_BUTTON_*), 0 none (remapping) */
@@ -125,7 +125,11 @@ void dash_rescan(void);
 /* the gamepad used last (its sticks shown), NULL when none */
 SDL_Gamepad *dash_active_pad(void);
 
-/* the lists: a panel of rows, the current screen's selection and scroll */
+/* The lists: a panel of rows, the current screen's selection and scroll.
+ * One height and one text size for the rows of all of them; what a screen's
+ * place asks for otherwise is said there. */
+#define LIST_ROW  56
+#define LIST_TEXT 26
 typedef struct List {
     float x, y, w, h, row_h;
     int count;      /* rows so far this frame */
@@ -134,7 +138,7 @@ typedef struct List {
     bool focused;
     int head[40], nhead;    /* the rows that are headings (list_heading): not selectable */
     int cols;               /* the tiles across (tiles_begin) */
-    float fs;               /* its rows' text size (0: 26) */
+    float fs;               /* its rows' text size: LIST_TEXT (list_begin) */
 } List;
 void list_begin(List *l, float x, float y, float w, float h, float row_h);
 /* A row: its label and value; true when chosen (A, Enter, a click). delta:
@@ -169,6 +173,8 @@ void dash_help(const char *text, int when);
 void dash_help_draw(void);
 float dash_help_top(void);
 float dash_list_h(float y, float row_h);
+/* the size for a line of w: size, or as much smaller as it takes, down to least */
+float dash_text_size(const char *s, float size, float least, int font, float w);
 
 /* settings rows over D.global or (editing a game) D.game */
 void opt_choice(List *l, enum UiStr label, const char *key, const char *const *vals, const char *const *names, int n,

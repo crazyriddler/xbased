@@ -66,7 +66,7 @@ typedef struct HleFfPush {
     float mvp[16];                    /* 0-5 the fog left (vsh.c tail), 6 a wide line's
                                          half width (vk/draw.c line_quads), 7
                                          HLE_ZCLIP_INV_GLSL's, 8 and 9 HLE_ZRANGE_GLSL's
-                                         (under W-buffering HLE_WBUF_*_GLSL's), 10-15 the
+                                         (7 to 9 under W-buffering HLE_WBUF_*_GLSL's), 10-15 the
                                          interpreters' (uber.h); once a matrix */
     float vp[2];                      /* D3D screen pixels -> NDC: 2 aa / target w,
                                          -2 aa / target h, then + (-1, 1) (aa: the
@@ -369,7 +369,10 @@ extern bool g_hle_glsl_zinv;
  * and each partial sum, and in that same menu an icon's depth and its
  * face's (the same DP4 row over 924.19 and 924.28) came out the same
  * float, where the NV2A has them a step apart. A product past the float
- * range takes the plain dot. */
+ * range or of a NaN takes the plain sum of the products, each 0 where either
+ * factor is, as every one of the unit's: ESPN NHL Hockey leaves the third of
+ * its letters' texture coordinates unwritten, and a NaN there under a matrix's
+ * 0 took the letter with it (#991). After hle_mulz_glsl's text. */
 #define HLE_NVDOT_GLSL \
     "float nvdot(vec4 a, vec4 b) {\n" \
     "  precise vec4 p = a * b;\n" \
@@ -383,7 +386,7 @@ extern bool g_hle_glsl_zinv;
     "  t = s3 - s2;\n" \
     "  r += (s2 - (s3 - t)) + (p.w - t);\n" \
     "  precise float o = s3 + (r + ((e.x + e.y) + (e.z + e.w)));\n" \
-    "  return isnan(o) ? dot(a, b) : o;\n" \
+    "  return isnan(o) ? dot(mulz(a, b), vec4(1.0)) : o;\n" \
     "}\n"
 /* first in main (derivatives before any discard), stored last. The depth is
  * cut to the steps the console's buffer holds where the host's image has finer
@@ -404,18 +407,21 @@ extern bool g_hle_glsl_zinv;
     HLE_ZNORM_GLSL("wRaw", "wN") \
     "  float wDepth = clamp(wN, 0.0, 1.0);\n"
 /* The NV2A cuts no triangle at the near plane: its rasterizer leaves out the
- * samples nearer than CLIP_MIN one by one, which under W-buffering is a
- * distance (pc.mvp[2].x; 0: none are, as with its depth clamp on). D3D sets it
- * to the projection's near plane, and a title may set its own: The Matrix:
- * Path of Neo looks into its mirror from behind the wall it hangs on, 270
- * units from the eye being where its world begins, and the wall covered the
- * reflection (#924).
+ * samples nearer than CLIP_MIN and farther than CLIP_MAX one by one, which
+ * under W-buffering are distances (pc.mvp[2].x and pc.mvp[1].w; 0 and the
+ * largest float: none are, as with its depth clamp on). D3D sets them to the
+ * projection's planes, and a title may set its own: The Matrix: Path of Neo
+ * looks into its mirror from behind the wall it hangs on, 270 units from the
+ * eye being where its world begins, and the wall covered the reflection
+ * (#924); Halo 2 draws what is past its focus, blurs it, and then what is
+ * nearer over it, whose walls went on past there and covered the soldiers
+ * behind (#997).
  * Nor may the host cut them there: a triangle so cut has other corners, and a
  * Radeon 890M other depths all over it, than in a pass that doesn't cut it.
  * Halo 2 draws its ground with the clamp off and the soldiers' shadows on it,
  * EQUAL, with the clamp on: they flickered (#319). */
 #define HLE_WBUF_STORE_GLSL \
-    "  if (vW < pc.mvp[2].x) discard;\n" \
+    "  if (vW < pc.mvp[2].x || vW > pc.mvp[1].w) discard;\n" \
     "  gl_FragDepth = wDepth;\n"
 
 /* EQUAL depth passes that do not write (vk/draw.c eq_band) test LESSEQUAL
@@ -491,7 +497,8 @@ static inline float hle_scr_place(float v, float w)
 
 /* Screen positions v (D3D screen pixels, after HLE_SUBPIXEL_GLSL) at a
  * resolution scale s > 1 (HleFfPush.flags bits 16-23; bit 12: the NV2A's
- * antialiasing, whose texels are its samples: not then). The NV2A covers a
+ * antialiasing, whose texels are its samples: not then, but for a draw
+ * placed at them, HLE_AA_CORNER_GLSL). The NV2A covers a
  * texel an edge's line passes through the centre of when it is a left or
  * top edge and not when right or bottom; scaled, such an edge crosses the
  * middle of the texel's s x s image pixels and covers about half of them.
@@ -529,6 +536,22 @@ static inline float hle_scr_place(float v, float w)
  * vk/draw.c), a point's square on its centre. The vertex stages declare
  * HLE_SNAP_OUT_GLSL and clear vSnap first. */
 #define HLE_TEXEL_EDGE_FLAG 4096u
+/* An antialiased draw where the NV2A samples it (HleCmdDraw.aa_corner: the
+ * antialiasing's flags without HLE_TEXEL_EDGE_FLAG). Without antialiasing it
+ * samples a pixel at its centre; with it, a pixel's samples are its corner
+ * and the points halfway across it from there, and D3D leaves the half pixel
+ * out of its screen offset (0.03125, not 0.53125), so that both ways put the
+ * same place of a scene on the same word of the buffer. Here each sample is
+ * a pixel of the target, tested at its centre: v goes to the target's own
+ * pixels, and the half pixel back in. Deus Ex: Invisible War fills its
+ * shadow volumes in 2 x 2 at half the frame's size, a quarter of the work,
+ * over the depth drawn without it; half a pixel up and left of the scene,
+ * the volume of a lit room, its faces a hair outside the walls and the
+ * floor, came out in front of the floor, and the light ended in a straight
+ * edge short of every wall (#953). */
+#define HLE_AA_CORNER_GLSL(v) \
+    "  if ((pc.flags & 20480u) == 16384u)\n" \
+    "    " v " = " v " * vec2(2.0, (pc.flags & 32768u) != 0u ? 2.0 : 1.0) + 0.5;\n"
 #define HLE_TEXEL_EDGE_GLSL(v) \
     "  { uint rsc = (pc.flags >> 16) & 255u;\n" \
     "    if (rsc > 1u && (pc.flags & 4096u) == 0u) {\n" \

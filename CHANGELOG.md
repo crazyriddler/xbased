@@ -1,5 +1,39 @@
 # xbased changelog
 
+## 1.4.15 (2027-01)
+
+### Changes
+- A soft light runs through whatever is selected in the menus. In the main menu
+  it carries on from the spark that leaves the logo.
+- The rows of every menu have the same text size and height.
+- Steel Battalion's panel is drawn like its real controller, with its three
+  blocks and its pedals.
+- Shortcuts on the controller can be L3 or R3 with any other button, or the two
+  of them together (#1000).
+- On Android, the Xbox's keyboard can go in one of the controller's slots, for
+  the games you can write in with one, such as Phantasy Star Online. Tap the
+  screen with three fingers to show it.
+- On Android, the Touch controls page shows a small phone with the controls to
+  scale. Their size, their visibility, L3 and R3 and a reset are on that page
+  too.
+- Spartan: Total Warrior has a 16:9 patch for its North American and Japanese
+  release (#990).
+- Some of the texts in Polish are better written (#993).
+
+### Fixes
+- On Windows with Intel graphics, parts of some games weren't drawn. Azurik had
+  no floor or walls (#981), Counter-Strike no houses (#996), Driver: Parallel
+  Lines no streets or cars, and the menus of Def Jam: Fight for NY were black
+  (#998).
+- Hitman: Blood Money's water, glow and edges looked blurry and blocky at a
+  render scale above 1x (#989).
+- The lights and shadows in Deus Ex: Invisible War ended in a straight edge
+  short of the walls (#953).
+- The soldiers of one of Halo 2's cutscenes were hidden behind the walls (#997).
+- Letters in ESPN NHL Hockey's menus and scores turned into plain blocks (#991).
+- Jet Set Radio Future froze in Roboy's training as soon as you painted a
+  graffiti (#868).
+
 ## 1.4.14 (2026-12)
 
 ### Changes

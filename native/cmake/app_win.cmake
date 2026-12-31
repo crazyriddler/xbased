@@ -76,6 +76,7 @@ elseif(NC_ANDROID)
                               "${CMAKE_CURRENT_SOURCE_DIR}/compat/android/android_sound.c"
                               "${CMAKE_CURRENT_SOURCE_DIR}/compat/android/closed.c"
                               "${CMAKE_CURRENT_SOURCE_DIR}/app/touch.c"
+                              "${CMAKE_CURRENT_SOURCE_DIR}/app/touch_kbd.c"
                               "${CMAKE_CURRENT_SOURCE_DIR}/app/gpu_driver.c")
   target_link_options(xbased PRIVATE "-Wl,--undefined=JNI_OnLoad" "-Wl,-z,max-page-size=16384")
   target_link_options(xbased PRIVATE "-Wl,--wrap=close,--wrap=fclose")   # (a written file's length: compat/android/closed.c)
@@ -135,7 +136,7 @@ else()
 endif()
 # xbased's version, set here alone: the app's (xbased_version.h, from
 # app/version.h.in) and the executable's version information (xbased.rc)
-set(XBASED_VERSION 1.4.14)
+set(XBASED_VERSION 1.4.15)
 string(REPLACE "." "," XBASED_VERSION_RC "${XBASED_VERSION}")
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/app/version.h.in" "${CMAKE_CURRENT_BINARY_DIR}/gen/xbased_version.h" @ONLY)
 if(NC_MACOS)

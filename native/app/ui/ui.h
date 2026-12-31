@@ -95,10 +95,24 @@ void ui_round_outline(float x, float y, float w, float h, float r, float t, UiCo
 void ui_capsule(float x, float y, float w, float h, bool lit, float a);
 /* Words on one, a shadow under them (as ui_text_fit). */
 void ui_capsule_text(float x, float y, const char *s, float size, int font, UiColor c, int align, float max_w);
+/* The light that goes through what's selected from left to right, over its
+ * fill and under its words, cut to its shape (a box, r its corners'
+ * radius): soft and faint, fading out as it goes; a: how bright. The first
+ * is u of its way (0 to 1, none outside); the second goes by itself, as
+ * soon as something is selected at that place (another key: something else
+ * there) and now and then after; the third only as it's selected. */
+void ui_shine_at(float x, float y, float w, float h, float r, float u, float a);
+void ui_shine(float x, float y, float w, float h, float r, int key, float a);
+void ui_shine_once(float x, float y, float w, float h, float r, int key, float a);
+#define UI_SHINE_S 1.3f     /* its way, in seconds */
 void ui_line(float x0, float y0, float x1, float y1, float t, UiColor c);
 /* A line through n points (xy: x, y pairs), t wide, its colour from c0 at
  * the first to c1 at the last. */
 void ui_polyline(const float *xy, int n, float t, UiColor c0, UiColor c1);
+/* A convex shape of n points, its colour from top at its highest to bottom
+ * at its lowest, and its outline, t wide. */
+void ui_poly(const float *xy, int n, UiColor top, UiColor bottom);
+void ui_poly_outline(const float *xy, int n, float t, UiColor c);
 /* A soft radial glow (additive), radius r. */
 void ui_glow(float cx, float cy, float r, UiColor c);
 void ui_circle(float cx, float cy, float r, UiColor c);

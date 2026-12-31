@@ -30,9 +30,9 @@
 #define NC_STATE_V_MISC 1
 #define NC_STATE_MIN_MISC 1
 #define NC_STATE_H_MISC 0x04c0c5c8u
-#define NC_STATE_V_MM 3
+#define NC_STATE_V_MM 4
 #define NC_STATE_MIN_MM 1
-#define NC_STATE_H_MM 0x0564338bu
+#define NC_STATE_H_MM 0x66c241afu
 #define NC_STATE_V_MODS 1
 #define NC_STATE_MIN_MODS 1
 #define NC_STATE_H_MODS 0x0742f082u

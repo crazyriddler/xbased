@@ -66,6 +66,17 @@ static void test_program(void)
     HT_CHECK(strstr(buf, "layout(location = 0) flat out vec4 vDiffuse;") != NULL);
 }
 
+/* 0 times anything is 0 in the dot products too: a NaN under a 0 leaves the rest of the sum (#991) */
+static void test_dot_zero(void)
+{
+    HleVshKey k = { .in_mask = (1u << 0) | (1u << 3) | (1u << 4) };
+    HT_CHECK(hle_vsh_glsl(&k_prog[0][0], NSLOTS, &k, -1, buf, sizeof(buf)) > 0);
+    const char *z = strstr(buf, "vec4 mulz("), *d = strstr(buf, "float nvdot(");
+    HT_CHECK(z && d && z < d);
+    HT_CHECK(strstr(buf, "isnan(o) ? dot(mulz(a, b), vec4(1.0)) : o;") != NULL);
+    HT_CHECK(strstr(buf, "vec4(nvdot(v0.xyzw, c[100].xyzw))") != NULL);
+}
+
 /* the product by the smaller factor (HLE_QUIRK_MULZ_MIN): the sum picked whole, none of the usual text left */
 static void test_mulz_min(void)
 {
@@ -238,6 +249,7 @@ static void test_screen_place(void)
 int main(void)
 {
     HT_RUN(test_program);
+    HT_RUN(test_dot_zero);
     HT_RUN(test_mulz_min);
     HT_RUN(test_uses);
     HT_RUN(test_attr_kinds);

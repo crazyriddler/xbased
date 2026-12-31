@@ -131,14 +131,14 @@ void scr_shader_opts(void)
     } else {
         draw_header(S.title, kind);
         lx = 74;
-        ly = 190;
+        ly = 150;
         lw = W - 148;
-        row = 58;
+        row = LIST_ROW;
     }
     List l;
     list_begin(&l, lx, ly, lw, dash_list_h(ly, row), row);
     l.focused = !D.ask;
-    l.fs = over ? 21 : 0;
+    l.fs = over ? 21 : LIST_TEXT;   /* (the panel over the game leaves its picture in sight) */
     const NcShaderOpt *sel = NULL;
     float sel_v = 0;
     for (int i = 0; i < S.n; i++) {

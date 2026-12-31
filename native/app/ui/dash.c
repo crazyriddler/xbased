@@ -668,16 +668,7 @@ static ImMap g_ig_map;
  * the menu: the press that opened it could close it too (#980) */
 static bool menu_pad_shortcut(int button)
 {
-    int code = IM_HKP_NONE;
-    if (button == SDL_GAMEPAD_BUTTON_GUIDE) {
-        code = IM_HKP_GUIDE;
-    } else if (button == SDL_GAMEPAD_BUTTON_TOUCHPAD) {
-        code = IM_HKP_TOUCHPAD;
-    } else if (button == SDL_GAMEPAD_BUTTON_MISC1) {
-        code = IM_HKP_SHARE;
-    } else if (im_hkp_alone(button)) {
-        code = IM_HKP_ALONE + button;
-    }
+    const int code = button == SDL_GAMEPAD_BUTTON_GUIDE ? IM_HKP_GUIDE : im_hkp_alone(button);
     return code != IM_HKP_NONE && code == g_ig_map.hk_pad[IM_HK_MENU];
 }
 
@@ -1243,14 +1234,8 @@ static void poll_input(void)
                 in->pad_button = button;
                 in->any = true;
                 in->menu |= g_game_running && menu_pad_shortcut(button);
-                /* (a shortcut's button being set: Guide or Back held with it) */
-                SDL_Gamepad *gp = SDL_GetGamepadFromID(e.gbutton.which);
-                in->pad_with = !gp ? 0
-                               : button != SDL_GAMEPAD_BUTTON_GUIDE && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_GUIDE)
-                                   ? 1 + SDL_GAMEPAD_BUTTON_GUIDE
-                               : button != SDL_GAMEPAD_BUTTON_BACK && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_BACK)
-                                   ? 1 + SDL_GAMEPAD_BUTTON_BACK
-                                   : 0;
+                /* (a shortcut's button being set: Guide, Back, L3 or R3 held with it) */
+                in->pad_pair = im_hkp_pair(SDL_GetGamepadFromID(e.gbutton.which), button);
             } else {
                 in->pad_up = 1 + button;
             }
@@ -1324,6 +1309,7 @@ static void poll_input(void)
                     pulled[t] = true;
                     *(t ? &in->rt : &in->lt) = true;
                     in->any = in->pad = true;
+                    in->pad_pair = im_hkp_pair(SDL_GetGamepadFromID(e.gaxis.which), t ? IM_PB_RT : IM_PB_LT);
                 } else if (v < 0.3f) {
                     pulled[t] = false;
                 }
@@ -1808,7 +1794,7 @@ static void date_text(const struct tm *t, char *out, size_t n)
 /* The largest size, from size down to least, at which one line of w holds s.
  * Its width isn't quite in proportion to it (the letters go by whole pixels):
  * measured again below the guess. */
-static float text_size(const char *s, float size, float least, int font, float w)
+float dash_text_size(const char *s, float size, float least, int font, float w)
 {
     const float sw = ui_text_width(s, size, font);
     if (sw > w) {
@@ -1836,7 +1822,7 @@ void draw_header(const char *title, const char *sub)
     date_text(&tmv, day, sizeof(day));
     /* the title up to the day at the right: a long one smaller, then cut */
     const float room = W - 120 - ui_text_width(day, 19, UI_FONT_REGULAR) - 24;
-    const float fs = text_size(title, 46, 28, UI_FONT_BOLD, room);
+    const float fs = dash_text_size(title, 46, 28, UI_FONT_BOLD, room);
     ui_text_fit(60, 30 + (46 - fs) * 0.6f, title, fs, UI_FONT_BOLD, UI_GREEN_HI, UI_ALIGN_LEFT, room);
     if (sub) {
         ui_text(62, 82, sub, 20, UI_FONT_REGULAR, UI_GREY, UI_ALIGN_LEFT);
@@ -1885,6 +1871,7 @@ void list_begin(List *l, float x, float y, float w, float h, float row_h)
     l->w = w;
     l->h = h;
     l->row_h = row_h;
+    l->fs = LIST_TEXT;
     l->sel = &D.sel[dash_top()];
     l->scroll = &D.scroll[dash_top()];
     l->visible = (int)(h / row_h);
@@ -1921,6 +1908,9 @@ static bool row_common(List *l, int *delta, float *ry, bool *is_sel)
         ui_round(l->x - 6, *ry + 3, l->w + 12, l->row_h - 6, 8, ui_alpha(UI_GREEN, 0.22f * pulse));
         ui_round_outline(l->x - 6, *ry + 3, l->w + 12, l->row_h - 6, 8, 2, ui_alpha(UI_GREEN_HI, 0.8f * pulse));
         ui_rect(l->x - 6, *ry + 9, 4, l->row_h - 18, UI_GREEN_HI);
+        if (l->focused) {
+            ui_shine(l->x - 6, *ry + 3, l->w + 12, l->row_h - 6, 8, i, 0.07f);
+        }
     }
     return true;
 }
@@ -1959,17 +1949,17 @@ bool list_row(List *l, const char *label, const char *value, int *delta)
         delta = NULL;           /* drawn without its arrows, as a row that can't change */
     }
     if (row_common(l, delta, &ry, &sel)) {
-        const float fs = l->fs > 0 ? l->fs : 26, ty = ry + (l->row_h - fs) / 2 - 2;
+        const float fs = l->fs, ty = ry + (l->row_h - fs) / 2 - 2;
         /* the label and the value share the row: each its width while
          * they fit, else the value at least half of it, the label the rest
          * (#336: a long label cut while a short value left room, a game's
          * "global (...)" values cut beside short labels) */
         const bool arrows = delta && sel;
         const int vfont = arrows ? UI_FONT_BOLD : UI_FONT_REGULAR, lfont = sel ? UI_FONT_BOLD : UI_FONT_REGULAR;
-        const float lw = ui_text_width(label, fs, lfont), lfree = l->w - 24 - lw - (arrows ? 52 : 0) - 40;
+        const float lw = ui_text_width(label, fs, lfont), lfree = l->w - 24 - lw - (arrows ? 52 : 0) - 12;
         const float vmax = lfree > l->w * 0.5f ? lfree : l->w * 0.5f;
         const float vwant = value ? ui_text_width(value, fs, vfont) : 0;
-        const float vroom = value ? (vwant < vmax ? vwant : vmax) + (arrows ? 52 : 0) + 28 : 0;
+        const float vroom = value ? (vwant < vmax ? vwant : vmax) + (arrows ? 52 : 0) + 12 : 0;
         const UiColor lc = off == LIST_OFF ? ui_alpha(UI_GREY, 0.5f) : sel ? UI_WHITE : UI_GREY;
         ui_text_fit(l->x + 12, ty, label, fs, sel ? UI_FONT_BOLD : UI_FONT_REGULAR, lc, UI_ALIGN_LEFT,
                     l->w - 24 - vroom);
@@ -2032,14 +2022,15 @@ bool list_row_icon(List *l, UiTex *icon, const char *label, const char *sub, con
         if (icon) {
             ui_image(icon, l->x + 8, ry + 9, is - 4, is - 4, 1);
         }
-        const float tx = l->x + is + 22;
-        ui_text_fit(tx, ry + (sub ? l->row_h * 0.16f : (l->row_h - 26) / 2 - 2), label, 26,
-                    sel ? UI_FONT_BOLD : UI_FONT_REGULAR, sel ? UI_WHITE : UI_GREY, UI_ALIGN_LEFT, l->w - is - 200);
+        const float tx = l->x + is + 22, ty = ry + (l->row_h - l->fs) / 2 - 2;
+        const float vw = value ? ui_text_width(value, l->fs, UI_FONT_REGULAR) + 16 : 0, tw = l->x + l->w - 12 - vw - tx;
+        ui_text_fit(tx, sub ? ry + l->row_h * 0.16f : ty, label, l->fs, sel ? UI_FONT_BOLD : UI_FONT_REGULAR,
+                    sel ? UI_WHITE : UI_GREY, UI_ALIGN_LEFT, tw);
         if (sub) {
-            ui_text_fit(tx, ry + l->row_h * 0.55f, sub, 18, UI_FONT_REGULAR, UI_GREY, UI_ALIGN_LEFT, l->w - is - 200);
+            ui_text_fit(tx, ry + l->row_h * 0.55f, sub, 18, UI_FONT_REGULAR, UI_GREY, UI_ALIGN_LEFT, tw);
         }
         if (value) {
-            ui_text(l->x + l->w - 12, ry + (l->row_h - 22) / 2, value, 22, UI_FONT_REGULAR, UI_GREEN, UI_ALIGN_RIGHT);
+            ui_text(l->x + l->w - 12, ty, value, l->fs, UI_FONT_REGULAR, UI_GREEN, UI_ALIGN_RIGHT);
         }
     }
     return row_chosen(l, i);
@@ -2335,6 +2326,7 @@ static const struct {
     {S_FACE_LAYOUT, S_H_FACE, HELP_ON_RESUME}, {S_PRESS_AMOUNT, S_H_PRESS_AMOUNT, HELP_ON_RESUME},
 #ifdef __ANDROID__
     {S_TOUCH_PAD, S_H_TOUCH_PAD, HELP_ON_RESUME},
+    {S_TOUCH_VISIBILITY, S_H_TOUCH_VISIBILITY, HELP_NOW}, {S_TOUCH_CLICKS, S_H_TOUCH_CLICKS, HELP_NOW},
     {S_TOUCH_VIBRATE, S_H_TOUCH_VIBRATE, HELP_ON_RESUME}, {S_PHONE_TURN, S_H_PHONE_TURN, HELP_NOW},
     {S_PHONE_REFRESH, S_H_PHONE_REFRESH, HELP_NEXT_START},
     {S_PHONE_SUSTAINED, S_H_PHONE_SUSTAINED, HELP_NEXT_START},
@@ -3152,11 +3144,15 @@ static void exit_yes(Dash *d)
 /* The main screen's link from the orb (centre ox, oy, radius r) to an item
  * at x, y (its left end's middle): out of the orb along its radius at
  * angle ang, easing into the item, a soft light along it, a node at its
- * end; the chosen one's brighter, a pulse of light running out to it. t:
- * how far in it is (0-1). */
-static void main_link(float ox, float oy, float r, float ang, float x, float y, bool chosen, float t)
+ * end; the chosen one's brighter, a spark of light running out to it.
+ * spark: how far this one is, in its ways (past 1 it's in the item, whose
+ * light goes on with it; under 0, not the chosen one). t: how far in the
+ * link is (0-1). */
+#define SPARK_S 1.25f       /* a spark's way, in seconds */
+static void main_link(float ox, float oy, float r, float ang, float x, float y, float spark, float t)
 {
     enum { NP = 24 };
+    const bool chosen = spark >= 0;
     const float x0 = ox + r * cosf(ang), y0 = oy + r * sinf(ang), x3 = x - 2, y3 = y;   /* (the orb's edge) */
     const float d = fmaxf(10, (x3 - x0) * 0.45f);
     const float x1 = x0 + cosf(ang) * d, y1 = y0 + sinf(ang) * d, x2 = x3 - d, y2 = y3;
@@ -3171,20 +3167,19 @@ static void main_link(float ox, float oy, float r, float ang, float x, float y, 
                 ui_alpha(UI_GREEN, (chosen ? 0.22f : 0.06f) * t));
     ui_polyline(pt, NP, chosen ? 2.4f : 1.3f, ui_alpha(core, (chosen ? 0.55f : 0.20f) * t),
                 ui_alpha(core, (chosen ? 0.95f : 0.45f) * t));
-    /* a spark of light at both ends: where it leaves the orb and where it meets the button */
+    /* a light at both ends: where it leaves the orb and where it meets the button */
     for (int e = 0; e < 2; e++) {
         const float ex = e ? x3 : x0, ey = e ? y3 : y0;
         ui_glow(ex, ey, chosen ? 16 : 9, ui_alpha(UI_GREEN_HI, (chosen ? 0.8f : 0.3f) * t));
         ui_circle(ex, ey, chosen ? 3.4f : 2.2f, ui_alpha(chosen ? UI_WHITE : UI_GREEN, t));
     }
     if (chosen) {
-        const float u0 = fmodf((float)ui_time() * 0.8f, 1.0f);
         for (int q = 0; q < 4; q++) {
-            const float u = u0 - (float)q * 0.035f;
-            if (u <= 0) {
+            const float u = spark - (float)q * 0.035f;
+            if (u <= 0 || u >= 1) {
                 continue;
             }
-            const float v = 1 - u, f = sinf(u * (float)M_PI);
+            const float v = 1 - u, f = fminf(u * 5, 1);
             const float px = v * v * v * x0 + 3 * v * v * u * x1 + 3 * v * u * u * x2 + u * u * u * x3;
             const float py = v * v * v * y0 + 3 * v * v * u * y1 + 3 * v * u * u * y2 + u * u * u * y3;
             ui_glow(px, py, 11 - (float)q * 2, ui_alpha(UI_GREEN_HI, (0.9f - (float)q * 0.2f) * f * t));
@@ -3208,6 +3203,15 @@ static void scr_main(void)
     ui_text(ox + orb_r * 0.02f, oy - orb_r * 0.36f + orb_r * 0.035f, "xbased", orb_r * 0.56f, UI_FONT_BOLD,
             (UiColor){0, 0x10, 0, 0x90}, UI_ALIGN_CENTER);
     ui_text(ox, oy - orb_r * 0.36f, "xbased", orb_r * 0.56f, UI_FONT_BOLD, UI_WHITE, UI_ALIGN_CENTER);
+    /* the spark that runs to the chosen one, then its light through it, and
+     * again; from the orb as another is chosen */
+    static int s_to = -1;
+    static double s_since;
+    if (s_to != *sel) {
+        s_to = *sel;
+        s_since = ui_time();
+    }
+    const float run = (float)fmod(ui_time() - s_since, SPARK_S + UI_SHINE_S);
     /* the items: green capsules fanned on the orb's right */
     for (int i = 0; i < n; i++) {
         const float t = ease(D.anim * 3 - i * 0.12f);
@@ -3221,13 +3225,16 @@ static void scr_main(void)
             *sel = i;
         }
         if (!tall) {
-            main_link(ox, oy, orb_r, ang, bx, by + bh / 2, s, t);
+            main_link(ox, oy, orb_r, ang, bx, by + bh / 2, s ? run / SPARK_S : -1, t);
         }
         if (s) {
             ui_glow(bx + bw / 2, by + bh / 2, bw * 0.7f,
                     ui_alpha(UI_GREEN, (0.22f + 0.05f * sinf((float)ui_time() * 2.2f)) * t));
         }
         ui_capsule(bx, by, bw, bh, s, t);
+        if (s) {
+            ui_shine_at(bx, by, bw, bh, bh / 2, (run - SPARK_S) / UI_SHINE_S, 0.17f * t);
+        }
         ui_capsule_text(bx + 34, by + 11, T(items[i]), 32, UI_FONT_BOLD, ui_alpha(s ? UI_WHITE : UI_GREY, t),
                         UI_ALIGN_LEFT, 1e6f);    /* (never cut, as before) */
         if ((s && D.in.ok) || (over && D.in.click)) {
@@ -3349,6 +3356,9 @@ static void draw_card(LibGame *g, float x, float y, float w, float h, float pic_
     if (locked) {
         draw_lock(lock_x, lock_y, lock_s, a0);
     }
+    if (sel && !D.ask) {
+        ui_shine(x, y, w, h, 10, 0, 0.14f * alpha);
+    }
     ui_round_outline(x, y, w, h, 10, sel ? 3 : 1, ui_alpha(sel ? UI_GREEN_HI : UI_GREEN_DIM, alpha));
 }
 
@@ -3431,6 +3441,9 @@ static void draw_add_card(float x, float y, float w, float h, bool sel, float al
         }
         ui_round(x, y, w, h, 8, ui_alpha(sel ? (UiColor){0x1A, 0x44, 0x0C, 0xFF} : (UiColor){0x0E, 0x26, 0x07, 0xFF},
                                          alpha));
+        if (sel && !D.ask) {
+            ui_shine(x, y, w, h, 8, 0, 0.09f * alpha);
+        }
         const float is = h - 10, cx = x + 5 + is / 2, cy = y + h / 2, r = is * 0.36f;
         ui_ring(cx, cy, r, r, 0, 2.5f, fg);
         ui_rect(cx - r * 0.5f, cy - 2, r, 4, fg);
@@ -3444,6 +3457,9 @@ static void draw_add_card(float x, float y, float w, float h, bool sel, float al
         ui_glow(x + w / 2, y + h / 2, w * 1.1f, ui_alpha(UI_GREEN, 0.35f * alpha));
     }
     ui_round(x, y, w, h, 10, ui_alpha((UiColor){0x08, 0x16, 0x05, 0xE8}, alpha));
+    if (sel && !D.ask) {
+        ui_shine(x, y, w, h, 10, 0, 0.09f * alpha);
+    }
     const float cx = x + w / 2, cy = y + h * 0.4f, r = w * 0.26f;
     ui_ring(cx, cy, r, r, 0, 3, ui_alpha(sel ? UI_GREEN_HI : UI_GREEN, alpha));
     ui_rect(cx - r * 0.5f, cy - 3, r, 6, ui_alpha(sel ? UI_GREEN_HI : UI_GREEN, alpha));
@@ -3614,9 +3630,12 @@ bool tile_row(List *l, UiTex *icon, const char *label, const char *info)
     if (icon) {
         ui_image(icon, x + 5, y + 5, is, is, 1);
     }
+    if (sel && l->focused) {
+        ui_shine(x, y, w, h, 8, i, 0.09f);
+    }
     /* a long name smaller, on two lines if it must, as the games' */
     const int tf = sel ? UI_FONT_BOLD : UI_FONT_REGULAR;
-    const float ts = text_size(label, 19, 16, tf, tw);
+    const float ts = dash_text_size(label, 19, 16, tf, tw);
     const char *t2 = ts > 16 ? NULL : title_break(label, ts, tf, tw);
     if (t2) {
         char t1[128];
@@ -3693,6 +3712,9 @@ static void draw_tile(LibGame *g, float x, float y, float w, float h, bool sel, 
     if (locked) {
         draw_lock(x + 5 + is / 2, y + 5 + is / 2, is * 0.34f, a0);
     }
+    if (sel && !D.ask) {
+        ui_shine(x, y, w, h, 8, 0, 0.09f * alpha);
+    }
     const float tx = x + is + 14;
     /* a Chihiro game's: a small ARCADE tag after its name */
     const char *tag = T(S_ARCADE_TAG);
@@ -3702,7 +3724,7 @@ static void draw_tile(LibGame *g, float x, float y, float w, float h, bool sel, 
     const char *t = g->g.title;
     /* a long one smaller, on two lines if it must: cut at its end, a
      * series' games (The Lord of the Rings, Splinter Cell) all read the same */
-    const float ts = text_size(t, 19, 16, tf, tw);
+    const float ts = dash_text_size(t, 19, 16, tf, tw);
     const char *t2 = arcade || ts > 16 ? NULL : title_break(t, ts, tf, tw);
     float nw;
     if (t2) {
@@ -4828,11 +4850,11 @@ static void scr_game(void)
         draw_card(g, 70, 150, cw, ch, ch, false, ease(D.anim * 4));
         draw_disc_mark(70, 150, cw, ch, ease(D.anim * 4));
         List l;
-        list_begin(&l, 110 + cw, 150, W - 180 - cw, ch, 60);
+        list_begin(&l, 110 + cw, 150, W - 184 - cw, ch, LIST_ROW);
         dash_disc_rows(&l);
         const int rows = l.count;
         list_end(&l);
-        dash_disc_message(110 + cw + 12, 160 + rows * 60 + (rows ? 20 : 0), W - 200 - cw);
+        dash_disc_message(110 + cw + 12, 160 + rows * LIST_ROW + (rows ? 20 : 0), W - 200 - cw);
         if (D.in.back) {
             dash_pop();
         }
@@ -4914,10 +4936,10 @@ static void scr_game(void)
     }
     List l;
     /* (a library's game: its rows leave two lines under them for their help) */
-    const float rh = disc ? 60 : 56, lh = disc ? ch : floorf((ch - 28) / rh) * rh;
-    list_begin(&l, 110 + cw, top, W - 180 - cw, lh - (top - 150), rh);
+    const float lh = disc ? ch : floorf((ch - 28) / LIST_ROW) * LIST_ROW;
+    list_begin(&l, 110 + cw, top, W - 184 - cw, lh - (top - 150), LIST_ROW);
     if (!disc) {
-        dash_help_area(106 + cw, W - 180 - cw);
+        dash_help_area(106 + cw, W - 184 - cw);
     }
     if (disc) {
         dash_disc_rows(&l);     /* from the disc, its copy's, copied, ejected (#606) */
@@ -5106,19 +5128,23 @@ static void scr_about(void)
     const UpdState st = upd_state();
     const bool busy = st == UPD_CHECKING || st == UPD_INSTALLING || st == UPD_INSTALLED;
     const char *bl = T(S_CHECK_NOW);
-    const float tw = ui_text_width(bl, 24, UI_FONT_BOLD);
+    const float tw = ui_text_width(bl, LIST_TEXT, UI_FONT_BOLD);
     const float bw = tw + 96 > 340 ? tw + 96 : 340, bh = 52, bx = (W - bw) / 2, by = H * 0.735f;
     const bool over = D.in.mx >= bx && D.in.mx < bx + bw && D.in.my >= by && D.in.my < by + bh;
     const float pulse = 0.75f + 0.25f * sinf((float)ui_time() * 4);
     ui_glow(W / 2, by + bh / 2, bw * 0.6f, ui_alpha(UI_GREEN, (busy ? 0.10f : 0.22f) * pulse));
     ui_capsule(bx, by, bw, bh, !busy, 1);
+    if (!busy && !D.ask) {
+        ui_shine(bx, by, bw, bh, bh / 2, 0, 0.15f);
+    }
     float lx = W / 2;
     if (st == UPD_CHECKING) {
         /* working: an orbit turning beside the words */
         ui_ring(bx + bw / 2 - tw / 2 - 6, by + bh / 2, 10, 4, (float)ui_time() * 4.0f, 2, UI_GREEN_HI);
         lx += 14;
     }
-    ui_capsule_text(lx, by + 12, bl, 24, UI_FONT_BOLD, busy ? UI_GREY : UI_WHITE, UI_ALIGN_CENTER, bw - 40);
+    ui_capsule_text(lx, by + bh / 2 - LIST_TEXT * 0.58f, bl, LIST_TEXT, UI_FONT_BOLD, busy ? UI_GREY : UI_WHITE,
+                    UI_ALIGN_CENTER, bw - 40);
     if (!busy && (D.in.ok || D.in.x || (over && D.in.click))) {
         g_upd_manual = true;
         g_upd_asked = false;
@@ -5155,10 +5181,10 @@ static void draw_ask(void)
     ui_rect(0, 0, W, H, (UiColor){0, 0, 0, 170});
     /* as wide as its words and its answers, up to a most: more for three
      * answers (and the longer questions they come with), the most for a
-     * notice with its one OK, its text the largest */
+     * notice with its one OK */
     const bool notice = D.nchoices == 1;
     const float most = fminf(W - 60, notice ? 1080 : D.nchoices == 3 ? 900 : 620);
-    const float fs = notice ? 28 : D.nchoices == 3 ? 24 : 26, pad = 34;
+    const float fs = LIST_TEXT, pad = 34;
     const int n = D.nchoices ? D.nchoices : 2;
     const char *opts[3] = {T(S_YES), T(S_NO), NULL};
     for (int i = 0; D.nchoices && i < n; i++) {
@@ -5166,7 +5192,7 @@ static void draw_ask(void)
     }
     /* the answers side by side, or one under another where one's words
      * wouldn't fit in its button */
-    const float ofs = n == 3 ? 22 : 26, gap = 20, bh = 52, vgap = 12;
+    const float ofs = LIST_TEXT, gap = 20, bh = 52, vgap = 12;
     float widest = 0;
     for (int i = 0; i < n; i++) {
         widest = fmaxf(widest, ui_text_width(opts[i], ofs, UI_FONT_BOLD));
@@ -5211,6 +5237,9 @@ static void draw_ask(void)
         }
         const bool s = i == sel;
         ui_capsule(bx, by, bw, bh, s, 1);
+        if (s) {
+            ui_shine(bx, by, bw, bh, bh / 2, i, 0.15f);
+        }
         ui_capsule_text(bx + bw / 2, by + bh / 2 - ofs * 0.58f, opts[i], ofs, UI_FONT_BOLD, s ? UI_WHITE : UI_GREY,
                         UI_ALIGN_CENTER, bw - 16);
         if (over && D.in.click) {
@@ -5805,7 +5834,7 @@ static void scr_ingame(void)
 #ifdef __ANDROID__
     n++;    /* the touch controls */
 #endif
-    const float lw = 520, room = H - 236, rh = fminf(56, floorf(room / (float)n)), h = rh * (float)n;
+    const float lw = 520, room = H - 236, rh = fminf(LIST_ROW, floorf(room / (float)n)), h = rh * (float)n;
     List l;
     list_begin(&l, (W - lw) / 2, 140 + floorf((room - h) / 2), lw, h, rh);
     if (list_row(&l, T(S_RESUME), NULL, NULL)) {

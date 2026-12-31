@@ -1315,6 +1315,7 @@ static bool draw_item(const Layout *L, const Config *c, const Item *it, bool rig
         ui_round(x - 6, y - 1, w + 12, h, 8, ui_alpha(UI_GREEN, 0.22f * pulse));
         ui_round_outline(x - 6, y - 1, w + 12, h, 8, 2, ui_alpha(UI_GREEN_HI, 0.8f * pulse));
         ui_rect(right ? x + w + 2 : x - 6, y + 6, 4, h - 12, UI_GREEN_HI);
+        ui_shine(x - 6, y - 1, w + 12, h, 8, 0, 0.07f);
     } else if (on > 0) {
         ui_round(x - 6, y - 1, w + 12, h, 8, ui_alpha(UI_GREEN, 0.12f * on));
     }
@@ -1329,7 +1330,7 @@ static bool draw_item(const Layout *L, const Config *c, const Item *it, bool rig
     const float tx = right ? x + 8 : x + w - 8, fs1 = L->row_h >= 44 ? 17 : 15, fs2 = L->row_h >= 44 ? 21 : 19;
     ui_text_fit(tx, y + 1, item_label(it), fs1, sel ? UI_FONT_BOLD : UI_FONT_REGULAR, sel ? UI_WHITE : UI_GREY, align,
                 w - 16);
-    const float vw = ui_text_width(val, fs2, UI_FONT_BOLD), vfs = vw > w - 16 ? fmaxf(fs2 * (w - 16) / vw, 14) : fs2;
+    const float vfs = dash_text_size(val, fs2, 14, UI_FONT_BOLD, w - 16);
     ui_text_fit(tx, y + fs1 + 2 + (fs2 - vfs) / 2, val, vfs, sel ? UI_FONT_BOLD : UI_FONT_REGULAR,
                 sel || on > 0 ? UI_GREEN_HI : UI_GREEN, align, w - 16);
     return over;
@@ -1656,11 +1657,12 @@ static void top_draw(float x, float y, float w, float h, int what, bool device_i
         ui_round(x, y, w, h, 12, UI_GREEN_DARK);
         ui_round(x, y, w, h, 12, ui_alpha(UI_GREEN, 0.26f * pulse));
         ui_round_outline(x, y, w, h, 12, 2, ui_alpha(UI_GREEN_HI, 0.9f * pulse));
+        ui_shine(x, y, w, h, 12, 0, 0.09f);
     } else {
         ui_round(x, y, w, h, 12, UI_PANEL);
         ui_round_outline(x, y, w, h, 12, 1.5f, ui_alpha(UI_GREEN, 0.4f));
     }
-    const float vw = ui_text_width(val, 21, UI_FONT_BOLD), fs = vw > room ? fmaxf(21 * room / vw, 14) : 21;
+    const float fs = dash_text_size(val, 21, 14, UI_FONT_BOLD, room);
     const float th = 17 + 7 + fs + (more[0] ? 5 + 17 : 0), ty = y + (h - th) / 2 - 2, vy = ty + 17 + 7;
     const UiColor vc = sel ? UI_GREEN_HI : UI_GREEN;
     ui_text_fit(cx, ty, T(k_top_label[what]), 17, UI_FONT_REGULAR, sel ? UI_WHITE : UI_GREY, UI_ALIGN_CENTER, w - 24);
@@ -1715,9 +1717,13 @@ static void top_cycle(int what, int delta, bool device_is_wheel)
 static const Config *g_sc;      /* the settings its values come from */
 static int g_sbc_last;          /* the box left for the rows over it */
 
-static void sbc_value(int input, char *out, size_t n)
+static void sbc_value(int input, bool brief, char *out, size_t n)
 {
     char k[48], pd[48];
+    if (brief) {
+        im_sbinding_brief(g_sc, D.player, input, keys_shown(), out, n);
+        return;
+    }
     im_sbinding_parts(g_sc, D.player, input, k, sizeof(k), pd, sizeof(pd));
     /* (an unbound side, "-", left out where the other has one) */
     const bool kn = keys_shown() && strcmp(k, "-"), pn = strcmp(pd, "-") != 0;
@@ -1753,6 +1759,13 @@ static void sbc_remap_all(void)
     D.remap_set = 2;
 }
 
+/* what the selected row does, a line over the hints */
+static void note_line(const char *s, UiColor c)
+{
+    const float w = ui_w() - 120, size = dash_text_size(s, 18, 14, UI_FONT_REGULAR, w);
+    ui_text_fit(ui_w() / 2, ui_h() - 84, s, size, UI_FONT_REGULAR, c, UI_ALIGN_CENTER, w);
+}
+
 /* The page under the rows over it (col 0, those rows; col 3, the panel's
  * boxes) */
 static void sbc_page(const Config *c, float left, float top, int *sel, int ntop, const int *tops, bool dev_wheel, bool focused)
@@ -1762,15 +1775,8 @@ static void sbc_page(const Config *c, float left, float top, int *sel, int ntop,
     const float x = left + (wide - w) / 2, k = w / 1000;
     int col = *sel / 100, row = *sel % 100;
     g_sc = c;
-    sbc_draw(x, top + 6, w, 1.0f, col == 3 ? row : -1, NULL, sbc_value, 0, -3, -1);
-    int hover = -1;
-    for (int i = 0; i < sbc_boxes(); i++) {
-        const SbcBox *b = sbc_box(i);
-        const float bx = x + b->x * k, by = top + 6 + b->y * k;
-        if (D.in.mx >= bx && D.in.mx < bx + b->w * k && D.in.my >= by && D.in.my < by + b->h * k) {
-            hover = i;
-        }
-    }
+    sbc_draw(x, top + 6, w, col == 3 ? row : -1, NULL, sbc_value, 0, -3, -1);
+    const int hover = sbc_box_at((D.in.mx - x) / k, (D.in.my - top - 6) / k);
     if (focused) {
         if (hover >= 0 && D.in.moved) {
             col = 3;
@@ -1793,11 +1799,11 @@ static void sbc_page(const Config *c, float left, float top, int *sel, int ntop,
             const int dx = D.in.left ? -1 : D.in.right ? 1 : 0, dy = D.in.up ? -1 : D.in.down ? 1 : 0;
             if (dx || dy) {
                 const int to = sbc_box_move(row, dx, dy);
-                if (to == row && dy < 0) {
-                    /* over its top row: the rows over it */
+                if (to == row && (dy < 0 || (dx < 0 && W >= 1100))) {
+                    /* past its edge: the rows over it, or at its left */
                     g_sbc_last = row;
                     col = 0;
-                    row = ntop - 1;
+                    row = dy ? ntop - 1 : 0;
                 } else {
                     row = to;
                 }
@@ -1826,7 +1832,7 @@ static void sbc_page(const Config *c, float left, float top, int *sel, int ntop,
     const char *line = t == TOP_KIND ? T(S_H_KIND_SBC) : t == TOP_VIEW ? T(S_H_VIEW_OF)
                        : t == TOP_SENS ? T(S_H_MOUSE_SENS) : NULL;
     if (line) {
-        ui_text_fit(W / 2, ui_h() - 84, line, 16, UI_FONT_REGULAR, UI_GREY, UI_ALIGN_CENTER, W - 120);
+        note_line(line, UI_GREY);
     }
     const float px = draw_hints(col == 3 ? T(S_CHANGE) : NULL, T(S_BACK), col == 3 ? T(S_CLEAR) : NULL, T(S_MAP_ALL));
     draw_hint_at(px, 5, T(S_RESET_DEFAULTS));
@@ -1882,10 +1888,11 @@ void scr_padmap(void)
     }
     /* each option a block of its own: one under another at the picture's
      * left, or over it in a narrow window (4:3), as many a line as leave
-     * the lines alike */
+     * the lines alike (all in one over Steel Battalion's, which needs the
+     * room) */
     const bool side = W >= 1100;
     const float top_x = 60, top_y = side ? 134 : 122, top_gap = side ? 12 : 10;
-    const int a_line = side ? 1 : ntop <= 3 ? ntop : (ntop + 1) / 2, nlines = (ntop + a_line - 1) / a_line;
+    const int a_line = side ? 1 : ntop <= 3 || sbc ? ntop : (ntop + 1) / 2, nlines = (ntop + a_line - 1) / a_line;
     const float top_h = !side ? 70 : fminf(86, (ui_h() - 110 - top_y + top_gap) / (float)ntop - top_gap);
     float tx[TOPS], ty[TOPS], tw[TOPS];
     for (int i = 0; i < ntop; i++) {
@@ -2136,8 +2143,7 @@ void scr_padmap(void)
     char glyph[112];
     combo_glyph(c, glyph, sizeof(glyph));
     if (testing) {
-        ui_text_fit(W / 2, ui_h() - 84, T(g_set == SET_WHEEL ? S_H_W_TEST : S_PAD_TEST_ON), 16, UI_FONT_REGULAR, UI_GREEN_HI,
-                    UI_ALIGN_CENTER, W - 120);
+        note_line(T(g_set == SET_WHEEL ? S_H_W_TEST : S_PAD_TEST_ON), UI_GREEN_HI);
         if (g_wk >= 0) {
             draw_hints(NULL, T(S_BACK), NULL, NULL);
         } else {
@@ -2165,8 +2171,7 @@ void scr_padmap(void)
                        : si && g_set == SET_GUN && si->input == IG_RELOAD ? T(S_H_G_RELOAD)
                                                        : NULL;
     if (line) {
-        /* what the selected row does, a line over the hints */
-        ui_text_fit(W / 2, ui_h() - 84, line, 16, UI_FONT_REGULAR, UI_GREY, UI_ALIGN_CENTER, W - 120);
+        note_line(line, UI_GREY);
     }
     const bool binds = si && si->ways;
     const char *change = binds || (si && si->input == IT_TEST) ? T(S_CHANGE) : NULL;

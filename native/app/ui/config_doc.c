@@ -136,7 +136,9 @@ static const CfgDoc k_docs[] = {
     {"voice.device", "Communicator output: the name of the device its voices are heard on (empty: the system's default)"},
     {"voice.volume", "Communicator volume: percent, 0 to 200"},
     {"hk.*", "Keyboard shortcut: [Ctrl+][Alt+][Shift+]<key's name>, or none"},
-    {"hkpad.*", "Controller shortcut: none, guide, touchpad, share, paddle1-4, misc2-6, button<n> (a controller's own button outside SDL's mapping, a handheld's M1 or M2), or guide+ or back+ a button (back+start)"},
+    {"hkpad.*", "Controller shortcut: none, guide, touchpad, share, paddle1-4, misc2-6, button<n> (a controller's own "
+                "button outside SDL's mapping, a handheld's M1 or M2), or guide+, back+, ls+ or rs+ (L3, R3) and a button "
+                "(a b x y lb rb back start ls rs up down left right; with ls and rs, lt and rt too): back+start, ls+rs"},
     /* system */
     {"lang", "Console language: 1 English, 2 Japanese, 3 German, 4 French, 5 Spanish, 6 Italian, 7 Korean, "
              "8 Chinese, 9 Portuguese (auto: the interface's)"},

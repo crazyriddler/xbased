@@ -145,7 +145,7 @@ static void hub(LibGame *g, float lx, float ly, float lw, float lh)
 #if !defined(XBASED_UWP) && !defined(__ANDROID__)
     n++;    /* its folder */
 #endif
-    list_begin(&l, lx, ly, lw, fminf(lh, 60.0f * (float)n), 60);
+    list_begin(&l, lx, ly, lw, fminf(lh, (float)(LIST_ROW * n)), LIST_ROW);
     dash_help_area(lx - 4, lw);
     l.focused = !D.ask;
     /* (a Chihiro game's box isn't in the list: OutRun 2's would be its Xbox port's) */
@@ -210,7 +210,7 @@ static void hub(LibGame *g, float lx, float ly, float lw, float lh)
 static void own(LibGame *g, float lx, float ly, float lw, float lh)
 {
     List l;
-    list_begin(&l, lx, ly, lw, lh, 52);
+    list_begin(&l, lx, ly, lw, lh, LIST_ROW);
     l.focused = !D.ask;
     const char *looked = NULL;
     for (int i = 0; i < C.nfiles; i++) {
@@ -286,7 +286,7 @@ static void online(LibGame *g, float px, float py, float W, float H)
     }
     const float lh = H - ly - 110;
     List l;
-    list_begin(&l, lx, ly, lw, lh, 52);
+    list_begin(&l, lx, ly, lw, lh, LIST_ROW);
     l.focused = !C.editing && !D.ask;
     char shown[96];
     snprintf(shown, sizeof(shown), "%s%s", C.q[0] ? C.q : (C.editing ? "" : T(S_SEARCH_HINT)),
@@ -310,7 +310,7 @@ static void online(LibGame *g, float px, float py, float W, float H)
      * rows (on the second it was over From a file's, #385) */
     const char *note = n == -1 ? T(S_COVER_LOADING) : n == -2 ? T(S_COVER_OFFLINE) : n == 0 ? T(S_COVER_NONE) : NULL;
     if (note) {
-        ui_text_fit(lx + 20, ly + 52 * 2.25f, note, 20, UI_FONT_REGULAR, UI_GREY, UI_ALIGN_LEFT, lw - 40);
+        ui_text_fit(lx + 20, ly + LIST_ROW * 2.25f, note, 22, UI_FONT_REGULAR, UI_GREY, UI_ALIGN_LEFT, lw - 40);
     }
     if (picked) {
         if (lib_set_cover_name(g, picked)) {
@@ -362,8 +362,8 @@ void scr_cover(void)
     }
     const float W = ui_w(), H = ui_h();
     const float ch = H - 300, cw = ch * 0.7f, px = 70, py = 150;
-    const float lx = px + cw + 40, ly = py, lw = W - lx - 70;
-    const float lh = C.view == HUB ? dash_list_h(ly, 60) : H - ly - 110;
+    const float lx = px + cw + 40, ly = py, lw = W - lx - 74;
+    const float lh = C.view == HUB ? dash_list_h(ly, LIST_ROW) : H - ly - 110;
     draw_header(T(C.view == ONLINE ? S_COVER_ONLINE : C.view == OWN ? S_COVER_MINE : S_COVERS), g->g.title);
     /* a picture file picked (its dialog's callback may run on a thread of its own) */
     char file[1200];

@@ -102,7 +102,7 @@ static void test_w_depth(void)
     dump("psh_wbuf");
     const char *cut = strstr(buf, "if (pc.mvp[2].y == 1.0) wRaw = floor(wRaw);"), *kill = strstr(buf, "discard");
     HT_CHECK(cut && kill && cut < kill);
-    const char *front = kill ? strstr(kill + 1, "if (vW < pc.mvp[2].x) discard;") : NULL;
+    const char *front = kill ? strstr(kill + 1, "if (vW < pc.mvp[2].x || vW > pc.mvp[1].w) discard;") : NULL;
     HT_CHECK(front && strstr(front, "gl_FragDepth = wDepth;\n}\n"));
     /* EQUAL where two programs' depths are a step apart: the stored one read,
      * against the distance the pixel stage made */
@@ -679,6 +679,45 @@ static void test_border(void)
     HT_CHECK(strstr(buf, "t2 += (tw2 - t2) * col(0x00ffffffu);\n") && strstr(buf, "t3 += (tw3 - t3) * col(0x80808080u);\n"));
 }
 
+/* A title's passes over its own frame at a resolution scale (HLE_PSH_EVEN and FINE, vk/draw.c
+ * post_rule): the coordinates read from colours evened out and what stands before them read at
+ * the pixel's own place, by (a, r) alone and with no alpha kill; the target's own pixel for its
+ * copy's */
+static void test_own_frame(void)
+{
+    uint32_t rs[REGS] = { 0 };
+    rs[HLE_PS_RGB_IN] = IN4(R_T0, R_T1, R_ZERO, R_ZERO);
+    rs[HLE_PS_RGB_OUT] = R_R0 << 4;
+    rs[HLE_PS_COUNT] = 1;
+    rs[HLE_PS_TEXMODES] = 1 | HLE_PST_DPNDNT_AR << 5 | HLE_PST_DPNDNT_GB << 10;
+    HlePshKey k;
+    unsigned un = 0;
+    hle_psh_key(rs, &k);
+    HT_CHECK(hle_psh_glsl(&k, buf, sizeof(buf), &un) > 0);
+    HT_CHECK(!strstr(buf, "nveven") && !strstr(buf, "nvclear") && !strstr(buf, "pc.bump.x)], uSmp[0])"));
+    HT_CHECK(strstr(buf, "t0.ar); }\n") && strstr(buf, "t0.gb); }\n"));
+    k.compare |= HLE_PSH_EVEN;
+    HT_CHECK(hle_psh_glsl(&k, buf, sizeof(buf), &un) > 0);
+    dump("psh_even");
+    const char *mn = strstr(buf, "void main() {");
+    HT_CHECK(strstr(buf, "vec4 nveven() {") && strstr(buf, "vec4 nveven() {") < mn);
+    HT_CHECK(at(mn, "  vec4 t0 = nveven();\n") && at(mn, "  t1 = nvclear(1u, t1);\n") && !at(mn, "t2 = nvclear"));
+    k.alpha_kill |= 2;
+    HT_CHECK(hle_psh_glsl(&k, buf, sizeof(buf), &un) > 0);
+    HT_CHECK(strstr(buf, "  vec4 t0 = nveven();\n") && !strstr(buf, "t1 = nvclear"));
+    hle_psh_key(rs, &k);
+    k.compare |= HLE_PSH_FINE;
+    HT_CHECK(hle_psh_glsl(&k, buf, sizeof(buf), &un) > 0);
+    dump("psh_fine");
+    HT_CHECK(strstr(buf, "  t0.rgb = " HLE_FINE_GLSL ".rgb;\n") && !strstr(buf, "nveven"));
+    k.fbfetch = 0x10;                       /* (no stage's own: the attachment alone) */
+    HT_CHECK(hle_psh_glsl(&k, buf, sizeof(buf), &un) > 0);
+    HT_CHECK(strstr(buf, "  t0.rgb = subpassLoad(uFb).rgb;\n"));
+    k.out_bgra = 1;
+    HT_CHECK(hle_psh_glsl(&k, buf, sizeof(buf), &un) > 0);
+    HT_CHECK(strstr(buf, "  t0.rgb = subpassLoad(uFb).bgra.rgb;\n"));
+}
+
 static void test_overflow(void)
 {
     uint32_t rs[REGS] = { 0 };
@@ -705,6 +744,7 @@ int main(void)
     HT_RUN(test_2d_mix);
     HT_RUN(test_tex_used);
     HT_RUN(test_border);
+    HT_RUN(test_own_frame);
     HT_RUN(test_overflow);
     HT_DONE();
 }
