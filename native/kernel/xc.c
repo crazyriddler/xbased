@@ -9,6 +9,7 @@
  */
 #include "native/kernel/disc_key.h"
 #include "native/kernel/kernel.h"
+#include "native/kernel/save_addr.h"
 #include "native/kernel/save_sig.h"
 #include "native/kernel/xc_crypto.h"
 
@@ -42,6 +43,14 @@ static uint64_t XcSHAUpdate(NcKernel *k, NcFrame *f, const uint32_t *a)
     memcpy(&s, host(k, a[0]), sizeof(s));
     nc_save_sig_update(a[0], &s, host(k, a[1]), a[2]);
     memcpy(host(k, a[0]), &s, sizeof(s));
+    /* a save read and being checked: its addresses, once they are hashed
+     * (its signature is over those it was made with) */
+    const uint32_t block = nc_save_addr_block(k->title_id);
+    const uint32_t base = block ? nc_mm_contig_of_size(block) : 0;
+    const unsigned moved = base ? nc_save_addr_move(k->title_id, host(k, a[1]), a[2], base) : 0;
+    if (moved) {
+        nc_log("xbased-native", "a save made with the level elsewhere in memory: %u addresses moved to %08x", moved, base);
+    }
     return 0;
 }
 

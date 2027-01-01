@@ -282,8 +282,8 @@ static uint8_t clip8(int v)
     return v < 0 ? 0 : v > 255 ? 255 : (uint8_t)v;
 }
 
-/* YUY2 / UYVY (BT.601 video range) -> B8G8R8A8, w x h texels: integer form
- * as xemu's convert_yuy2_to_rgb. */
+/* YUY2 / UYVY (BT.601 video range) -> RGB, B8G8R8A8, w x h texels, as the
+ * overlay shows it: integer form as xemu's convert_yuy2_to_rgb. */
 static void yuv_convert(const uint8_t *src, uint32_t pitch, uint32_t w, uint32_t h, bool uyvy,
                         uint8_t *dst)
 {
@@ -305,9 +305,26 @@ static void yuv_convert(const uint8_t *src, uint32_t pitch, uint32_t w, uint32_t
     }
 }
 
-/* A YUY2 / UYVY texture's texels converted to A8R8G8B8 into the arena as
- * object id's image (HLE_OP_TEX), sent as a linear A8R8G8B8 texture (texel
- * coordinates like the source); false if they can't be. */
+/* YUY2 / UYVY -> B8G8R8A8, w x h texels: each one's Y, Cb and Cr as they are,
+ * in red, green and blue, where the pixel stages have them (psh.h HLE_PSH_YUV) */
+static void yuv_texels(const uint8_t *src, uint32_t pitch, uint32_t w, uint32_t h, bool uyvy,
+                       uint8_t *dst)
+{
+    const unsigned l0 = uyvy, cb = !uyvy;       /* the first Y's byte, the Cb's */
+    for (uint32_t y = 0; y < h; y++) {
+        const uint8_t *l = src + y * pitch;
+        uint32_t *q = (uint32_t *)(dst + y * w * 4);
+        for (uint32_t x = 0; x + 1 < w; x += 2, l += 4, q += 2) {
+            const uint32_t c = 0xFF000000u | (uint32_t)l[cb] << 8 | l[cb + 2];
+            q[0] = c | (uint32_t)l[l0] << 16;
+            q[1] = c | (uint32_t)l[l0 + 2] << 16;
+        }
+    }
+}
+
+/* A YUY2 / UYVY texture's texels into the arena as object id's image
+ * (HLE_OP_TEX), sent as a linear A8R8G8B8 texture (texel coordinates like the
+ * source) holding YCbCr (yuv_texels); false if they can't be. */
 static bool yuv_define(uint32_t id, const uint32_t hdr[6], const HleResDesc *d)
 {
     uint32_t pitch;
@@ -327,7 +344,7 @@ static bool yuv_define(uint32_t id, const uint32_t hdr[6], const HleResDesc *d)
         return false;
     }
     g_autofree uint8_t *tight = pad ? g_malloc(total) : NULL;
-    yuv_convert(src, pitch, d->w, d->h, d->fmt == HLE_XFMT_UYVY, pad ? tight : dst);
+    yuv_texels(src, pitch, d->w, d->h, d->fmt == HLE_XFMT_UYVY, pad ? tight : dst);
     if (pad) {
         copy_padded(dst, tight, &row, &rows, 1);
     }
@@ -337,11 +354,11 @@ static bool yuv_define(uint32_t id, const uint32_t hdr[6], const HleResDesc *d)
     if (off == HLE_ARENA_FULL) {
         return false;
     }
-    yuv_convert(src, pitch, d->w, d->h, d->fmt == HLE_XFMT_UYVY, dst);
+    yuv_texels(src, pitch, d->w, d->h, d->fmt == HLE_XFMT_UYVY, dst);
 #endif
     HLE_RUN_STATIC(unsigned, s_logged, 0)
-    if (s_logged++ < 4) {               /* movies: when their frames start converting */
-        hle_log("xbased-hle-front", "YUV texture %u: %ux%u %s converted (#%u of 4 logged)", id,
+    if (s_logged++ < 4) {               /* movies: when their frames start */
+        hle_log("xbased-hle-front", "YUV texture %u: %ux%u %s (#%u of 4 logged)", id,
                 d->w, d->h, d->fmt == HLE_XFMT_UYVY ? "UYVY" : "YUY2", s_logged);
     }
     HleCmdTex *c = hle_fe_begin(HLE_OP_TEX, sizeof(*c));
@@ -708,7 +725,7 @@ uint32_t hle_draw_tex_define(uint32_t id, const uint32_t hdr[6], const uint32_t 
     }
     *bytes = ri.bytes;
     if (d.fmt == HLE_XFMT_YUY2 || d.fmt == HLE_XFMT_UYVY) {
-        return yuv_define(id, hdr, &d) ? id : 0;        /* movies: converted to A8R8G8B8 */
+        return yuv_define(id, hdr, &d) ? id : 0;        /* movies */
     }
     return tex_define(id, hdr, &d, &ri, pal, npal) ? id : 0;
 }

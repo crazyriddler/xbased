@@ -189,9 +189,10 @@ enum {
     HLE_QUIRK_LRZ_OLD = 1u << 27,
     /* A pass drawn in tiles comes out black but for the last ones. The driver
      * picks for each pass of five draws or more between tiles and straight
-     * into memory, and tries the other way now and then: the menus' passes are
-     * kept to four draws (vk/swapchain.c pass_draw), which always go straight. */
-    HLE_QUIRK_FEW_DRAWS = 1u << 28,
+     * into memory, by what the passes like it drew before: the menus' are kept
+     * to four draws (vk/swapchain.c pass_draw), and the game's each begin with
+     * a pipeline that has the driver go straight (vk/back.c straight_pass). */
+    HLE_QUIRK_NO_TILES = 1u << 28,
     /* A pass is drawn in tiles, on a memory of the GPU's own: one cut in two
      * has its targets written out and read back. What is recorded goes to the
      * GPU before the frame's end only if it would stand still (pb/pbdraw.c). */

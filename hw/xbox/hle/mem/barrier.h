@@ -51,6 +51,13 @@ void hle_barrier_set_stale(uint32_t pa, uint32_t len, void (*fill)(uint32_t pa, 
 enum { HLE_GUARD_NONE, HLE_GUARD_ARMED, HLE_GUARD_LANDING, HLE_GUARD_OPEN };
 void hle_barrier_set_guard_fill(uint64_t (*fill)(uint32_t pa, uint32_t len, bool read));
 void hle_barrier_guard(uint32_t pa, uint32_t len);
+/* ... a depth buffer's: the guest's first store has the memory at once (none
+ * of the image is for it); told: its first read too, the image landed
+ * there before (at the last flip), and is counted (hle_barrier_reads_told:
+ * whether the title still reads it). A colour target's guard over the same
+ * bytes stays that. */
+void hle_barrier_guard_reads(uint32_t pa, uint32_t len, bool told);
+uint32_t hle_barrier_reads_told(void);
 void hle_barrier_guard_landing(uint32_t pa, uint32_t len, uint64_t v);
 int hle_barrier_guard_state(uint32_t pa, uint32_t len, uint64_t *v);
 void hle_barrier_unguard(uint32_t pa, uint32_t len);

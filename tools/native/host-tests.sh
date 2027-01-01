@@ -104,7 +104,7 @@ build case_test -I. tests/native/rtl/case_test.c
 build present_params_test -I. tests/native/kernel/present_params_test.c
 build irql_test -I. tests/native/kernel/irql_test.c
 build debugopts_test -I. tests/native/core/debugopts_test.c native/core/debugopts.c
-build log_test -D_GNU_SOURCE -I. tests/native/core/log_test.c native/core/log.c
+build log_test -D_GNU_SOURCE -I. tests/native/core/log_test.c native/core/log.c -lpthread
 build glib_test -Inative/compat/glib tests/native/compat/glib_test.c native/compat/glib/glib.c -lpthread
 # the translators' delay loops
 build spin_test -g "${ASAN[@]}" -I. -DZYDIS_STATIC_BUILD -DZYCORE_STATIC_BUILD "-I$DEPS/zydis/include" "-I$DEPS/zydis/src" "-I$DEPS/zydis/dependencies/zycore/include" \
@@ -135,9 +135,9 @@ else
 fi
 # the USB stack: a host driver's enumeration of the hubs and a gamepad, a report and rumble
 if [ "$PLAT" = win ]; then
-  build usb_test -g "${ASAN[@]}" -D_GNU_SOURCE -DWIN32_LEAN_AND_MEAN -DNOMINMAX -D_WIN32_WINNT=0x0A00     -I. -Inative/compat/win/include -include nc_win_posix.h "-I$DEPS/SDL3/include" tests/native/usb/usb_test.c tests/native/stubs.c tests/native/usb/sdl_stub.c native/dev/usb.c     native/dev/usb_hub.c native/dev/xid.c native/dev/communicator.c native/dev/xmu.c native/state/state.c native/core/props.c native/compat/win/win.c -lz -lws2_32 -liphlpapi     -lwinmm -lbcrypt -lsynchronization -lpthread
+  build usb_test -g "${ASAN[@]}" -D_GNU_SOURCE -DWIN32_LEAN_AND_MEAN -DNOMINMAX -D_WIN32_WINNT=0x0A00     -I. -Inative/compat/win/include -include nc_win_posix.h "-I$DEPS/SDL3/include" tests/native/usb/usb_test.c tests/native/stubs.c tests/native/usb/sdl_stub.c native/dev/usb.c     native/dev/usb_hub.c native/dev/xid.c native/dev/communicator.c native/dev/usbkbd.c native/dev/xmu.c native/state/state.c native/core/props.c native/compat/win/win.c -lz -lws2_32 -liphlpapi     -lwinmm -lbcrypt -lsynchronization -lpthread
 else
-  build usb_test -g "${ASAN[@]}" -D_GNU_SOURCE -I. -Inative/compat/linux/include "-I$DEPS/SDL3/include" tests/native/usb/usb_test.c tests/native/stubs.c tests/native/usb/sdl_stub.c     native/dev/usb.c native/dev/usb_hub.c native/dev/xid.c native/dev/communicator.c native/dev/xmu.c native/state/state.c native/core/props.c -lz -lpthread
+  build usb_test -g "${ASAN[@]}" -D_GNU_SOURCE -I. -Inative/compat/linux/include "-I$DEPS/SDL3/include" tests/native/usb/usb_test.c tests/native/stubs.c tests/native/usb/sdl_stub.c     native/dev/usb.c native/dev/usb_hub.c native/dev/xid.c native/dev/communicator.c native/dev/usbkbd.c native/dev/xmu.c native/state/state.c native/core/props.c -lz -lpthread
 fi
 # the kernel's dispatch of processor exceptions to a title's handlers
 if [ "$PLAT" = win ]; then
@@ -163,6 +163,8 @@ if [ "$PLAT" = win ]; then
 else
   build save_sig_test -g "${ASAN[@]}" -D_GNU_SOURCE -I. -Inative/compat/linux/include tests/native/kernel/save_sig_test.c native/kernel/save_sig.c native/kernel/xc_crypto.c
 fi
+# saves with the addresses of where they were made, moved to where the level is now
+build save_addr_test -g "${ASAN[@]}" -I. tests/native/kernel/save_addr_test.c native/kernel/save_addr.c
 # the files kept in memory (the cache drives'), against plain copies of them
 if [ "$PLAT" = win ]; then
   build memfs_test -g "${ASAN[@]}" -D_GNU_SOURCE -DWIN32_LEAN_AND_MEAN -DNOMINMAX -D_WIN32_WINNT=0x0A00 -I. "-I$DEPS/xxhash" -Inative/compat/win/include -include nc_win_posix.h tests/native/core/memfs_test.c native/core/memfs.c native/compat/win/win.c -lws2_32 -liphlpapi -lwinmm -lbcrypt -lsynchronization -lpthread

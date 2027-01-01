@@ -1149,6 +1149,20 @@ static Contig *contig_holding(uint32_t va)
     return NULL;
 }
 
+uint32_t nc_mm_contig_of_size(uint32_t size)
+{
+    uint32_t va = 0;
+    for (unsigned i = 0; i < g_ncontig; i++) {
+        if (g_contig[i].size == size) {
+            if (va) {
+                return 0;
+            }
+            va = g_contig[i].va;
+        }
+    }
+    return va;
+}
+
 static void contig_free(NcKernel *k, uint32_t va, uint32_t ra)
 {
     Contig *c = contig_at(va);

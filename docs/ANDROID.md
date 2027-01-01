@@ -62,6 +62,10 @@ L3 and R3 have buttons of their own, which you move like the rest. If you'd
 rather press the sticks, change **L3 / R3** in the editor to **Tap the stick
 twice**, and hold it the second time for as long as you want it pressed.
 
+In a light gun game you shoot where you touch the picture, anywhere outside the
+buttons. You can also move the sight with the right stick and shoot with A or
+RT. LT reloads.
+
 Touch is a controller like the others. With players set to automatic, a
 controller you connect takes player 1 and the touch controller goes away.
 To play by touch next to a friend with a controller, set player 1 to **Touch

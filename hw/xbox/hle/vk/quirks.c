@@ -380,9 +380,11 @@ static const HleQuirk k_quirks[] = {
     { HLE_QUIRK_LRZ_OLD, "lrz_old", qualcomm_proprietary },
     /* Adreno 710, a Turnip 27.0.0-devel (#946): in the reporter's recording
      * about one of the dashboard's pictures in twenty is black but for its
-     * last tile or two, 576 pixels across. A 660's Turnip draws the menus in
-     * tiles of 576 too, and a game's frames hardly ever. */
-    { HLE_QUIRK_FEW_DRAWS, "few_draws", turnip_710 },
+     * last tile or two, 576 pixels across; passes of four draws cured them.
+     * The same phone's games then flickered (Splinter Cell: Double Agent,
+     * #1001; not seen here): those who make this driver say to keep it from
+     * tiles altogether on these three (TU_DEBUG=sysmem). */
+    { HLE_QUIRK_NO_TILES, "no_tiles", turnip_710 },
     /* An Adreno 660 at 2x: Blinx 23.9 -> 24.9 fps, Juiced 54.0 -> 56.4. Not for
      * Turnip: whole passes took Blinx there from 29.6 to 28.1 (it chooses how
      * to draw each by what it holds). Arm's own not measured. */

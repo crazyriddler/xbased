@@ -68,7 +68,7 @@
 
 #define T (g_ps.t)
 #define PS_FRAMES 3             /* the presenter's submits in flight */
-#define FEW_DRAWS 4             /* the most in a pass of the menus with HLE_QUIRK_FEW_DRAWS */
+#define FEW_DRAWS 4             /* the most in a pass of the menus with HLE_QUIRK_NO_TILES */
 #define PS_IMAGES 3u            /* the window's images, where one present follows each picture */
 enum { SET_WINDOW, SET_FXAA, SET_EASU, SET_OSD, SET_DOWN, PS_SETS };  /* a frame's descriptor sets */
 #define PS_RAMP 1024            /* a frame's share of the ramp buffer (816 used) */
@@ -2768,11 +2768,11 @@ static void pass_begin(VkCommandBuffer cb, const VkRenderingInfo *ri)
     T.vkCmdBeginRendering(cb, ri);
 }
 
-/* A draw is about to go into the pass open. HLE_QUIRK_FEW_DRAWS: a pass that
+/* A draw is about to go into the pass open. HLE_QUIRK_NO_TILES: a pass that
  * has its four ends here, and another goes on over what it drew. */
 static void pass_draw(VkCommandBuffer cb)
 {
-    if (g_pass.draws >= FEW_DRAWS && hle_quirk(HLE_QUIRK_FEW_DRAWS)) {
+    if (g_pass.draws >= FEW_DRAWS && hle_quirk(HLE_QUIRK_NO_TILES)) {
         T.vkCmdEndRendering(cb);
         const VkMemoryBarrier2 mb = {
             .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,

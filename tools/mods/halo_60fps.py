@@ -23,6 +23,8 @@ author: xbased, Spook50
 # - An object's centre (+0x50) is blended with it: camera_set_relative places
 #   the camera from it, and the object it follows shook in the picture.
 # - An object that keeps moving more than 4 units a tick is blended too.
+# - A part that turned far in a tick (a Warthog's wheels) has its rotation
+#   blended as one: a straight blend drew it smaller every other frame.
 # - At a camera cut (0x120FAA) the tick is shown as it is.
 # - The scripted camera shake (0xBC30F) keeps one tick's shake for both its
 #   frames, and it and the chapter titles (0x5D3CF) count ticks, not frames.

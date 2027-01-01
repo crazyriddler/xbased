@@ -13,8 +13,9 @@
 #include <stdbool.h>
 
 /* a finger's event in a game: the keyboard's keys, what the controller
- * takes (touch_event), and the tap of three over both */
-void touch_kbd_event(const SDL_Event *e);
+ * takes (touch_event), and the tap of three over both. True if it was one of
+ * these' */
+bool touch_kbd_event(const SDL_Event *e);
 /* on the screen, or not: every key let go (a run's start, a menu, Android's
  * back) */
 void touch_kbd_show(bool on);

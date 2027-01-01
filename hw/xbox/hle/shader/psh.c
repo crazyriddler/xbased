@@ -80,7 +80,7 @@ void hle_psh_key(const uint32_t *rs, HlePshKey *k)
     k->tex_modes = rs[HLE_PS_TEXMODES] & 0xFFFFF;
     k->dot_map = rs[HLE_PS_DOTMAP] & 0xFFF;
     k->input_tex = rs[HLE_PS_INPUTTEX] & 0x310000;
-    k->compare = (rs[HLE_PS_COMPARE] & 0xFFFF) | (rs[HLE_RS_NV_YUV] & 0x1F) << 20;
+    k->compare = (rs[HLE_PS_COMPARE] & 0xFFFF) | (rs[HLE_RS_NV_YUV] & 1) << 24;
 }
 
 /* Register as a vec4 expression; final = the final combiner. */
@@ -782,7 +782,7 @@ size_t hle_psh_glsl(const HlePshKey *k, char *buf, size_t cap, unsigned *unsuppo
         hilo1 ? "  if (m == 4u) { uvec4 i = uvec4(c * 255.0 + 0.5);\n"
                 "    return vec3(float(i.a << 8 | i.r), float(i.g << 8 | i.b), 65535.0) / 65535.0; }\n" : "",
         /* the stages in YCbCr (psh.h HLE_PSH_YUV) */
-        HLE_PSH_YUV(k) & 0x10 ? HLE_YUV_GLSL : "",
+        HLE_PSH_YUV(k) ? HLE_YUV_GLSL : "",
         sfun,
         /* a texture of another kind than its stage's mode fetches (HLE_PSH_TKIND), as the NV2A
          * reads it (xemu's tests on a console): a 2D one under a cube mode at the direction's
@@ -809,6 +809,9 @@ size_t hle_psh_glsl(const HlePshKey *k, char *buf, size_t cap, unsigned *unsuppo
         cyl_decl);
     if (k->compare & HLE_PSH_EVEN) {
         put(&b, "%s", HLE_EVEN_GLSL);
+    }
+    if (k->compare & HLE_PSH_NEAR) {
+        put(&b, "%s", HLE_NEAR_GLSL);
     }
     if (k->two_d) {
         /* a 2D stage's read at one of the pixel's places (ff.h HLE_2D_GLSL), by the
@@ -922,6 +925,8 @@ size_t hle_psh_glsl(const HlePshKey *k, char *buf, size_t cap, unsigned *unsuppo
                 put(&b, "  vec4 t%u = samp3(%uu, vec3(nvproj(vTex%u).xy, 0.0));\n", s, s, s);
             } else if (!s && (k->compare & HLE_PSH_EVEN)) {
                 put(&b, "  vec4 t0 = nveven();\n");
+            } else if (!s && (k->compare & HLE_PSH_NEAR)) {
+                put(&b, "  vec4 t0 = samp(0u, nvnear(nvproj(vTex0).xy));\n");
             } else if (k->two_d && plain_2d(k, s)) {
                 put(&b, "  vec4 t%u = samp2d(%uu, pl);\n", s, s);
             } else {
@@ -1079,11 +1084,6 @@ size_t hle_psh_glsl(const HlePshKey *k, char *buf, size_t cap, unsigned *unsuppo
                 }
             }
         }
-        if ((HLE_PSH_YUV(k) >> s) & 1 && m != HLE_PST_NONE && m != HLE_PST_PASSTHRU &&
-            m != HLE_PST_CLIPPLANE && m != HLE_PST_DOTPRODUCT) {
-            /* a YUY2 / UYVY texel, held as RGB, back in YCbCr as fetched (psh.h HLE_PSH_YUV) */
-            put(&b, "  t%u.rgb = nvycc(t%u.rgb);\n", s, s);
-        }
         alpha_kill(&b, k, s, m);
         color_key(&b, k, s, m);
     }
@@ -1095,7 +1095,7 @@ size_t hle_psh_glsl(const HlePshKey *k, char *buf, size_t cap, unsigned *unsuppo
     }
     final_combiner(&b, k);
     put(&b, "  outc = clamp(outc, 0.0, 1.0);\n");
-    if (HLE_PSH_YUV(k) & 0x10) {
+    if (HLE_PSH_YUV(k)) {
         /* the output from YCbCr to RGB, clamped (psh.h HLE_PSH_YUV) */
         put(&b, "  outc.rgb = clamp(nvrgb(outc.rgb), 0.0, 1.0);\n");
     }

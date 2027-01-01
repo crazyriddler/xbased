@@ -60,6 +60,10 @@ void hle_pbd_overlay_frame(void);
 /* Before a run: its movies looked for, their frames marked for the presenter
  * (HleCmdSwap.movie, vk/swapchain.h hle_present_frame_movie). */
 void hle_pbd_movies(bool on);
+/* The shape the title draws its picture for, by its projections: looked for
+ * while on; 0 not known, 1 4:3, 2 16:9 (any thread). */
+void hle_pbd_shape_look(bool on);
+uint32_t hle_pbd_shape_drawn(void);
 /* debug: the skipped draws by reason, " reason=n ..." */
 void hle_pbd_skip_reasons(char *buf, size_t len);
 /* debug: overlay updates sent to the back end */

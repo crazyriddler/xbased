@@ -271,23 +271,12 @@ void hle_kelvin_state(HleCmdState *st)
     }
     /* SET_CONTROL0 31:28, its colour-space conversion (D3DRS_YUVENABLE): the
      * pixel stages work in YCbCr and their output is turned to RGB (psh.h
-     * HLE_PSH_YUV). Bit 4 that, bits 0-3 the stages whose texture is YUY2 or
-     * UYVY, which pbres.c yuv_define takes to RGB. WWF Raw draws its
-     * Titantron's video so, fogged with the arena's fog colour in YCbCr: as
-     * RGB its blue was green, and its white flash red (#761). */
-    {
-        uint32_t yuv = 0;
-        if (R(0x0290) >> 28) {
-            yuv = 0x10;
-            for (unsigned s = 0; s < 4; s++) {
-                const uint32_t f = (R(0x1B04 + 0x40 * s) >> 8) & 0xFF;
-                if ((R(0x1B0C + 0x40 * s) >> 30) & 1 && (f == 0x24 || f == 0x25)) {
-                    yuv |= 1u << s;
-                }
-            }
-        }
-        rs[HLE_RS_NV_YUV] = yuv;
-    }
+     * HLE_PSH_YUV). WWF Raw draws its Titantron's video so, fogged with the
+     * arena's fog colour in YCbCr: as RGB its blue was green, and its white
+     * flash red (#761). Without it a YUY2 or UYVY texture shows its YCbCr as
+     * it is: Hitman: Contracts draws a movie's, cleared to zeros, so until
+     * the first frame is decoded, black, and converted it was green (#988). */
+    rs[HLE_RS_NV_YUV] = R(0x0290) >> 28 != 0;
     /* SET_LOGIC_OP (D3DRS_LOGICOP): the draw's colour and the target's
      * combined bit by bit, in the blending's place, the depth and the stencil
      * as ever. NOOP keeps the target's: Sonic Riders' cutscenes draw each

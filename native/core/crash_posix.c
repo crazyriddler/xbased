@@ -86,6 +86,7 @@ static void on_crash(int sig, siginfo_t *si, void *uc)
     if (!__atomic_exchange_n(&g_crashing, 1, __ATOMIC_ACQ_REL)) {
         signal(SIGALRM, SIG_DFL);
         alarm(10);
+        nc_log_flush(1000);             /* what was said before it goes first */
 #if defined(__aarch64__)
         const uintptr_t pc = (uintptr_t)nc_a64_mc(uc)->pc, lr = (uintptr_t)nc_a64_mc(uc)->regs[30];
 #else

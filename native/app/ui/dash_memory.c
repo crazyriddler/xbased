@@ -765,7 +765,7 @@ void scr_memory(void)
     if (tiles) {
         tiles_begin(&l, 140, H - 244);
     } else {
-        list_begin(&l, 74, 150, W - 148, H - 244, 76);
+        list_begin(&l, 74, 150, W - 148, H - 244, list_fill(H - 244, 76));
     }
     for (int i = 0; i < g_ntitles; i++) {
         Entry *e = &g_titles[i];
@@ -867,7 +867,7 @@ void scr_memory_title(void)
     if (tiles) {
         tiles_begin(&l, 140, H - 244);
     } else {
-        list_begin(&l, 74, 150, W - 148, H - 244, 76);
+        list_begin(&l, 74, 150, W - 148, H - 244, list_fill(H - 244, 76));
     }
     for (int i = 0; i < g_nsaves; i++) {
         Entry *e = &g_saves[i];
@@ -1046,8 +1046,14 @@ void scr_game_saves(void)
         dash_toast(msg);
     }
     draw_header(g->g.title, xi_running() ? T(S_IMPORTING) : T(S_SAVED_GAMES));
+#ifdef XBASED_UWP
+    const float rows = 3 * LIST_ROW;    /* (no folders of its own to open there) */
+#else
+    const float rows = 5 * LIST_ROW;
+#endif
+    const float room = dash_list_h(150, LIST_ROW);
     List l;
-    list_begin(&l, 74, 150, W - 148, dash_list_h(150, LIST_ROW), LIST_ROW);
+    list_begin(&l, 74, 150, W - 148, rows < room ? rows : room, LIST_ROW);
     char v[1200];
     snprintf(v, sizeof(v), "%d", g_game_saves);
     if (list_row(&l, T(S_SAVES_LIST), v, NULL)) {

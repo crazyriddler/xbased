@@ -192,6 +192,18 @@ typedef struct HlePshKey {
  * pixel, from the copy of it in slot pc.bump.x (fbfetch: from the attachment). */
 #define HLE_PSH_EVEN (1u << 29)
 #define HLE_PSH_FINE (1u << 30)
+/* HlePshKey.compare bit 31: a pass that mixes the target with itself a pixel to a side
+ * (HLE_DRAW_NEAR), at a resolution scale: stage 0 reads as many of the scaled target's pixels
+ * to that side as the console its own. */
+#define HLE_PSH_NEAR (1u << 31)
+#define HLE_NEAR_GLSL \
+    "vec2 nvnear(vec2 uv) {\n" \
+    "  uint ti = pc.tex[0] & 0xFFFFu;\n" \
+    "  float k = float(pc.flags >> 24);\n" \
+    "  vec2 o = gl_FragCoord.xy / ((pc.flags & 1u) != 0u ? vec2(k) :\n" \
+    "           vec2(textureSize(sampler2D(uTex2D[nonuniformEXT(ti)], uSmp[0]), 0)));\n" \
+    "  return o + (uv - o) / k;\n" \
+    "}\n"
 #define HLE_EVEN_GLSL \
     "vec4 nveven() {\n" \
     "  uint ti = pc.tex[0] & 0xFFFFu;\n" \
@@ -226,24 +238,19 @@ typedef struct HlePshKey {
     "}\n"
 #define HLE_FINE_GLSL \
     "texelFetch(sampler2D(uTex2D[nonuniformEXT(pc.bump.x)], uSmp[0]), ivec2(gl_FragCoord.xy), 0)"
-/* HlePshKey.compare bits 20-24: SET_CONTROL0's colour-space conversion on
- * (bit 24): the stages work in YCbCr, the output turned to RGB (HLE_YUV_GLSL);
- * bits 20-23, the stages whose texture is YUY2 or UYVY, held as RGB (pbres.c
- * yuv_define): taken back to YCbCr as fetched. Y in red, Cb in green, Cr in
- * blue, where WWF Raw's fog colours have them (#761: the arena's, by the XDK's
+/* HlePshKey.compare bit 24: SET_CONTROL0's colour-space conversion on: the
+ * stages work in YCbCr, as a YUY2 or UYVY texture is held (pbres.c yuv_define),
+ * the output turned to RGB (HLE_YUV_GLSL). Y in red, Cb in green, Cr in blue,
+ * where WWF Raw's fog colours have them (#761: the arena's, by the XDK's
  * formulas); the XDK's text puts Cr in red and Y in green, which made that fog
  * green. From the render state HLE_RS_NV_YUV (pb/kelvin.c), not D3D's. */
 #define HLE_RS_NV_YUV 163
 /* The chip's logic operation between a draw's colour and the target's
  * (SET_LOGIC_OP, GL's 0x1500..0x150F), else 0 (pb/kelvin.c), not D3D's */
 #define HLE_RS_NV_LOGICOP 164
-#define HLE_PSH_YUV(k) (((k)->compare >> 20) & 0x1Fu)
+#define HLE_PSH_YUV(k) (((k)->compare >> 24) & 1u)
 #define HLE_YUV_GLSL \
     "const vec3 kYuvOff = vec3(16.0, 128.0, 128.0) / 255.0;\n" \
-    "vec3 nvycc(vec3 c) {\n" \
-    "  return kYuvOff + mat3(0.256633511, -0.148210826, 0.438932063, 0.504630318, -0.291433788,\n" \
-    "                        -0.367676858, 0.097796573, 0.439644615, -0.071255205) * c;\n" \
-    "}\n" \
     "vec3 nvrgb(vec3 v) {\n" \
     "  vec3 d = v - kYuvOff;\n" \
     "  float y = 1.1640625 * d.x;\n" \

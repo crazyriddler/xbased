@@ -18,6 +18,10 @@
 ;   last tick (LAST) blends into the current one: quaternions (sign-matched,
 ;   normalized), translations and scales; the pose comes back after the call.
 ;
+; A node that turned far in a tick (the wheels of a Warthog turn a quarter and
+; more) would shrink: halfway between two directions is short of both. Its
+; rotation is blended as a quaternion instead ("rigid").
+;
 ; For the cutscenes:
 ; - An object's centre (+0x50) blends with it. camera_set_relative places the
 ;   camera from that point (0x120B00): left at the tick's, the camera moved 30
@@ -49,6 +53,8 @@ TICK_FN     equ 0x109760        ; one game tick
 TIMEUPD_FN  equ 0xFA920         ; game_time_update(float dt)
 WAIT_FN     equ 0xBB060         ; after the frame (vblank bookkeeping)
 FP_MATRICES equ 0xA3600         ; node matrices from a pose: stdcall (out, pose, up)
+MTX_QUAT    equ 0xB6620         ; ecx a node matrix: stdcall (out quaternion)
+QUAT_MTX    equ 0xB5F60         ; edx the matrix of the quaternion at ecx
 OBSERVER_FN equ 0x11DD30        ; observer_update(float dt)
 SHAKE_FN    equ 0x10D070        ; ax the local player: stdcall (out matrix)
 TITLES_FN   equ 0x11A3A0        ; draws the chapter titles
@@ -361,6 +367,7 @@ interp:
     lea edi, [ebp+CUR+edx]
     mov eax, lerp
     call walk
+    call rigid
     popad
 .next:
     call step
@@ -385,6 +392,79 @@ lerp:
     dec ecx
     jnz .f
     pop eax
+    ret
+
+; after lerp, from the end of object ebx's nodes (edx, esi PREV's, edi CUR's):
+; those that turned far get their rotation as a quaternion's
+rigid:
+    movzx ecx, word [ebx+0x1A0]
+.node:
+    sub ecx, 0x34
+    jb .ret
+    sub edx, 0x34
+    sub esi, 0x34
+    sub edi, 0x34
+    mov eax, edx
+    call short_axes
+    jae .node
+    mov eax, esi                ; only between two that are whole themselves
+    call short_axes
+    jb .node
+    mov eax, edi
+    call short_axes
+    jb .node
+    pushad
+    sub esp, 64 + 0x34          ; PREV's, CUR's (32 bytes each), the matrix
+    mov eax, esp
+    push eax
+    mov ecx, esi
+    call MTX_QUAT
+    lea eax, [esp+32]
+    push eax
+    mov ecx, edi
+    call MTX_QUAT
+    mov edx, esp
+    lea esi, [esp+32]
+    call blend
+    mov ecx, esi
+    lea edx, [esp+64]
+    call QUAT_MTX
+    lea esi, [esp+64+4]         ; its axes; the scale and place stay lerp's
+    mov edi, [esp+64+0x34+20]
+    add edi, 4
+    push 9
+    pop ecx
+    rep movsd
+    add esp, 64 + 0x34
+    popad
+    jmp .node
+.ret:
+    ret
+
+; CF set when the first and last axis of the matrix at eax are shorter than 1
+; (squared, together under c_whole: from about 10 degrees between two ticks)
+short_axes:
+    fld dword [eax+4]
+    fmul st0, st0
+    fld dword [eax+8]
+    fmul st0, st0
+    faddp st1, st0
+    fld dword [eax+12]
+    fmul st0, st0
+    faddp st1, st0
+    fld dword [eax+0x1C]
+    fmul st0, st0
+    faddp st1, st0
+    fld dword [eax+0x20]
+    fmul st0, st0
+    faddp st1, st0
+    fld dword [eax+0x24]
+    fmul st0, st0
+    faddp st1, st0
+    fld dword [c_whole]
+    fxch st1
+    fcomip st0, st1
+    fstp st0
     ret
 
 ; CUR back where interp wrote; ebp = buf on return
@@ -497,6 +577,17 @@ fp_blend:
     mov [ebp+BLP], esi
     mov cl, 64
 .node:
+    call blend
+    add esi, 32
+    add edx, 32
+    dec cl
+    jnz .node
+.ret:
+    ret
+
+; the orientation at esi (quaternion, translation, scale): from the one at edx
+; to it by t. Changes eax, ebx, edi.
+blend:
     fld dword [edx]             ; the quaternions' dot: LAST's sign flips if < 0
     fmul dword [esi]
     fld dword [edx+4]
@@ -552,16 +643,10 @@ fp_blend:
     cmp bl, 4
     jb .mul
     fstp st0
-    jmp .step
+    ret
 .zero:
     fstp st0
     fstp st0
-.step:
-    add esi, 32
-    add edx, 32
-    dec cl
-    jnz .node
-.ret:
     ret
 
 ; the length of the quaternion at edi, pushed on the FPU stack
@@ -582,6 +667,7 @@ c_30:    dd 30.0
 c_decay: dd 0.99
 c_jump2: dd 16.0
 c_faster2: dd 2.25
+c_whole: dd 1.99
 buf:     dd 0                   ; the buffer (0: not yet)
 seeds:   dd 0, 0, 0, 0          ; the generator before each player's shake
 ret_to:  dd 0

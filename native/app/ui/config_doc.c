@@ -28,7 +28,7 @@ static const CfgDoc k_docs[] = {
                      "(no_gpl vb_align present_cpu_wait state_after_pipeline vi_after_pipeline eq_depth_step "
                      "lrz_clear blend_const_reset no_push_desc ds_same_load z_eq_w swap_w32 no_timestamps "
                      "no_wbuf no_sem_wait vb_align4 fan_lists copy_align cube_dxt fog_nan no_interp mulz_min "
-                     "depth_after_pass name_accesses present_compute reg_arrays lrz_old few_draws few_submits, all "
+                     "depth_after_pass name_accesses present_compute reg_arrays lrz_old no_tiles few_submits, all "
                      "for every one)"},
     {"debug.gpu", "Debug: the graphics card by its number (0, 1...), as the log's \"vk: GPU\" lines list them; in "
                   "xbased.ini, for all games, from xbased's next start"},

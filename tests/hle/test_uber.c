@@ -765,12 +765,10 @@ static void test_gates(void)
     HT_CHECK(hle_uber_ps_ok(&b));
     b.compare |= 0xFu << 25;                    /* borders of a colour Vulkan hasn't: drawn, black meanwhile */
     HT_CHECK(hle_uber_ps_ok(&b));
-    b.compare |= HLE_PSH_EVEN | HLE_PSH_FINE;   /* a title's passes over its frame: the console's meanwhile */
+    b.compare |= HLE_PSH_EVEN | HLE_PSH_FINE | HLE_PSH_NEAR;   /* passes over the frame: the console's meanwhile */
     HT_CHECK(hle_uber_ps_ok(&b));
-    b.compare |= 1u << 31;                      /* past the base's bits */
-    HT_CHECK(!hle_uber_ps_ok(&b));
     b = pk;
-    b.compare |= 1u << 24 | 1u << 20;           /* in YCbCr, stage 0's texture YUY2 (HLE_PSH_YUV) */
+    b.compare |= 1u << 24;                      /* the stages in YCbCr (HLE_PSH_YUV) */
     HT_CHECK(hle_uber_ps_ok(&b));
     b = pk;
     b.vol |= HLE_PSH_RECT;

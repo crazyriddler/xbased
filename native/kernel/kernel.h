@@ -402,6 +402,8 @@ void nc_mm_log_use(NcKernel *k, const char *why);
 /* mm.c: frees the contiguous blocks that code in [lo, hi) allocated (a mod's
  * buffers once its code is gone); returns their bytes. */
 uint32_t nc_mm_contig_free_callers(NcKernel *k, uint32_t lo, uint32_t hi);
+/* mm.c: the contiguous block of that size, 0: there is none, or several. */
+uint32_t nc_mm_contig_of_size(uint32_t size);
 /* paging.c: the page directory CR3 names (allocated on first use), and
  * applying what the title wrote to it after INVLPG or a CR3 reload. */
 uint32_t nc_paging_cr3(NcKernel *k);

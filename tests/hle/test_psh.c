@@ -458,7 +458,7 @@ static void test_preamble_slots(void)
             k.vol |= k_vol[i];
             k.dot_map = 4u << 4;                    /* stage 1 HILO_1 */
             if (yuv) {
-                k.compare |= 0x11u << 20;           /* stage 0 and the output in YCbCr */
+                k.compare |= 1u << 24;              /* the stages in YCbCr */
             }
             HT_CHECK(hle_psh_glsl(&k, buf, sizeof(buf), NULL) > 0);
             dump(yuv ? "psh_slots_yuv" : "psh_slots");
@@ -468,11 +468,13 @@ static void test_preamble_slots(void)
             HT_CHECK(samp && samp3 && dmap && sgn8 && mn);
             const char *helper = strstr(buf, "float nvaxis(");
             HT_CHECK(helper && helper < samp);
+            /* (a border's near side left to the sampler, which filters it in) */
+            HT_CHECK(at(helper, "if (m == 1u) return u > n ? -65536.0 : min(u, n - e);") != NULL);
             const char *test = at(samp, i ? "uv = nvrectr(uv, r," : "uv = nvrect(uv,");
             HT_CHECK(test && test < samp3);
             const char *hilo = at(dmap, "if (m == 4u) { uvec4 i");
             HT_CHECK(hilo && hilo < sgn8);
-            const char *ycc = strstr(buf, "vec3 nvycc(");
+            const char *ycc = strstr(buf, "vec3 nvrgb(");
             HT_CHECK(yuv ? ycc && ycc > sgn8 && ycc < mn : ycc == NULL);
         }
     }
@@ -716,6 +718,14 @@ static void test_own_frame(void)
     k.out_bgra = 1;
     HT_CHECK(hle_psh_glsl(&k, buf, sizeof(buf), &un) > 0);
     HT_CHECK(strstr(buf, "  t0.rgb = subpassLoad(uFb).bgra.rgb;\n"));
+    /* mixed with itself a pixel to a side: that much closer, by the resolution scale */
+    hle_psh_key(rs, &k);
+    k.compare |= HLE_PSH_NEAR;
+    HT_CHECK(hle_psh_glsl(&k, buf, sizeof(buf), &un) > 0);
+    dump("psh_near");
+    mn = strstr(buf, "void main() {");
+    HT_CHECK(strstr(buf, "vec2 nvnear(vec2 uv) {") && strstr(buf, "vec2 nvnear(vec2 uv) {") < mn);
+    HT_CHECK(at(mn, "  vec4 t0 = samp(0u, nvnear(nvproj(vTex0).xy));\n") && !at(mn, "nveven"));
 }
 
 static void test_overflow(void)

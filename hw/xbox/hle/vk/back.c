@@ -707,6 +707,7 @@ static VkClearColorValue color_of(uint32_t argb)
 uint64_t hle_back_breaks;
 
 static void lrz_off_draw(VkCommandBuffer cb, const HleVkSurf *rt, const HleVkSurf *ds);
+static void straight_pass(VkCommandBuffer cb, const HleVkSurf *rt, const HleVkSurf *ds);
 
 /* lrz_off: the pass's first draw runs without the driver's LRZ
  * (hle_draw_lrz_off; true when not known) */
@@ -816,6 +817,9 @@ static bool open_pass(bool lrz_off)
         .pDepthAttachment = ds ? &da : NULL, .pStencilAttachment = stencil ? &sa : NULL };
     pt_pass_begin(cb, w, h, rt ? (int)rt->fmt : -1, ds != NULL, pf);
     T.vkCmdBeginRendering(cb, &ri);
+    if (hle_quirk(HLE_QUIRK_NO_TILES)) {
+        straight_pass(cb, rt, ds);
+    }
     if (hle_quirk(HLE_QUIRK_DEPTH_AFTER_PASS)) {
         hle_draw_depth_lost();
     }
@@ -1567,7 +1571,8 @@ static void cmd_set_rt(const HleCmdSetRt *c)
  * car-select backdrop) is a full-target triangle writing the clear colour
  * through the channel mask, depth and stencil untouched. One pipeline per
  * (attachment formats, mask), made on first use. With z the same triangle
- * writes depth, whatever is there (lrz_off_draw). */
+ * writes depth, whatever is there (lrz_off_draw). With loop the pipeline may
+ * read the target it draws into (straight_pass). */
 static const char k_mc_vs[] =
     "#version 450\n"
     "void main() {\n"
@@ -1584,7 +1589,7 @@ static struct {
     bool failed;
     VkPipelineLayout pl;
     VkShaderModule vs, fs;
-    struct { VkFormat cf, df; bool st, z; uint8_t mask; VkPipeline p; } p[24];
+    struct { VkFormat cf, df; bool st, z, loop; uint8_t mask; VkPipeline p; } p[32];
     unsigned np;
 } g_mc;
 
@@ -1597,11 +1602,11 @@ static VkShaderModule mc_module(HleShaderStage st, const char *src)
     return m;
 }
 
-static VkPipeline mc_pipe(VkFormat cf, VkFormat df, bool st, uint8_t mask, bool z)
+static VkPipeline mc_pipe(VkFormat cf, VkFormat df, bool st, uint8_t mask, bool z, bool loop)
 {
     for (unsigned i = 0; i < g_mc.np; i++) {
         if (g_mc.p[i].cf == cf && g_mc.p[i].df == df && g_mc.p[i].st == st &&
-            g_mc.p[i].mask == mask && g_mc.p[i].z == z) {
+            g_mc.p[i].mask == mask && g_mc.p[i].z == z && g_mc.p[i].loop == loop) {
             return g_mc.p[i].p;
         }
     }
@@ -1659,6 +1664,7 @@ static VkPipeline mc_pipe(VkFormat cf, VkFormat df, bool st, uint8_t mask, bool 
         .depthAttachmentFormat = df, .stencilAttachmentFormat = st ? df : VK_FORMAT_UNDEFINED };
     VkGraphicsPipelineCreateInfo gci = {
         .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &ri,
+        .flags = loop ? VK_PIPELINE_CREATE_COLOR_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT : 0,
         .stageCount = 2, .pStages = sti, .pVertexInputState = &vi, .pInputAssemblyState = &ia,
         .pViewportState = &vp, .pRasterizationState = &rs, .pMultisampleState = &ms,
         .pDepthStencilState = &dsi, .pColorBlendState = &cb, .pDynamicState = &dy,
@@ -1667,7 +1673,7 @@ static VkPipeline mc_pipe(VkFormat cf, VkFormat df, bool st, uint8_t mask, bool 
     if (T.vkCreateGraphicsPipelines(g_hvk.dev, VK_NULL_HANDLE, 1, &gci, NULL, &p) != VK_SUCCESS) {
         return VK_NULL_HANDLE;
     }
-    g_mc.p[g_mc.np++] = (typeof(g_mc.p[0])){ cf, df, st, z, mask, p };
+    g_mc.p[g_mc.np++] = (typeof(g_mc.p[0])){ cf, df, st, z, loop, mask, p };
     return p;
 }
 
@@ -1675,7 +1681,7 @@ static VkPipeline mc_pipe(VkFormat cf, VkFormat df, bool st, uint8_t mask, bool 
 static void lrz_off_draw(VkCommandBuffer cb, const HleVkSurf *rt, const HleVkSurf *ds)
 {
     VkPipeline p = mc_pipe(rt ? rt->fmt : VK_FORMAT_UNDEFINED, ds->fmt,
-                           (ds->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) != 0, 0, true);
+                           (ds->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) != 0, 0, true, false);
     if (!p) {
         return;
     }
@@ -1688,6 +1694,21 @@ static void lrz_off_draw(VkCommandBuffer cb, const HleVkSurf *rt, const HleVkSur
     T.vkCmdSetScissor(cb, 0, 1, &none);
     T.vkCmdDraw(cb, 3, 1, 0, 0);
     hle_draw_state_lost();
+}
+
+/* HLE_QUIRK_NO_TILES, in a pass just begun: once a pipeline that may read the
+ * target it draws into is bound, Turnip draws the whole pass straight into
+ * memory (tu_cmd_buffer.cc, rp.disable_gmem). It needs no draw */
+static void straight_pass(VkCommandBuffer cb, const HleVkSurf *rt, const HleVkSurf *ds)
+{
+    VkPipeline p = g_hvk.caps.fbloop
+        ? mc_pipe(rt ? rt->fmt : VK_FORMAT_UNDEFINED, ds ? ds->fmt : VK_FORMAT_UNDEFINED,
+                  ds && (ds->aspect & VK_IMAGE_ASPECT_STENCIL_BIT), 0, false, true)
+        : VK_NULL_HANDLE;
+    if (p) {
+        T.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
+        hle_draw_state_lost();
+    }
 }
 
 /* Xbox D3DCLEAR_TARGET_R/G/B/A (0x10/0x20/0x40/0x80) as a Vulkan write mask
@@ -1708,7 +1729,7 @@ static bool clear_masked(const HleCmdClear *c, HleVkSurf *rt, HleVkSurf *ds, uin
 {
     bool st = ds && (ds->aspect & VK_IMAGE_ASPECT_STENCIL_BIT);
     VkPipeline p = mc_pipe(rt->fmt, ds ? ds->fmt : VK_FORMAT_UNDEFINED, st,
-                           clear_mask(flags, rt), false);
+                           clear_mask(flags, rt), false, false);
     if (!p) {
         return false;
     }
@@ -2454,6 +2475,15 @@ static void copy_bytes(HleVkSurf *s, HleVkSurf *d)
 static void cmd_copy(const HleCmdCopy *c)
 {
     close_pass_why(PE_COPY);
+    if (c->face) {
+        HleVkSurf *f = hle_surf_get(c->src);
+        if (!f || !hle_surf_ensure(f) || !hle_draw_tex_face(c->dst, c->face - 1, f, cb_get())) {
+            if (g_back.st.copy_skips++ < 8) {
+                hle_log("xbased-hle-back", "copy %u -> face %u of texture %u skipped", c->src, c->face - 1, c->dst);
+            }
+        }
+        return;
+    }
     HleVkSurf *s = hle_surf_get(c->src), *d = hle_surf_get(c->dst);
     HleVkSurf *so = s && s->d.parent ? hle_surf_get(s->d.parent) : s;
     const char *why = !s || !d || !so ? "no surface" :

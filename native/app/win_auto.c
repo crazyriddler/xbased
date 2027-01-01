@@ -306,6 +306,7 @@ static void act(const char *a, const char *label)
         nc_log("xbased-auto", "%.1f s: quit", now_s() - g_auto.t0);
         nc_net_stop();
         xs_wl_settle();
+        nc_log_flush(1000);
         fflush(NULL);
         _exit(0);
     }

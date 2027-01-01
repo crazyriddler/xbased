@@ -37,7 +37,10 @@ static const char k_fs[] =
     "  return m > 3u ? 1.0 : float((w >> (8u * m)) & 0xFFu) / 255.0;\n"
     "}\n"
     "void main() {\n"
-    "  ivec2 p = ivec2(gl_FragCoord.xy);\n"
+    /* (map.x's upper bits: the depth image's pixels for each of this one's) */
+    "  uint mx = pc.map.x & 0xFFu;\n"
+    "  int k = int(pc.map.x >> 8);\n"
+    "  ivec2 p = ivec2(gl_FragCoord.xy) * k + k / 2;\n"
     /* halves (HLE_ZREAD_HALVES): two texels a word, the pixel's guest texel
      * (map.y: the image's scale) even for the low half. Scaled, both get the
      * upper one: a title maps the double-width texture over its frame, so a
@@ -46,7 +49,7 @@ static const char k_fs[] =
      * depth byte and the stencil): Midtown Madness 3's sky mask became a
      * grid over the whole frame. The half's low byte red, the high green
      * (vk/surf.c: an L16 surface is R8G8, sampled as the NV2A's Y16) */
-    "  bool halves = pc.map.x == 5u;\n"
+    "  bool halves = mx == 5u;\n"
     "  ivec2 q = halves ? ivec2(p.x >> 1, p.y) : p;\n"
     /* clamped: 1.0 * 16777215 + 0.5 rounds to 2^24 in fp32, and d << 8 would
      * wrap the far plane to 0 (Mercenaries' sky dome, depth-tested against
@@ -60,7 +63,7 @@ static const char k_fs[] =
     "    o = vec4(float(h & 0xFFu) / 255.0, float(h >> 8) / 255.0, 0.0, 1.0);\n"
     "    return;\n"
     "  }\n"
-    "  o = vec4(ch(w, pc.map.x), ch(w, pc.map.y), ch(w, pc.map.z), ch(w, pc.map.w));\n"
+    "  o = vec4(ch(w, mx), ch(w, pc.map.y), ch(w, pc.map.z), ch(w, pc.map.w));\n"
     "}\n";
 
 /* HLE_OP_ZWRITE: a colour surface's 32-bit words a.r.g.b as D24S8 depth << 8 |
@@ -469,7 +472,9 @@ const char *hle_zread_pass(VkCommandBuffer cb, unsigned slot, HleVkSurf *src, Hl
     T.vkUpdateDescriptorSets(g_hvk.dev, 2, w, 0, NULL);
     hle_surf_transition(cb, dst, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     const bool halves = map[0] == HLE_ZREAD_HALVES;
-    uint32_t fw = MIN(src->w * (halves ? 2 : 1), dst->w), fh = MIN(src->h, dst->h);
+    /* (one at guest resolution: the middle pixel of each texel's) */
+    const uint32_t k = MAX(MAX(src->scale, 1u) / MAX(dst->scale, 1u), 1u);
+    uint32_t fw = MIN(src->w * (halves ? 2 : 1) / k, dst->w), fh = MIN(src->h / k, dst->h);
     VkRenderingAttachmentInfo ca = {
         .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = dst->view,
         .imageLayout = dst->layout, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
@@ -480,7 +485,7 @@ const char *hle_zread_pass(VkCommandBuffer cb, unsigned slot, HleVkSurf *src, Hl
     T.vkCmdBeginRendering(cb, &ri);
     VkViewport vp = { 0, 0, (float)fw, (float)fh, 0.0f, 1.0f };
     VkRect2D sc = { { 0, 0 }, { fw, fh } };
-    uint32_t pc[4] = { map[0], halves ? dst->scale : map[1], map[2], map[3] };
+    uint32_t pc[4] = { map[0] | k << 8, halves ? dst->scale : map[1], map[2], map[3] };
     T.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
     hle_draw_state_lost();
     T.vkCmdSetViewport(cb, 0, 1, &vp);

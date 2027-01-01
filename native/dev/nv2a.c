@@ -1466,9 +1466,12 @@ int nc_dev_nv2a_title_pace_mode(uint32_t title_id, const char *name)
     return 0;
 }
 
+static void shape_boots(uint32_t id);
+
 void nc_dev_nv2a_title_pace(uint32_t title_id, const char *name)
 {
     g_title_id = title_id;
+    shape_boots(title_id);
     hle_kelvin_title(title_id, name);
     g_own_pace = nc_dev_nv2a_title_pace_mode(title_id, name);
     if (g_own_pace) {
@@ -2198,25 +2201,35 @@ uint32_t nc_dev_nv2a_av_mode(void)
     return __atomic_load_n(&g_av_mode, __ATOMIC_RELAXED);
 }
 
-static uint32_t g_av_title;
+static uint32_t g_av_title, g_av_drawn;     /* (atomic) */
 
 /* Each title's shape as last seen (1 4:3, 2 16:9), kept across runs in the
  * HLE cache's folder (shapes.txt, "<title id> <shape>" lines): a savestate
  * from before the shape was saved in it (NV2A v1, v2) has nothing that tells
  * at 480p, whose AV mode is the same for both, and its title doesn't set the
  * mode again. Buffy the Vampire Slayer and XIII, 4:3 at 480p, came up 16:9
- * (the console's setting) from every such state. */
+ * (the console's setting) from every such state.
+ * Beside it, SHAPE_DRAWN's bits: the title says 4:3 and draws for 16:9
+ * (pb/pbdraw.c shape_look), with the console set to widescreen or without.
+ * Its logos and menus come before a draw that tells: from its second run on
+ * they have their shape too. */
 #define SHAPES_MAX 4096
+#define SHAPE_SAID 3u
+#define SHAPE_DRAWN(wide_tv) ((wide_tv) ? 4u : 8u)
 
-static unsigned shapes_read(uint32_t (*e)[2], unsigned cap)
+static pthread_mutex_t g_shapes_mx = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t g_shapes[SHAPES_MAX][2];    /* (the file's lines, read each time) */
+
+static unsigned shapes_read(void)
 {
+    uint32_t (*const e)[2] = g_shapes;
     char path[512];
     snprintf(path, sizeof(path), "%sshapes.txt", hle_host_base_path());
     FILE *f = fopen(path, "r");
     unsigned n = 0;
     if (f) {
         unsigned id, shape;
-        while (n < cap && fscanf(f, "%x %u", &id, &shape) == 2) {
+        while (n < SHAPES_MAX && fscanf(f, "%x %u", &id, &shape) == 2) {
             e[n][0] = id;
             e[n][1] = shape;
             n++;
@@ -2226,31 +2239,37 @@ static unsigned shapes_read(uint32_t (*e)[2], unsigned cap)
     return n;
 }
 
-static uint32_t g_shape_id, g_shape_written;   /* the last one written (a title sets the mode again and again) */
-
-static void shape_remember(uint32_t id, uint32_t shape)
+/* the line of id: 0 without one */
+static uint32_t shape_line(uint32_t id)
 {
-    if (!id || !shape || (id == g_shape_id && shape == g_shape_written)) {
-        return;
+    uint32_t line = 0;
+    pthread_mutex_lock(&g_shapes_mx);
+    const unsigned n = id ? shapes_read() : 0;
+    for (unsigned i = 0; i < n && !line; i++) {
+        line = g_shapes[i][0] == id ? g_shapes[i][1] : 0;
     }
-    g_shape_id = id;
-    g_shape_written = shape;
-    static uint32_t e[SHAPES_MAX][2];   /* (scratch: the file's lines, read each time) */
-    unsigned n = shapes_read(e, SHAPES_MAX), i = 0;
+    pthread_mutex_unlock(&g_shapes_mx);
+    return line;
+}
+
+/* the bits of `of` in the line of id, written to the file when they change */
+static void shape_write(uint32_t id, uint32_t bits, uint32_t of)
+{
+    uint32_t (*const e)[2] = g_shapes;
+    unsigned n = shapes_read(), i = 0;
     while (i < n && e[i][0] != id) {
         i++;
-    }
-    if (i < n && e[i][1] == shape) {
-        return;
     }
     if (i == n) {
         if (n == SHAPES_MAX) {
             return;
         }
-        n++;
+        e[n++][1] = 0;
+    } else if ((e[i][1] & of) == bits) {
+        return;
     }
     e[i][0] = id;
-    e[i][1] = shape;
+    e[i][1] = (e[i][1] & ~of) | bits;
     char path[512], tmp[520];
     snprintf(path, sizeof(path), "%sshapes.txt", hle_host_base_path());
     snprintf(tmp, sizeof(tmp), "%s.new", path);
@@ -2266,22 +2285,48 @@ static void shape_remember(uint32_t id, uint32_t shape)
     rename(tmp, path);
 }
 
+static void shape_remember(uint32_t id, uint32_t bits, uint32_t of)
+{
+    if (id) {
+        pthread_mutex_lock(&g_shapes_mx);
+        shape_write(id, bits, of);
+        pthread_mutex_unlock(&g_shapes_mx);
+    }
+}
+
 uint32_t nc_dev_nv2a_av_title_remembered(void)
 {
-    static uint32_t e[SHAPES_MAX][2];   /* (scratch: the file's lines, read each time) */
-    const unsigned n = shapes_read(e, SHAPES_MAX);
-    for (unsigned i = 0; i < n; i++) {
-        if (e[i][0] == g_title_id && (e[i][1] == 1 || e[i][1] == 2)) {
-            return e[i][1];
-        }
-    }
-    return 0;
+    return shape_line(g_title_id) & SHAPE_SAID;
 }
 
 void nc_dev_nv2a_av_title_set(uint32_t shape)
 {
+    static uint32_t id, written;        /* (a title sets the mode again and again) */
     __atomic_store_n(&g_av_title, shape, __ATOMIC_RELAXED);
-    shape_remember(g_title_id, shape);
+    if (shape && (id != g_title_id || written != shape)) {
+        id = g_title_id;
+        written = shape;
+        shape_remember(id, shape, SHAPE_SAID);
+    }
+}
+
+static void shape_boots(uint32_t id)
+{
+    __atomic_store_n(&g_av_drawn, shape_line(id) & ~SHAPE_SAID, __ATOMIC_RELAXED);
+}
+
+bool nc_dev_nv2a_av_drawn(bool wide_tv)
+{
+    return (__atomic_load_n(&g_av_drawn, __ATOMIC_RELAXED) & SHAPE_DRAWN(wide_tv)) != 0;
+}
+
+void nc_dev_nv2a_av_drawn_set(bool wide_tv, bool wide)
+{
+    if (wide != nc_dev_nv2a_av_drawn(wide_tv)) {
+        const uint32_t of = SHAPE_DRAWN(wide_tv);
+        __atomic_xor_fetch(&g_av_drawn, of, __ATOMIC_RELAXED);
+        shape_remember(g_title_id, wide ? of : 0, of);
+    }
 }
 
 uint32_t nc_dev_nv2a_av_title(void)
@@ -2645,8 +2690,7 @@ void nc_dev_nv2a_end(void)
     g_mode_hz = 60;
     g_vblank_mul = 1;
     g_pal60_vblank = false;
-    g_shape_id = 0;
-    g_shape_written = 0;
+    __atomic_store_n(&g_av_drawn, 0, __ATOMIC_RELAXED);
     g_flip_given = 0;
     g_vb_stop = false;
     pthread_mutex_lock(&g_alarm.mu);

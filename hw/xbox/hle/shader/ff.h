@@ -156,15 +156,18 @@ extern HlePushIn g_hle_push_in;
  * clamp, 1 border, 2 wrap, 3 mirror), the stage's low bit in 28 and high bit
  * in 31, bit 29 set and 30 clear: as a float always a normal, finite number
  * (a driver may flush a denormal or quiet a NaN on its way through a float),
- * never 0. A coordinate outside the rect in border mode goes far outside the
+ * never 0. A coordinate past the rect in border mode goes far outside the
  * image, to the sampler's border colour; every mode ends kept half a texel of
  * the image (e: 0.5 over the resolution scale for a scaled surface) inside the
  * edges, so filtering never reaches a texel past them (a wrap's seam blends
- * with its edge texel instead of the opposite one). Emitted only for the keys
+ * with its edge texel instead of the opposite one). The left and top edges are
+ * the image's own, so a border there is left to the sampler, which filters it
+ * in: Magatama reads how much of the sun shows at a texture's very corner, a
+ * quarter of the texel and three of a black border. Emitted only for the keys
  * that ask (HlePshKey.vol's HLE_PSH_RECT, HLE_PSH_RECT4). */
 #define HLE_NVRECT_GLSL \
     "float nvaxis(float u, float n, uint m, float e) {\n" \
-    "  if (m == 1u && (u < 0.0 || u > n)) return -65536.0;\n" \
+    "  if (m == 1u) return u > n ? -65536.0 : min(u, n - e);\n" \
     "  if (m == 2u) u -= n * floor(u / n);\n" \
     "  else if (m == 3u) { u -= 2.0 * n * floor(u / (2.0 * n)); u = u < n ? u : 2.0 * n - u; }\n" \
     "  return clamp(u, e, n - e);\n" \
@@ -494,6 +497,18 @@ static inline float hle_scr_place(float v, float w)
 {
     return w == 1.0f && v == __builtin_floorf(v) ? v : v - 0.03125f;
 }
+
+/* A point (size: its width) no wider than a pixel whose place v is on the edge
+ * between two: the NV2A draws the pixel to its right, and the one above it
+ * (the rule of a window whose y goes up), by its truncated place; a host draws
+ * either. Goes before HLE_SUBPIXEL_GLSL, whose 1/32 leaves it 1/64 inside that
+ * pixel's side. Magatama draws the sun's depth as a point at (1, 1) and reads
+ * it at (1, 0), then adds up how much of the scene is behind it with 64 points
+ * at (0, 1) and reads that at (0, 0), its flares' strength. Moved 1/32 like the
+ * vertices of a surface, the first point fell on the sum's own pixel, which so
+ * began full: the sun shone through walls and whitened the picture (#453). */
+#define HLE_POINT_EDGE_GLSL(v, size) \
+    "  if (" size " <= 1.0) " v " += vec2(equal(fract(" v "), vec2(0.0))) * vec2(0.046875, 0.015625);\n"
 
 /* Screen positions v (D3D screen pixels, after HLE_SUBPIXEL_GLSL) at a
  * resolution scale s > 1 (HleFfPush.flags bits 16-23; bit 12: the NV2A's

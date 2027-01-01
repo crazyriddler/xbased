@@ -228,6 +228,8 @@ void hle_draw_set0_lost(void);
 void hle_draw_ff_diag(void);
 /* Retired textures: destroyed once the timeline reaches their last use;
  * parked ones get the value of the submit that closes the recording. */
+/* Target s's image into face f of cube texture id (HleCmdCopy.face) */
+bool hle_draw_tex_face(uint32_t id, uint32_t f, HleVkSurf *s, VkCommandBuffer cb);
 void hle_draw_tex_reap(uint64_t completed);
 bool hle_draw_tex_due(void);    /* retired textures the last reap left (a few at a time) */
 void hle_draw_tex_stamp(uint64_t value);

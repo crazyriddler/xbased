@@ -203,6 +203,17 @@ static void debug_poll(void)
     g_dbg.average = !strstr(v, "noaverage");
 }
 
+/* The title says its picture is 4:3: is it drawn for 16:9 all the same? */
+static bool drawn_wide(void)
+{
+    const bool tv = g_widescreen;
+    const uint32_t s = hle_pbd_shape_drawn();
+    if (s) {
+        nc_dev_nv2a_av_drawn_set(tv, s == 2);
+    }
+    return nc_dev_nv2a_av_drawn(tv);
+}
+
 /* What the frame's place in the window goes by (vk/fit.h): the shape
  * chosen, a TV's for a standard definition frame in Automatic and an HD
  * frame's own, 4:3, 16:9 or the window's (stretched), the crops and overscan. */
@@ -231,9 +242,10 @@ static HleFitIn fit_in(uint32_t fw, uint32_t fh, uint32_t ww, uint32_t wh)
          * for a title that draws it, 4:3 for one that doesn't, whatever
          * the console's setting. The title's own D3DPRESENTFLAG_WIDESCREEN
          * (native/kernel/ex.c nc_kernel_av_title_scan: the one choice that
-         * holds at 480p, whose AV mode is the same for both shapes); else,
-         * on a standard-definition output, the AV mode's WSS flag (bit 28,
-         * which D3D sets from it); else the console's setting. A
+         * holds at 480p, whose AV mode is the same for both shapes), or
+         * what it draws where it says 4:3 (drawn_wide); else, on a
+         * standard-definition output, the AV mode's WSS flag (bit 28, which
+         * D3D sets from it); else the console's setting. A
          * widescreen patch's picture is 16:9 whatever the title says: Bloody
          * Roar Extreme's and Rayman 3's still tell D3D 4:3, and their 16:9
          * came out squeezed into a 4:3 box (#532). But not a movie's frame,
@@ -242,7 +254,7 @@ static HleFitIn fit_in(uint32_t fw, uint32_t fh, uint32_t ww, uint32_t wh)
         if (in.shape < 1.6f) {
             const uint32_t t = nc_dev_nv2a_av_title();
             wide = g_ws_patch && !hle_present_frame_movie() ? true
-                   : t        ? t == 2
+                   : t        ? t == 2 || drawn_wide()
                    : m && !(m & 0x80000000u) ? (m & 0x10000000u) != 0
                                              : g_widescreen;
             in.shape = wide ? 16.0f / 9.0f : 4.0f / 3.0f;
@@ -1486,7 +1498,8 @@ bool nc_present_frame(HleWindow *win)
     const uint64_t key = ((uint64_t)fxaa | (uint64_t)upscale << 1 | (uint64_t)g_dbg.average << 4 |
                           (uint64_t)g_widescreen << 5 | (uint64_t)(g_down == 4 ? 3 : g_down) << 6 |
                           (uint64_t)(uint32_t)g_aspect << 8 | (uint64_t)(uint32_t)(g_overscan + 64) << 16 |
-                          (uint64_t)(nc_dev_nv2a_av_mode() >> 16) << 40 | (uint64_t)nc_dev_nv2a_av_title() << 56) ^
+                          (uint64_t)(nc_dev_nv2a_av_mode() >> 16) << 40 | (uint64_t)nc_dev_nv2a_av_title() << 56 |
+                          (uint64_t)hle_pbd_shape_drawn() << 58) ^
                          crops() << 24;
     /* A display that shows each frame as it comes, and a GPU behind the
      * flips: each one taken as it's written, to queue right behind it
@@ -1580,6 +1593,7 @@ bool nc_present_frame(HleWindow *win)
         hle_present_keep(!fresh);
     }
 #endif
+    hle_pbd_shape_look(g_aspect == NC_ASPECT_AUTO && nc_dev_nv2a_av_title() == 1);
     HleFitIn in = {.ww = (float)ww, .wh = (float)wh};
     HleFit fit = HLE_FIT_WINDOW;
     if (hle_present_frame(&fw, &fh)) {

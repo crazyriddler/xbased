@@ -707,11 +707,11 @@ static void tail(Buf *bp, const HleVshKey *k, bool fogw, bool carry, bool points
              * pass-through takes RCP of rhw, and rhw 0 (Otogi's title art)
              * would make w +inf and drop the primitive */
             "  if (isinf(w)) w = w > 0.0 ? uintBitsToFloat(0x5F800000u) : uintBitsToFloat(0xDF800000u);\n"
-            "  vec2 scr = oPos.xy;\n"
+            "  vec2 scr = oPos.xy;\n%s"
             HLE_SUBPIXEL_GLSL("scr", "w")
             HLE_AA_CORNER_GLSL("scr")
             HLE_TEXEL_EDGE_GLSL("scr")
-            "  vec2 ndc = scr * pc.vp + vec2(-1.0, 1.0);\n");
+            "  vec2 ndc = scr * pc.vp + vec2(-1.0, 1.0);\n", points ? HLE_POINT_EDGE_GLSL("scr", "oPts.x") : "");
     /* The NV2A clips on the depth it tests: under W-buffering that is w (the
      * pixel stage's), and without a depth test nothing. The program's z then
      * must not clip the primitive (Forza's sky dome past the far plane, its

@@ -184,6 +184,15 @@ void hle_host_mem_rearm(uint32_t pa, uint32_t len)
     protect_runs(pa, len, true);
 }
 
+/* Pages just opened to the guest's stores, counted as written again. The
+ * write that opened them was counted while they were still closed: a look at
+ * them between the two takes that count in and finds them closed, and the
+ * stores from here on have no count of their own. */
+static void opened(uint32_t pa, uint32_t len)
+{
+    hle_mem_host_wrote(pa, len);
+}
+
 /* A host write: every view of the page writable (the host writes through
  * the guest's), untracked until protected again. */
 static void make_dirty(uint32_t pa)
@@ -281,7 +290,9 @@ void hle_host_mem_set_dirty(uint32_t pa, uint32_t len)
     hle_mem_host_wrote(pa, len);        /* counted as its pages' writes */
     code_written(pa, len);
     unguard_written(pa, len);
-    protect_runs(pa, len, false);
+    if (protect_runs(pa, len, false)) {
+        opened(pa, len);
+    }
     nc_irq_ram_written(pa, len);        /* (a spin-wait reading it ends its wait) */
 }
 
@@ -316,6 +327,7 @@ static void first_write(uint32_t pa, uint32_t len)
 {
     hle_mem_first_write(pa, len, NULL);
     make_dirty(pa);
+    opened(pa, 1);
 }
 
 /* A store made beside the bytes the GPU's work holds on its page
@@ -612,6 +624,7 @@ int nc_hle_dirty_fault(const siginfo_t *info, void *ucontext, const HleGuestWait
         return NC_DIRTY_LEFT;
     }
     open_view(pa, info->si_addr);
+    opened(pa, 1);
     return NC_DIRTY_SERVED;
 }
 

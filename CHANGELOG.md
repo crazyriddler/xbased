@@ -1,5 +1,39 @@
 # xbased changelog
 
+## 1.4.16 (2027-01)
+
+### Changes
+- On a touch screen, the light gun games can be played with the on-screen
+  controls. Touch outside the buttons to shoot there, or aim with the right
+  stick (#1003).
+- Halo: Combat Evolved's 60 fps patch draws the Warthog's wheels at their size
+  (#1002).
+- When a game crashes, xbased says so and goes back to the dashboard. It used to
+  stay on the last picture (#1006).
+- The lists of saved states show whole rows.
+- On phones with an Adreno 710, 720 or 722 and a Turnip driver, games are drawn
+  without tiles, which that driver has trouble with (#1001).
+
+### Fixes
+- Psi-Ops: The Mindgate Conspiracy crashed as it loaded a game saved with an
+  older version of xbased or on an Xbox (#1006).
+- Mercenaries, SSX Tricky, Grand Theft Auto III and The Warriors were squeezed
+  into 4:3 with the aspect ratio on Automatic and the console set to widescreen
+  (#347).
+- Full Spectrum Warrior's streets had no textures unless you zoomed in (#911).
+- The sign for Van Helsing's grappling hook never came up, and the first mission
+  couldn't go on (#992).
+- Magatama went white or purple with the sun in front (#453).
+- Crash Twinsanity could stop for some seconds and play its music out of order
+  from then on. It could happen to any game while the disk was busy (#693,
+  #713).
+- Some pieces of Mercenaries' map came out changed for others (#656).
+- TimeSplitters 2's backgrounds were drawn twice at a render scale above 1x.
+- Hitman: Contracts showed a green screen before each movie (#988).
+- Aggressive Inline's light when a skill goes up a level was missing (#138).
+- The ponds in Links 2004 reflected black instead of the sky.
+- The Punisher's loading screen had noise at the top after skipping a cutscene.
+
 ## 1.4.15 (2027-01)
 
 ### Changes

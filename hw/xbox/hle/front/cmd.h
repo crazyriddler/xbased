@@ -189,6 +189,8 @@ typedef struct HleCmdCopy {
                                    resolution: pb/pbdraw.c byte_twin) */
     uint32_t dst_level;         /* the destination's level, where it has levels of its
                                    own (pb/pbdraw.c mips_of_targets) */
+    uint32_t face;              /* dst is a cube texture (HLE_OP_TEX): the source, whole, into
+                                   its face - 1 (pb/pbdraw.c cube_take_faces); 0: a surface */
     uint32_t mix;               /* 0: copied; else HLE_MIX_*: colours mixed with the
                                    destination's */
     uint32_t nrects;
@@ -362,7 +364,9 @@ typedef struct HleCmdDraw {
                                    (pb/pbdraw.c obj_native; vk/draw.c guest copies);
                                    HLE_DRAW_TAP1(s): the only one reading it;
                                    HLE_DRAW_SOFT(s): one of a comb's, read with the
-                                   Gaussian filter (pb/pbdraw.c comb_taps) */
+                                   Gaussian filter (pb/pbdraw.c comb_taps);
+                                   HLE_DRAW_NEAR: a pass that mixes the target with
+                                   itself a pixel to a side (pb/pbdraw.c near_self) */
     uint32_t tex_edge;          /* bit s: the stage's texture wraps along x and the console
                                    reads none of its other side, a picture drawn pixel by
                                    pixel (pb/pbdraw.c edge_stages): clamped at its edges;
@@ -370,15 +374,18 @@ typedef struct HleCmdDraw {
     uint32_t psize;             /* a program's point list without point parameters: the
                                    size register (1/8 pixels) its points take where the
                                    program writes no oPts; 0: one pixel (pb/pbdraw.c) */
-    uint32_t rt_xa;             /* 1: the colour target is bound as X8R8G8B8 over an A8R8G8B8
+    uint32_t rt_xa;             /* the colour target is bound as X8R8G8B8 over an A8R8G8B8
                                    one's image (pb/pbdraw.c object): its alpha blended as 1
-                                   and left as it is */
+                                   and 1: written as 0 (the format's Z8R8G8B8), 2: left as it
+                                   is (O8R8G8B8: 1 on the console, no title known to use it) */
     uint32_t mesh;              /* where its positions lie in the console's memory (0: in the
                                    draw itself): the passes over a mesh share it */
 } HleCmdDraw;
 
 #define HLE_DRAW_TAP1(s) (16u << (s))       /* taps: stage s's, a quad's only one of its target */
 #define HLE_DRAW_SOFT(s) (256u << (s))      /* taps: stage s's, read with the Gaussian filter */
+#define HLE_DRAW_NEAR 4096u                 /* taps: stage 0's, as much closer to the pixel's own place as the
+                                               resolution scale */
 
 /* tex_ord: 32-bit texel byte orders other than A8R8G8B8's (names MSB first) */
 #define HLE_DRAW_ORD_ABGR 1u        /* A8B8G8R8: bytes R G B A */

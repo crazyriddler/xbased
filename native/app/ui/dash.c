@@ -1863,9 +1863,19 @@ const char *dash_hm(int hour, int minute)
 
 /* ------------------------------------------------------------ lists */
 
+/* rows of about row_h (the ones with a picture) that fill h: whole ones */
+float list_fill(float h, float row_h)
+{
+    return floorf(h / floorf(h / row_h));
+}
+
 void list_begin(List *l, float x, float y, float w, float h, float row_h)
 {
     memset(l, 0, sizeof(*l));
+    /* as tall as the rows in sight: the same room over the first and under
+     * the last */
+    l->visible = (int)(h / row_h + 0.01f);
+    h = (float)l->visible * row_h;
     l->x = x;
     l->y = y;
     l->w = w;
@@ -1874,7 +1884,6 @@ void list_begin(List *l, float x, float y, float w, float h, float row_h)
     l->fs = LIST_TEXT;
     l->sel = &D.sel[dash_top()];
     l->scroll = &D.scroll[dash_top()];
-    l->visible = (int)(h / row_h);
     l->focused = !D.ask;
     dash_help(NULL, HELP_NOW);  /* a list's rows give this frame's (another screen's went with it) */
     g_help_under = y + h + 30;  /* its frame (14) and a gap */
@@ -5502,6 +5511,13 @@ static void devices_follow(void)
 #endif
 }
 
+static char g_notice[256];
+
+void dash_notice(const char *msg)
+{
+    snprintf(g_notice, sizeof(g_notice), "%s", msg);
+}
+
 int dash_run(SDL_Window *win, const char *exe)
 {
     g_win = win;
@@ -5519,6 +5535,11 @@ int dash_run(SDL_Window *win, const char *exe)
         dash_back();
     } else if (!dash_start(win, exe)) {
         return 1;
+    }
+    if (g_notice[0]) {
+        const char *ok[1] = {T(S_ACCEPT)};
+        dash_choose(g_notice, ok, 1, NULL);
+        g_notice[0] = 0;
     }
     bool was_scanning = !back || lib_scanning();
     double pads_at = 0;
@@ -5930,7 +5951,7 @@ static void scr_ingame_slots(void)
     }
     List l;
     int sel = 0;
-    list_begin(&l, 74, 150, W * 0.5f - 74, H - 244, 64);
+    list_begin(&l, 74, 150, W * 0.5f - 74, H - 244, list_fill(H - 244, 64));
     for (int s = 1; s <= 10; s++) {
         char p[1200], label[64], when[64] = "";
         snprintf(p, sizeof(p), "%s/slot%d.hxs", dir, s);

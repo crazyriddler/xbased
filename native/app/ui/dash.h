@@ -13,6 +13,9 @@
  * The first time it starts; after a game it comes back as it was. exe:
  * this executable (desktop shortcuts). */
 int dash_run(SDL_Window *win, const char *exe);
+/* A notice with its OK over the dashboard as it next opens (a game that
+ * crashed). */
+void dash_notice(const char *msg);
 /* After dash_run: the game chosen (its disc, and its options one a line,
  * or NULL), false if none (xbased closes) */
 bool dash_go(const char **path, const char **extra);

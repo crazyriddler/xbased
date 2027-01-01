@@ -261,6 +261,7 @@ add_library(xbased_native STATIC
   kernel/io.c
   kernel/xc.c
   kernel/xc_crypto.c
+  kernel/save_addr.c
   kernel/save_mac.c
   kernel/save_sig.c
   kernel/kstate.c

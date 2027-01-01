@@ -304,20 +304,25 @@ static bool tap3(const SDL_Event *e, float x, float y, bool ctl)
     return false;
 }
 
-void touch_kbd_event(const SDL_Event *e)
+bool touch_kbd_event(const SDL_Event *e)
 {
     int w = 0, h = 0;
     SDL_Window *win = SDL_GetWindowFromID(e->tfinger.windowID);
     if (!nc_kbd_on() || !win || !SDL_GetWindowSizeInPixels(win, &w, &h) || w <= 0 || h <= 0) {
-        touch_event(e);
-        return;
+        return touch_event(e);
     }
     const float unit = fminf((float)h / 720, (float)w / 960);   /* (as ui_begin's) */
     const float x = e->tfinger.x * (float)w / unit, y = e->tfinger.y * (float)h / unit;
-    if (!on_keys(e, x, y) && tap3(e, x, y, touch_event(e))) {
+    if (on_keys(e, x, y)) {
+        return true;
+    }
+    const bool ctl = touch_event(e);
+    if (tap3(e, x, y, ctl)) {
         touch_release_all();
         touch_kbd_show(!g_tk.on);
+        return true;
     }
+    return ctl;
 }
 
 /* ---- the picture ---- */

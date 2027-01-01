@@ -246,6 +246,17 @@ static void test_screen_place(void)
     HT_CHECK(strstr(buf, "vec2 scr = oPos.xy;\n" HLE_SUBPIXEL_GLSL("scr", "w")) != NULL);
 }
 
+/* a point on the edge between two pixels goes to the one on its right and the
+ * one above before every vertex's 1/32 (#453); other primitives don't */
+static void test_point_edge(void)
+{
+    HleVshKey k = { 0 };
+    HT_CHECK(hle_vsh_glsl(&k_prog[0][0], NSLOTS, &k, 8, buf, sizeof(buf)) > 0);
+    HT_CHECK(strstr(buf, HLE_POINT_EDGE_GLSL("scr", "oPts.x") HLE_SUBPIXEL_GLSL("scr", "w")) != NULL);
+    HT_CHECK(hle_vsh_glsl(&k_prog[0][0], NSLOTS, &k, -1, buf, sizeof(buf)) > 0);
+    HT_CHECK(strstr(buf, HLE_POINT_EDGE_GLSL("scr", "oPts.x")) == NULL);
+}
+
 int main(void)
 {
     HT_RUN(test_program);
@@ -260,5 +271,6 @@ int main(void)
     HT_RUN(test_depth_steps);
     HT_RUN(test_overflow);
     HT_RUN(test_screen_place);
+    HT_RUN(test_point_edge);
     HT_DONE();
 }

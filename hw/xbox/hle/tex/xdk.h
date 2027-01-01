@@ -77,5 +77,6 @@ static inline uint32_t hle_xfmt_alpha(uint32_t xfmt)
 #define HLE_CLEAR_ZBUFFER  0x00000001u
 #define HLE_CLEAR_STENCIL  0x00000002u
 #define HLE_CLEAR_TARGET   0x000000F0u
+#define HLE_CLEAR_ALPHA    0x00000080u
 
 #endif

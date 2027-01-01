@@ -140,6 +140,7 @@ typedef struct List {
     int cols;               /* the tiles across (tiles_begin) */
     float fs;               /* its rows' text size: LIST_TEXT (list_begin) */
 } List;
+float list_fill(float h, float row_h);
 void list_begin(List *l, float x, float y, float w, float h, float row_h);
 /* A row: its label and value; true when chosen (A, Enter, a click). delta:
  * left/right on it (-1, +1), may be NULL. */

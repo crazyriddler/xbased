@@ -124,6 +124,8 @@ bool hle_uber_ps_ok(const HlePshKey *k);
 bool hle_uber_ff(const uint32_t *tokens, unsigned nslots, uint32_t *cfg);
 bool hle_uber_ff_ok(const HleVshKey *k, const uint32_t *tokens, unsigned nslots);
 
+/* (cfg[3]) a point list's: with its size register (vsh.h psize) */
+#define HLE_UBER_V_POINTS   0x10000u
 /* The keys' words (cfg[0 .. HLE_UBER_STEPS_AT)) */
 void hle_uber_keys(const HleVshKey *vk, const HlePshKey *pk, uint32_t nsteps, uint32_t *cfg);
 

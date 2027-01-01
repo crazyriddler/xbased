@@ -343,6 +343,7 @@ static bool share_log(void)
     if (!out) {
         return false;
     }
+    nc_log_flush(1000);
     static const char *const k_part[2] = {"xbased.old.log", "xbased.log"};
     for (int i = 0; i < 2; i++) {
         char from[1100];
@@ -2357,7 +2358,7 @@ void scr_states(void)
         }
     }
     List l;
-    list_begin(&l, 74, 150, W * 0.5f - 74, H - 244, 64);
+    list_begin(&l, 74, 150, W * 0.5f - 74, H - 244, list_fill(H - 244, 64));
     int chosen = -1, sel = 0;
     bool sel_has = false;
     for (int s = 1; s <= 10; s++) {

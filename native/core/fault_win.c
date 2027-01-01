@@ -161,6 +161,7 @@ static LONG WINAPI on_crash(PEXCEPTION_POINTERS ep)
             break;
         }
     }
+    nc_log_flush(3000);
     fflush(stderr);
     return EXCEPTION_CONTINUE_SEARCH;
 }

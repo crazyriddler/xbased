@@ -718,6 +718,39 @@ void touch_pad(NcPadState *s)
     }
 }
 
+void touch_gun(float v[IG_INPUTS])
+{
+    NcPadState s;
+    memset(&s, 0, sizeof(s));
+    touch_pad(&s);
+    const float in[IG_INPUTS] = {
+        [IG_TRIGGER] = s.analog[7] || s.analog[0] ? 1.0f : 0.0f,
+        [IG_RELOAD] = s.analog[6] ? 1.0f : 0.0f,
+        [IG_AIM_UP] = s.ry / 32767.0f,
+        [IG_AIM_DOWN] = -s.ry / 32767.0f,
+        [IG_AIM_LEFT] = -s.rx / 32767.0f,
+        [IG_AIM_RIGHT] = s.rx / 32767.0f,
+        [IG_B] = s.analog[1] / 255.0f,
+        [IG_X] = s.analog[2] / 255.0f,
+        [IG_Y] = s.analog[3] / 255.0f,
+        [IG_BLACK] = s.analog[4] / 255.0f,
+        [IG_WHITE] = s.analog[5] / 255.0f,
+        [IG_START] = s.buttons & NC_PAD_START ? 1.0f : 0.0f,
+        [IG_BACK] = s.buttons & NC_PAD_BACK ? 1.0f : 0.0f,
+        [IG_UP] = s.buttons & NC_PAD_DPAD_UP ? 1.0f : 0.0f,
+        [IG_DOWN] = s.buttons & NC_PAD_DPAD_DOWN ? 1.0f : 0.0f,
+        [IG_LEFT] = s.buttons & NC_PAD_DPAD_LEFT ? 1.0f : 0.0f,
+        [IG_RIGHT] = s.buttons & NC_PAD_DPAD_RIGHT ? 1.0f : 0.0f,
+        [IG_TUP] = s.ly / 32767.0f,
+        [IG_TDOWN] = -s.ly / 32767.0f,
+        [IG_TLEFT] = -s.lx / 32767.0f,
+        [IG_TRIGHT] = s.lx / 32767.0f,
+    };
+    for (int i = 0; i < IG_INPUTS; i++) {
+        v[i] = fmaxf(v[i], in[i]);
+    }
+}
+
 void touch_rumble(uint16_t l, uint16_t r)
 {
     const uint16_t m = l > r ? l : r;

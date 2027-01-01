@@ -1291,6 +1291,65 @@ void hle_draw_cmd_tex(const HleCmdTex *c, VkCommandBuffer cb)
     T.vkCmdPipelineBarrier2(cb, &di);
 }
 
+/* Its bytes as they are, whatever the two formats' channels (the memory the
+ * texture reads holds the target's), or down from the target's scale */
+bool hle_draw_tex_face(uint32_t id, uint32_t f, HleVkSurf *s, VkCommandBuffer cb)
+{
+    const HleVkTex *t = tex_find(id);
+    const HleFmtInfo *fi = t ? hle_fmt_info(t->xfmt) : NULL;
+    if (!t || f >= t->faces || !fi || fi->bpp / 8 != s->texel_bytes || !(s->aspect & VK_IMAGE_ASPECT_COLOR_BIT) ||
+        s->layout == VK_IMAGE_LAYOUT_UNDEFINED || s->d.parent || s->d.w != t->w || s->d.h != t->h ||
+        (s->scale > 1 && s->fmt != t->fmt)) {
+        return false;
+    }
+    hle_surf_transition(cb, s, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    VkImageMemoryBarrier2 b = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+        .srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+        .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+        .dstStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+        .dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = t->img,
+        .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, f, 1 } };
+    VkDependencyInfo di = { .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+                            .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &b };
+    T.vkCmdPipelineBarrier2(cb, &di);
+    const VkImageSubresourceLayers ss = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    const VkImageSubresourceLayers ds = { VK_IMAGE_ASPECT_COLOR_BIT, 0, f, 1 };
+    if (s->scale <= 1) {
+        const VkImageCopy2 r = { .sType = VK_STRUCTURE_TYPE_IMAGE_COPY_2, .srcSubresource = ss,
+                                 .dstSubresource = ds, .extent = { t->w, t->h, 1 } };
+        const VkCopyImageInfo2 ci = {
+            .sType = VK_STRUCTURE_TYPE_COPY_IMAGE_INFO_2,
+            .srcImage = s->img, .srcImageLayout = s->layout,
+            .dstImage = t->img, .dstImageLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            .regionCount = 1, .pRegions = &r };
+        T.vkCmdCopyImage2(cb, &ci);
+    } else {
+        const VkImageBlit2 r = { .sType = VK_STRUCTURE_TYPE_IMAGE_BLIT_2, .srcSubresource = ss,
+                                 .srcOffsets = { { 0, 0, 0 }, { (int32_t)s->w, (int32_t)s->h, 1 } },
+                                 .dstSubresource = ds,
+                                 .dstOffsets = { { 0, 0, 0 }, { (int32_t)t->w, (int32_t)t->h, 1 } } };
+        const VkBlitImageInfo2 bi = {
+            .sType = VK_STRUCTURE_TYPE_BLIT_IMAGE_INFO_2,
+            .srcImage = s->img, .srcImageLayout = s->layout,
+            .dstImage = t->img, .dstImageLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            .regionCount = 1, .pRegions = &r, .filter = VK_FILTER_LINEAR };
+        T.vkCmdBlitImage2(cb, &bi);
+    }
+    b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    b.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    b.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+    b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    T.vkCmdPipelineBarrier2(cb, &di);
+    return true;
+}
+
 /* A render-target surface sampled as a texture: its own bindless slot,
  * rewritten when the surface's views were made again (by generation: a view
  * made after the old one was destroyed can get its handle, and the slot then
@@ -2899,6 +2958,9 @@ typedef struct DsKey {
 /* PipeKey.wmask: past the colour write mask, the pipeline's draws sample their
  * own colour target (VK_PIPELINE_CREATE_COLOR_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT) */
 #define HLE_WMASK_LOOP 0x80000000u
+/* ... and the alpha they write is 0, whatever the shader's and the blending's
+ * (an X8R8G8B8 view of a target with alpha, HleCmdDraw.rt_xa: blend_eq) */
+#define HLE_WMASK_A0 0x10u
 
 /* ... and in the key of one of the interpreters' (uber_key), from this bit on, its
  * pixel stage's form (shader/uber.h HLE_UBER_*) */
@@ -2937,6 +2999,29 @@ typedef struct PipeKey {
 /* The chip's logic operation in the blending's place (HLE_RS_NV_LOGICOP), GL's
  * number and so Vulkan's order: VK_LOGIC_OP_CLEAR 0x1500 .. VK_LOGIC_OP_SET */
 #define LOGIC_OP(k) (!(k)->blend_en && ((k)->op & ~0xFu) == 0x1500u)
+
+/* The blending is on: the draw's, or only for the alpha it writes as 0 */
+#define BLENDS(k) ((k)->blend_en != 0 || ((k)->wmask & HLE_WMASK_A0) != 0)
+
+/* A draw's blending (PipeKey's blend_en, src, dst, op and wmask) */
+static VkColorBlendEquationEXT blend_eq(uint32_t en, uint32_t src, uint32_t dst, uint32_t op, uint32_t wmask)
+{
+    VkColorBlendEquationEXT e = {
+        .srcColorBlendFactor = blend_factor(src), .dstColorBlendFactor = blend_factor(dst),
+        .colorBlendOp = blend_op(op),
+        .srcAlphaBlendFactor = blend_factor(src), .dstAlphaBlendFactor = blend_factor(dst),
+        .alphaBlendOp = blend_op(op) };
+    if (wmask & HLE_WMASK_A0) {
+        if (!en) {
+            e.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+            e.dstColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+            e.colorBlendOp = VK_BLEND_OP_ADD;
+        }
+        e.srcAlphaBlendFactor = e.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+        e.alphaBlendOp = VK_BLEND_OP_ADD;
+    }
+    return e;
+}
 
 /* (topo_class) lines wider than a pixel made rectangles (line_quads) */
 #define LINE_QUADS 0x400u
@@ -4648,7 +4733,7 @@ static bool uber_vi_key(PipeKey *v)
 static uint32_t uber_blend_kind(const PipeKey *k)
 {
     const bool alpha = k->src == 0x302 || k->src == 0x303 || k->src == 0x308 || k->dst == 0x302 || k->dst == 0x303;
-    return !k->cfmt ? 4 : !(k->wmask & 0xF) ? 3 : !k->blend_en ? 0 : alpha ? 1 : 2;
+    return !k->cfmt ? 4 : !(k->wmask & 0xF) ? 3 : k->blend_en ? alpha ? 1 : 2 : k->wmask & HLE_WMASK_A0 ? 2 : 0;
 }
 
 /* The pixel form that draws k: the empty one (hle_uber_ps_drops), its key's, or
@@ -4863,7 +4948,7 @@ static int uber_slot_new(const PipeKey *kf, const uint32_t *tok, uint32_t ns, ui
             return -1;
         }
         hle_uber_keys(&kf->vk, &kf->pk, nst, cfg);
-        cfg[3] = (uint32_t)MAX(pts(kf), 0);
+        cfg[3] = pts(kf) < 0 ? 0u : (uint32_t)pts(kf) | HLE_UBER_V_POINTS;
         if (g_ub.pull) {
             uint32_t at[16] = { 0 };
             for (uint32_t i = 0; i < kf->vi.nattr; i++) {
@@ -6264,12 +6349,13 @@ static HlePbResult pipeline_build_now(const void *key, const uint32_t *tok, uint
                        VK_COMPARE_OP_ALWAYS, 0xFF, 0xFF, 0 },
             .back = { VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP,
                       VK_COMPARE_OP_ALWAYS, 0xFF, 0xFF, 0 } };
+        const VkColorBlendEquationEXT eq = blend_eq(k->blend_en, k->src, k->dst, k->op, k->wmask);
         VkPipelineColorBlendAttachmentState ba = {
-            .blendEnable = k->blend_en,
-            .srcColorBlendFactor = blend_factor(k->src), .dstColorBlendFactor = blend_factor(k->dst),
-            .colorBlendOp = blend_op(k->op),
-            .srcAlphaBlendFactor = blend_factor(k->src), .dstAlphaBlendFactor = blend_factor(k->dst),
-            .alphaBlendOp = blend_op(k->op), .colorWriteMask = k->wmask & 0xF };
+            .blendEnable = BLENDS(k),
+            .srcColorBlendFactor = eq.srcColorBlendFactor, .dstColorBlendFactor = eq.dstColorBlendFactor,
+            .colorBlendOp = eq.colorBlendOp,
+            .srcAlphaBlendFactor = eq.srcAlphaBlendFactor, .dstAlphaBlendFactor = eq.dstAlphaBlendFactor,
+            .alphaBlendOp = eq.alphaBlendOp, .colorWriteMask = k->wmask & 0xF };
         VkPipelineColorBlendStateCreateInfo cb = {
             .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
             .logicOpEnable = LOGIC_OP(k), .logicOp = LOGIC_OP(k) ? (VkLogicOp)(k->op & 0xF) : VK_LOGIC_OP_COPY,
@@ -7977,13 +8063,9 @@ static struct {
 
 static void ub_dyn_state(VkCommandBuffer cb, const UbDyn *d)
 {
-    const VkBool32 en = d->blend_en != 0;
-    const VkColorBlendEquationEXT eq = {
-        .srcColorBlendFactor = blend_factor(d->src), .dstColorBlendFactor = blend_factor(d->dst),
-        .colorBlendOp = blend_op(d->op),
-        .srcAlphaBlendFactor = blend_factor(d->src), .dstAlphaBlendFactor = blend_factor(d->dst),
-        .alphaBlendOp = blend_op(d->op) };
-    const VkColorComponentFlags wm = d->wmask;
+    const VkBool32 en = BLENDS(d);
+    const VkColorBlendEquationEXT eq = blend_eq(d->blend_en, d->src, d->dst, d->op, d->wmask);
+    const VkColorComponentFlags wm = d->wmask & 0xF;
     T.vkCmdSetColorBlendEnableEXT(cb, 0, 1, &en);
     T.vkCmdSetColorBlendEquationEXT(cb, 0, 1, &eq);
     T.vkCmdSetColorWriteMaskEXT(cb, 0, 1, &wm);
@@ -8348,6 +8430,8 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
             }
         }
         k.pk.compare |= post == POST_WATER ? HLE_PSH_EVEN : 0;
+        const bool near_self = (c->taps & HLE_DRAW_NEAR) && rt && rt->scale > 1 && !rt->d.parent && c->tex[0] == rt_id;
+        k.pk.compare |= near_self ? HLE_PSH_NEAR : 0;
         k.pk.vol = (pc.tex[0] | pc.tex[1] | pc.tex[2] | pc.tex[3]) & HLE_TEX_CONV ? HLE_PSH_CONV : 0;
         k.pk.fbfetch = hle_draw_fb_stages(c, rt_id);
         k.pk.alpha_test = s->rs[RS_ALPHATESTENABLE] != 0;
@@ -8693,7 +8777,7 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
      * alpha channel here, holding whatever the draws put out. Dinosaur
      * Hunting composites its smoke by the destination's alpha into such a
      * target (black blots on the water). Bound so over an image that has one
-     * (rt_xa), it is left out of the write too. */
+     * (rt_xa), the format's zeros are written into it (HLE_WMASK_A0). */
     if (k.blend_en && rt && (c->rt_xa || rt->d.xfmt == HLE_XFMT_X8R8G8B8 || rt->d.xfmt == HLE_XFMT_LIN_X8R8G8B8 ||
                              rt->d.xfmt == HLE_XFMT_X1R5G5B5 || rt->d.xfmt == HLE_XFMT_LIN_X1R5G5B5)) {
         k.src = hle_kv_blend_factor_forced_alpha(k.src);
@@ -8753,6 +8837,7 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
               ((cw >> 8) & 1 ? VK_COLOR_COMPONENT_G_BIT : 0) |
               (cw & 1 ? (bgra ? VK_COLOR_COMPONENT_R_BIT : VK_COLOR_COMPONENT_B_BIT) : 0) |
               ((cw >> 24) & 1 && !c->rt_xa ? VK_COLOR_COMPONENT_A_BIT : 0) |
+              ((cw >> 24) & 1 && c->rt_xa == 1 && !LOGIC_OP(&k) ? VK_COLOR_COMPONENT_A_BIT | HLE_WMASK_A0 : 0) |
               (g_loop_rt && g_loop_rt == rt_id ? HLE_WMASK_LOOP : 0);
     k.cfmt = rt ? rt->fmt : 0;
     k.dfmt = ds ? ds->fmt : 0;
@@ -8871,7 +8956,8 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
      * loop the read fell on pixels the pass had already drawn wherever the
      * GPU's tiles got there first, and a grid of dark steps lay over the
      * whole frame above 1x (#561) */
-    const bool own_read = rt && ((g_loop_rt && g_loop_rt == rt_id) || (g_snap_cur >= 0 && g_snap_rt == rt_id));
+    const bool own_read = rt && !(k.psh && (k.pk.compare & HLE_PSH_NEAR)) &&
+                          ((g_loop_rt && g_loop_rt == rt_id) || (g_snap_cur >= 0 && g_snap_rt == rt_id));
     const bool two_d = flat && ((console_tex && (!ds || s->rs[RS_ZENABLE] == 0 || s->rs[RS_ZFUNC] == 0x207 ||
                                                  c->flat2d == 1)) || own_read);
     if (s->psh && two_d) {
@@ -9233,7 +9319,7 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
     }
     if (us >= 0 && g_ub.dyn) {
         /* (a pipeline with that state of its own bound in between leaves these undefined) */
-        const UbDyn d = { k.blend_en, k.src, k.dst, k.op, k.wmask & 0xF, k.vk.zclamp,
+        const UbDyn d = { k.blend_en, k.src, k.dst, k.op, k.wmask & (0xF | HLE_WMASK_A0), k.vk.zclamp,
                           (k.topo_class >> 8) & 3, (k.topo_class & 0xFF) ? k.topo_class >> 16 : 0 };
         if (pipe_new || memcmp(&g_rec.udyn, &d, sizeof(d))) {
             g_rec.udyn = d;

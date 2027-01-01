@@ -396,12 +396,14 @@ static struct {
     bool guard;                                 /* a target's (hle_barrier_guard); else a frame's */
     bool open;                                  /* guard: its pages given back, though armed again
                                                    while the guest waited (till its next arming) */
+    bool reads, told;                           /* guard: hle_barrier_guard_reads' */
     uint32_t gen;                               /* guard: g_guard_gen at its last arming */
     uint64_t v;                                 /* guard: its image's landing (0: none asked) */
 } g_na[STALE_RANGES + GUARD_RANGES];
 static unsigned g_nna;
 static uint32_t g_guard_gen;                    /* (stale lock) */
 static uint32_t g_guard_drops = 1;              /* guards dropped or opened (atomic) */
+static uint32_t g_guard_told;                   /* hle_barrier_reads_told (atomic) */
 static uint64_t (*g_guard_fill)(uint32_t pa, uint32_t len, bool read);
 /* The guest's accesses beside a guard's bytes on its edge pages
  * (hle_mem_stale_neighbour), each a fault the host serves (a few us): a
@@ -570,6 +572,7 @@ void hle_barrier_set_stale(uint32_t pa, uint32_t len, void (*fill)(uint32_t pa, 
         g_na[g_nna].len = len;
         g_na[g_nna].guard = false;
         g_na[g_nna].open = false;
+        g_na[g_nna].reads = g_na[g_nna].told = false;
         g_na[g_nna++].v = 0;
     }
     __atomic_store_n(&g_stale, nst, __ATOMIC_RELEASE);
@@ -581,7 +584,7 @@ void hle_barrier_set_guard_fill(uint64_t (*fill)(uint32_t pa, uint32_t len, bool
     __atomic_store_n(&g_guard_fill, fill, __ATOMIC_RELEASE);
 }
 
-void hle_barrier_guard(uint32_t pa, uint32_t len)
+static void guard(uint32_t pa, uint32_t len, bool reads, bool told)
 {
     if (!len || (uint64_t)pa + len > g_ram) {
         return;
@@ -591,6 +594,8 @@ void hle_barrier_guard(uint32_t pa, uint32_t len)
     if (i >= 0) {
         g_na[i].gen = ++g_guard_gen;        /* drawn again: a landing asked for is older */
         g_na[i].v = 0;
+        g_na[i].reads = reads && g_na[i].reads;     /* (a colour target's over the same bytes stays one) */
+        g_na[i].told = told;
         if (g_na[i].open) {
             g_na[i].open = false;
             na_close(pa, len);
@@ -605,10 +610,27 @@ void hle_barrier_guard(uint32_t pa, uint32_t len)
         g_na[g_nna].len = len;
         g_na[g_nna].guard = true;
         g_na[g_nna].open = false;
+        g_na[g_nna].reads = reads;
+        g_na[g_nna].told = told;
         g_na[g_nna].gen = ++g_guard_gen;
         g_na[g_nna++].v = 0;
     }
     stale_unlock();
+}
+
+void hle_barrier_guard(uint32_t pa, uint32_t len)
+{
+    guard(pa, len, false, false);
+}
+
+void hle_barrier_guard_reads(uint32_t pa, uint32_t len, bool told)
+{
+    guard(pa, len, true, told);
+}
+
+uint32_t hle_barrier_reads_told(void)
+{
+    return __atomic_load_n(&g_guard_told, __ATOMIC_ACQUIRE);
 }
 
 void hle_barrier_guard_landing(uint32_t pa, uint32_t len, uint64_t v)
@@ -1059,6 +1081,14 @@ bool hle_mem_stale_access_rw(uint32_t pa, bool write, const HleGuestWait *w)
         return true;
     }
     const uint32_t lo = g_na[i].pa, len = g_na[i].len;
+    if (g_na[i].guard && g_na[i].reads && (write || g_na[i].told)) {
+        if (!write) {
+            __atomic_add_fetch(&g_guard_told, 1, __ATOMIC_RELEASE);
+        }
+        na_drop((unsigned)i);
+        stale_unlock();
+        return true;
+    }
     if (g_na[i].guard) {
         /* A target's memory, older than its image: its landing (the one
          * asked for already, or one asked for now: read, the guest reads
@@ -1289,6 +1319,7 @@ void hle_barrier_end(void)
     g_nna = 0;
     g_guard_gen = 0;
     g_guard_drops = 1;
+    g_guard_told = 0;
     g_guard_fill = NULL;
     g_nbr_served = g_nbr_hot = 0;
     g_stale_lock = 0;

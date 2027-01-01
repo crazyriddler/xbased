@@ -514,7 +514,7 @@ static const char k_vs_main[] =
     "  for (int i = 0; i < 12; i++) R[i] = vec4(0.0);\n"
     "  R[12] = vec4(0.0, 0.0, 0.0, 1.0);\n"
     "  for (int i = 0; i < 10; i++) O[i] = vec4(0.0, 0.0, 0.0, 1.0);\n"
-    "  O[O_PTS].x = float(cw(3u)) / 8.0;\n"            /* a point list's size register (vsh.h psize) */
+    "  O[O_PTS].x = float(cw(3u) & 0xFFFFu) / 8.0;\n"  /* a point list's size register (vsh.h psize) */
     "  A0 = 0;\n"
     "  fogw = false;\n";
 
@@ -563,6 +563,7 @@ static const char k_vs_tail[] =
 static void vs_tail(Buf *b)
 {
     put(b, k_vs_tail, HLE_UBER_V_SPECOFF,
+        "  if ((cw(3u) & 0x10000u) != 0u)\n  " HLE_POINT_EDGE_GLSL("scr", "oPts.x")     /* (HLE_UBER_V_POINTS) */
         HLE_SUBPIXEL_GLSL("scr", "w") HLE_AA_CORNER_GLSL("scr") HLE_TEXEL_EDGE_GLSL("scr"),
         HLE_UBER_ZSNAP,
         g_hle_glsl_zinv ? HLE_ZNORM_GLSL("oPos.z", "zN") HLE_ZRANGE_GLSL("zN") HLE_ZCLIP_INV_GLSL("zN", "w", "zC")
@@ -1269,8 +1270,6 @@ static const char k_fs_stage[] =
     "#endif\n"
     "    if (s == 0u) tR0 = tr; else if (s == 1u) tR1 = tr; else if (s == 2u) tR2 = tr; else tR3 = tr;\n"
     "    if (m != 0u && m != 4u && m != 5u && m != 17u) {\n"
-    /* a YUY2 / UYVY texel back in YCbCr (psh.h HLE_PSH_YUV) */
-    "      if (((cmp >> (20u + s)) & 1u) != 0u) t.rgb = F3(nvycc(t.rgb));\n"
     "      if (((pf >> (12u + s)) & 1u) != 0u && t.a == 0.0) kill = true;\n"
     "      uint ko = (tm >> (20u + 2u * s)) & 3u;\n"
     "      if (ko != 0u && ckey(t, cw(16u + s), ((tm >> (28u + s)) & 1u) != 0u ? 0x00FFFFFFu : 0xFFFFFFFFu)) {\n"
@@ -1476,12 +1475,9 @@ bool hle_uber_ps_ok(const HlePshKey *k)
 {
     /* psh.c's text past this subset: the target's pixel (the signed blending that
      * reads it too), debug views */
-    /* (bits 20-24, HLE_PSH_YUV, are done here too; 25-28, a border's colour, for a 2D
-     * image alone: a volume's and a cube map's are black meanwhile; 29 and 30, a title's
-     * passes over its frame, as the console's meanwhile) */
-    if (k->compare & ~0x7FFFFFFFu) {
-        return false;
-    }
+    /* (bit 24, HLE_PSH_YUV, is done here too; 25-28, a border's colour, for a 2D
+     * image alone: a volume's and a cube map's are black meanwhile; 29 to 31, passes over
+     * the frame put right at a resolution scale, as the console's meanwhile) */
     /* (a cylinder wrap's coordinates, psh.c nvcyl, are drawn without it: a moment's
      * seam at the wrap, where the draw left out was all of Yager's water) */
     if (k->fbfetch || k->sblend == 1 || k->sblend == 2 || k->wbuf > 1 || k->debug || k->fog > 4 ||

@@ -23,6 +23,7 @@
 
 #ifdef __ANDROID__
 #include "native/app/ui/config.h"
+#include "native/app/ui/input_map.h"
 #include "native/dev/usb.h"
 #include <SDL3/SDL.h>
 #include <stdbool.h>
@@ -48,6 +49,10 @@ bool touch_event(const SDL_Event *e);
 /* its buttons and sticks into its player's state, over what the rest gave
  * (the menus: into an empty one, read as a controller's) */
 void touch_pad(NcPadState *s);
+/* ... into a light gun's inputs (IG_*) instead, over what the rest gave, as
+ * a gamepad's are by default: RT the trigger (and A: a gun's trigger is its
+ * A), LT the reload, the right stick the sight, the left one the gun's */
+void touch_gun(float v[IG_INPUTS]);
 /* the overlay's frame (ui_begin done): the controls, or the editor */
 void touch_draw(void);
 /* a player's rumble (the strengths sent to a controller): the device's

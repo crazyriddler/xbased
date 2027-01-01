@@ -36,6 +36,11 @@ void nc_dev_nv2a_av_title_set(uint32_t shape);
 uint32_t nc_dev_nv2a_av_title(void);
 /* ... as the title (its id) last had it, in this or an earlier run (0: never seen) */
 uint32_t nc_dev_nv2a_av_title_remembered(void);
+/* Whether a title that says 4:3 draws for 16:9 (pb/pbdraw.h
+ * hle_pbd_shape_drawn), with the console set to widescreen or without: as
+ * last seen, in this or an earlier run */
+bool nc_dev_nv2a_av_drawn(bool wide_tv);
+void nc_dev_nv2a_av_drawn_set(bool wide_tv, bool wide);
 /* The titles that run at their own frame rate whatever the options say
  * (uncapped, their threads race): 1 for one of them. _pace sets it for the
  * title that boots, the vblank then never comes early for it. */

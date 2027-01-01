@@ -591,6 +591,7 @@ static _Noreturn void app_exit(int code)
     og_pad_stop();
 #endif
     xs_wl_settle();
+    nc_log_flush(1000);
     fflush(NULL);
 #ifdef XBASED_SOLE_APP
     if (!g_again || !uwp_restart()) {
@@ -1068,6 +1069,8 @@ static struct {
     uint32_t buttons;       /* the mouse's buttons down there (SDL_BUTTON_MASK) */
     uint64_t shot[6];       /* a click's press held for the game till then (ns), by button: a quick
                              * click's down and up in one loop would be no shot at all */
+    SDL_FingerID finger;    /* the finger on the game beside the touch screen's controls (gun_finger), 0 none */
+    uint64_t gap;           /* the trigger let go till then (ns): another finger's shot with the first still down */
     bool mouse;             /* a gun follows the mouse now (gun_pointer) */
     int mp;                 /* its port (gun_sights) */
     bool stick[4];          /* each port's gun aimed with a gamepad's sight now */
@@ -1139,11 +1142,41 @@ static void gun_pointer(bool on)
 #endif
 }
 
+#ifdef __ANDROID__
+/* A finger on the game while the touch screen's controls play, beside them:
+ * the gun pointed there and fired while it stays down, as the fingers' own
+ * mouse does without the controls (that one is the first finger's alone: a
+ * thumb on a control left the others none). taken: the controls' */
+static void gun_finger(const SDL_TouchFingerEvent *f, bool taken)
+{
+    if (f->type == SDL_EVENT_FINGER_DOWN && !taken && touch_shown()) {
+        const uint64_t now = SDL_GetTicksNS();
+        g_gun.gap = g_gun.finger ? now + 40000000u : now;
+        g_gun.finger = f->fingerID;     /* (the last one down) */
+        g_gun.buttons |= SDL_BUTTON_LMASK;
+        g_gun.shot[SDL_BUTTON_LEFT] = g_gun.gap + 80000000u;
+    }
+    if (!g_gun.finger || f->fingerID != g_gun.finger) {
+        return;
+    }
+    int w = 0, h = 0;
+    SDL_GetWindowSize(g_play_win, &w, &h);
+    g_gun.mx = f->x * (float)w;
+    g_gun.my = f->y * (float)h;
+    g_gun.moved = true;
+    if (f->type == SDL_EVENT_FINGER_UP || f->type == SDL_EVENT_FINGER_CANCELED) {
+        g_gun.finger = 0;
+        g_gun.buttons &= ~SDL_BUTTON_LMASK;
+    }
+}
+#endif
+
 /* s: the port's report, made from the gun's inputs as bound. keys and
- * mouse: the keyboard and mouse's player's; pad: its gamepad (a port with
- * neither keys nor a gamepad has no sight of its own to move: the mouse's,
- * while the window is in front, or none) */
-static void gun_update(int p, NcPadState *s, const bool *keys, SDL_Gamepad *pad, bool mouse)
+ * mouse: the keyboard and mouse's player's (mouse: the touch screen's too);
+ * pad: its gamepad; touch: the touch screen's controller plays it (a port
+ * with none of them has no sight of its own to move: the mouse's, while the
+ * window is in front, or none) */
+static void gun_update(int p, NcPadState *s, const bool *keys, SDL_Gamepad *pad, bool mouse, bool touch)
 {
     const uint64_t now = SDL_GetTicksNS();
     const float dt = g_gun.at[p] ? fminf((float)(now - g_gun.at[p]) / 1e9f, 0.1f) : 0.0f;
@@ -1156,6 +1189,9 @@ static void gun_update(int p, NcPadState *s, const bool *keys, SDL_Gamepad *pad,
                 mb |= SDL_BUTTON_MASK(b);
             }
         }
+        if (now < g_gun.gap) {
+            mb &= ~SDL_BUTTON_LMASK;
+        }
     }
 #ifdef XBASED_DEVCTL
     if (p == 0 && g_dev_gun.on) {
@@ -1164,6 +1200,11 @@ static void gun_update(int p, NcPadState *s, const bool *keys, SDL_Gamepad *pad,
 #endif
     float v[IG_INPUTS];
     im_gun_inputs(&g_map, p, keys, pad, mb, v);
+#ifdef __ANDROID__
+    if (touch) {
+        touch_gun(v);
+    }
+#endif
 #ifdef XBASED_DEVCTL
     if (p == 0 && g_dev_gun.on) {
         /* (dev control) 0x100 its Start, 0x200 its Back, 0x400 white, 0x800 black */
@@ -1177,7 +1218,7 @@ static void gun_update(int p, NcPadState *s, const bool *keys, SDL_Gamepad *pad,
      * the screen in about half a second pushed all the way */
     const float vx = v[IG_AIM_RIGHT] - v[IG_AIM_LEFT], vy = v[IG_AIM_DOWN] - v[IG_AIM_UP];
     const float m = fminf(1.0f, sqrtf(vx * vx + vy * vy));
-    const bool aims = pad != NULL || keys != NULL;
+    const bool aims = pad != NULL || keys != NULL || touch;
     /* pushed past a third just now, not resting there (a stick or an axis
      * held off its middle takes the aim from the mouse once, not each time) */
     const bool pushed = m > 0.3f && g_gun.at[p] && g_gun.push[p] <= 0.3f;
@@ -1484,11 +1525,15 @@ static void update_pads(bool focused)
         }
         if (kind == IM_KIND_GUN) {
             /* a light gun: its own inputs */
-            gun_update((int)i, &s, kb ? keys : NULL, pad_in_shortcut(pad) ? NULL : pad, kb);
+            bool touch = false;
+#ifdef __ANDROID__
+            touch = (int)i == touch_p && touch_shown();
+#endif
+            gun_update((int)i, &s, kb ? keys : NULL, pad_in_shortcut(pad) ? NULL : pad, kb || touch, touch);
             if (i == 0) {
                 nc_auto_pad(&s);
             }
-            if (kb && g_gun.mx >= 0 && !g_gun.stick[i] && !mouse_gun) {
+            if ((kb || touch) && g_gun.mx >= 0 && !g_gun.stick[i] && !mouse_gun) {
                 mouse_gun = true;
                 g_gun.mp = (int)i;
             }
@@ -1517,8 +1562,8 @@ static void update_pads(bool focused)
             memcpy(s.analog, m.analog, sizeof(s.analog));
         }
 #ifdef __ANDROID__
-        if ((int)i == touch_p) {
-            touch_pad(&s);      /* the touch screen's controller over the rest */
+        if ((int)i == touch_p && kind != IM_KIND_GUN) {
+            touch_pad(&s);      /* the touch screen's controller over the rest (a gun's: gun_update) */
         }
 #endif
         nc_pad_set(i, &s);
@@ -2769,6 +2814,7 @@ static void ingame_menu(SDL_Window *win, bool *paused, bool minimized)
     mouse_hold(false);      /* the menu's pointer */
     gun_pointer(false);
     g_gun.buttons = 0;
+    g_gun.finger = 0;
 #ifdef __ANDROID__
     touch_edit(false);
     touch_release_all();    /* (the fingers on it lift in the menu) */
@@ -2917,6 +2963,7 @@ static void log_setup(bool console)
     freopen(path, "a", stderr);
 #endif
     setvbuf(stderr, NULL, _IONBF, 0);
+    nc_log_start();
 #ifndef _WIN32
     nc_crash_install();
 #endif
@@ -3580,6 +3627,7 @@ static void run_reset(void)
     memset(&g_pre, 0, sizeof(g_pre));
     memset(&g_live, 0, sizeof(g_live));
     g_gun.buttons = 0;
+    g_gun.finger = 0;
     g_gun.mouse = false;
     memset(g_gun.shot, 0, sizeof(g_gun.shot));
     memset(g_gun.at, 0, sizeof(g_gun.at));
@@ -4094,7 +4142,7 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
     pthread_attr_destroy(&attr);
     nc_osd_set_vcpu(g_core_thread);
 
-    bool paused = false, minimized = false, focused = true, told = false;
+    bool paused = false, minimized = false, focused = true;
     uint64_t raise_at = 0;
     (void)raise_at;
     const uint64_t run_t0 = SDL_GetTicks();
@@ -4104,7 +4152,7 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
 #ifdef __ANDROID__
             if (ev.type == SDL_EVENT_FINGER_DOWN || ev.type == SDL_EVENT_FINGER_MOTION ||
                 ev.type == SDL_EVENT_FINGER_UP || ev.type == SDL_EVENT_FINGER_CANCELED) {
-                touch_kbd_event(&ev);   /* (the controller's too) */
+                gun_finger(&ev.tfinger, touch_kbd_event(&ev));  /* (the controller's too) */
                 continue;
             }
             /* the fingers' own mouse (SDL's, a pen's too: its fingers come
@@ -4447,8 +4495,7 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
         /* the GPU can't draw the game (no Vulkan device, a driver lacking
          * what it needs): the game ran on with its sound over a black
          * window, the reason only in the log */
-        if (!told && nc_hle_fatal_kind() == NC_FATAL_DRIVER) {
-            told = true;
+        if (nc_hle_fatal_kind() == NC_FATAL_DRIVER) {
             pause_core(true);           /* (its sound went on under the box, #378) */
             audio_pause(true);
             fatal_box("xbased", nc_hle_fatal());
@@ -4459,8 +4506,7 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
          * controllers, behind the last picture, and not even the in-game
          * menu was drawn. Started from the dashboard, xbased starts again
          * there; on its own (a launcher's), it closes */
-        if (!told && nc_hle_gpu_lost_why()) {
-            told = true;
+        if (nc_hle_gpu_lost_why()) {
             pause_core(true);
             audio_pause(true);
             fatal_box("xbased", run_over() == NEXT_DASH && gpu_lost_again() ?
@@ -4492,15 +4538,17 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
                 run_next(run_over(), NULL);
                 break;
             }
-            if (!told) {
-                told = true;
-                const char *why = nc_hle_fatal();
-                if (why) {
-                    fatal_box("xbased", why);
-                    run_next(run_over(), NULL);
-                    break;
-                }
+            /* it couldn't start, or the game itself crashed: that one stayed
+             * behind its last picture, with no menu to leave it by (#1006) */
+            const char *why = nc_hle_fatal();
+            if (why || run_over() != NEXT_DASH) {
+                audio_pause(true);
+                fatal_box("xbased", why ? why : T(S_GAME_CRASHED));
+            } else {
+                dash_notice(T(S_GAME_CRASHED));
             }
+            run_next(run_over(), NULL);
+            break;
         }
         overlay_tick();
         reload_poll();
