@@ -346,6 +346,66 @@ static void eeprom_path(char *p, size_t len)
 static const uint8_t k_legacy_hd_key[16] = {'0', '0', '0', '0', '0', '0', '0', '0', '0', '1',
                                             0x00, 0x50, 0xF2, 0x00, 0x00, 0x01};
 
+/* A retail serial as the factories gave them, LNNNNNNYWWFF: production line,
+ * unit of that week, year (2000 + Y), week, factory. The windows are of North
+ * American production, by the revision the section's key is of (key: its
+ * k_eeprom_keys entry; debug kits have no scheme of their own and take 1.0's). */
+static void eeprom_serial(unsigned key, uint8_t serial[12])
+{
+#define XBOX_WEEK(y, w) ((y) * 52 + (w) - 1)
+    static const struct {
+        unsigned key;
+        const char *code;
+        int first, last, lines, units;  /* units: the most in a week */
+    } factories[] = {
+        /* 1.0: Mexico until just before its switch to 1.1, and Hungary */
+        {0, "02", XBOX_WEEK(1, 40), XBOX_WEEK(2, 39), 6, 110000},
+        {0, "03", XBOX_WEEK(1, 40), XBOX_WEEK(1, 52), 4, 95000},
+        /* 1.1-1.4: late Mexico and China */
+        {1, "02", XBOX_WEEK(2, 45), XBOX_WEEK(2, 52), 6, 110000},
+        {1, "05", XBOX_WEEK(2, 45), XBOX_WEEK(4, 13), 6, 100000},
+        /* 1.6: China */
+        {2, "05", XBOX_WEEK(4, 14), XBOX_WEEK(5, 35), 6, 100000},
+    };
+    const unsigned n = sizeof(factories) / sizeof(factories[0]);
+    if (key > 2) {
+        key = 0;
+    }
+
+    /* a week at random over the revision's windows, and so its factory */
+    uint32_t total = 0;
+    for (unsigned i = 0; i < n; i++) {
+        if (factories[i].key == key) {
+            total += (uint32_t)(factories[i].last - factories[i].first + 1);
+        }
+    }
+    uint32_t pick = arc4random_uniform(total);
+    unsigned f = 0;
+    for (; f < n; f++) {
+        if (factories[f].key != key) {
+            continue;
+        }
+        const uint32_t weeks = (uint32_t)(factories[f].last - factories[f].first + 1);
+        if (pick < weeks) {
+            break;
+        }
+        pick -= weeks;
+    }
+
+    const int when = factories[f].first + (int)pick;
+    int line = 1 + (int)arc4random_uniform((uint32_t)factories[f].lines);
+    /* Mexico's lines 1 and 6 moved to China around April 2002 */
+    if (!strcmp(factories[f].code, "02") && when >= XBOX_WEEK(2, 14)) {
+        line = 2 + (int)arc4random_uniform(4);          /* 2..5 */
+    }
+    const int unit = 1 + (int)arc4random_uniform((uint32_t)factories[f].units);
+
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%1d%06d%1d%02d%s", line, unit, when / 52, when % 52 + 1, factories[f].code);
+    memcpy(serial, buf, 12);            /* the field has no NUL */
+#undef XBOX_WEEK
+}
+
 /* A console of its own: a serial number, a MAC address (Microsoft's
  * 00:50:F2 block), an online key and a confounder at random, hd_key as the
  * HD key. Two consoles on a network need different MACs (system link), Xbox
@@ -353,11 +413,7 @@ static const uint8_t k_legacy_hd_key[16] = {'0', '0', '0', '0', '0', '0', '0', '
  * it was (a new or clear one's: MCPX 1.0's). */
 static void eeprom_identity(const uint8_t hd_key[16])
 {
-    uint8_t rnd[12];
-    arc4random_buf(rnd, sizeof(rnd));
-    for (unsigned i = 0; i < 12; i++) {
-        g_eeprom[0x34 + i] = (uint8_t)('0' + rnd[i] % 10);
-    }
+    eeprom_serial(g_sec_key, g_eeprom + 0x34);
     g_eeprom[0x40] = 0x00;
     g_eeprom[0x41] = 0x50;
     g_eeprom[0x42] = 0xF2;
